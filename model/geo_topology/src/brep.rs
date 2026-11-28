@@ -492,14 +492,15 @@ impl<T: Scalar> Brep<T> {
             ));
             curves.push(curve);
         }
-        if matches!(surface, SurfaceRef::Nurbs(_)) {
+        if matches!(surface, SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_)) {
             self.check_parameter_curve_joints(surface, uses, &curves)?;
         }
         Ok(curves)
     }
 
-    /// NURBS 曲面の上で、ループの隣り合うパラメータ曲線が (u, v) でつながるか確かめる（周期を持たない
-    /// NURBS 曲面では、閉じた曲面の継ぎ目で (u, v) が切れるため）
+    /// NURBS 曲面・押し出しの面の上で、ループの隣り合うパラメータ曲線が (u, v) でつながるか確かめる（周期を
+    /// 持たない NURBS 曲面では、閉じた曲面の継ぎ目で (u, v) が切れるため。押し出しの面も、当てはめたパラメータ
+    /// 曲線どうしのつなぎ目を確かめる。周期のある向きは、ループの中でつながるように周期の分を動かした後で比べる）
     ///
     /// つなぎ目の (u, v) の差の中ほどの点を曲面の上で評価し、つなぎ目の頂点から、頂点と前の使用の稜線の
     /// 許容誤差の和より離れていれば、つながらないとする（閉じた NURBS 曲面の継ぎ目では、両側の (u, v) が
@@ -510,6 +511,7 @@ impl<T: Scalar> Brep<T> {
         uses: &[EdgeUse],
         curves: &[ParameterCurve<T>],
     ) -> Result<(), BrepError> {
+        let (u_period, v_period) = surface.periods();
         for (position, (&edge_use, curve)) in uses.iter().zip(curves).enumerate() {
             let next = (position + 1) % uses.len();
             let end = curve
@@ -518,6 +520,11 @@ impl<T: Scalar> Brep<T> {
             let start = curves[next]
                 .point_at(use_parameters(self.edge(uses[next].edge), uses[next]).0)
                 .ok_or(BrepError::NoParameterCurve)?;
+            // 周期をまわるループの閉じるつなぎ目は、周期の分だけ離れる
+            let start = Point2D::new(
+                unwrap(start.x(), end.x(), u_period),
+                unwrap(start.y(), end.y(), v_period),
+            );
             let middle = Point2D::new(
                 (end.x() + start.x()) / T::from_f64(2.0),
                 (end.y() + start.y()) / T::from_f64(2.0),

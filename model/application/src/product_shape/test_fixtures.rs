@@ -479,3 +479,148 @@ pub(crate) fn bump_brep() -> Brep<f64> {
     solid.faces.push(face);
     solid.finish()
 }
+
+/// 試験の B-rep の押し出しの面の、押し出しのベクトル（斜めに押し出し、長さを 1 にしない）
+pub(crate) const EXTRUSION: [f64; 3] = [1.0, 0.0, 5.0];
+
+/// 試験の B-rep: 2 次の NURBS 曲線（(0, 0) から (10, 0) へ、制御点 (5, 8) でふくらむ）と弦で囲んだ z = 0 の形を、
+/// `EXTRUSION` で押し出した立体（体積は、放物線の弓形の面積 2/3 × 10 × 4 に高さ 5 を掛けた値）。ふくらんだ側の
+/// 面は、曲線を押し出した押し出しの面（曲面の法線は内向きなので、面は曲面の法線と逆の向き）
+pub(crate) fn extruded_arch_brep() -> Brep<f64> {
+    use geo_contracts::NurbsCurve3DConstructor;
+    let [dx, dy, dz] = EXTRUSION;
+    let mut solid = Solid::new(&[
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [dx, dy, dz],
+        [10.0 + dx, dy, dz],
+    ]);
+    let arch = |offset: [f64; 3]| {
+        let points = [[0.0, 0.0], [5.0, 8.0], [10.0, 0.0]]
+            .map(|[x, y]| geo_topology::Point3D::new(x + offset[0], y + offset[1], offset[2]));
+        geo_topology::TopoNurbsCurve3D::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &points, None)
+            .unwrap()
+    };
+    let mut arch_edge = |start: usize, end: usize, offset: [f64; 3]| {
+        let (start, end) = (solid.vertices[start], solid.vertices[end]);
+        solid
+            .brep
+            .add_edge(
+                start,
+                end,
+                geo_shapes::CurveRef::Nurbs(arch(offset)),
+                (0.0, 1.0),
+                0.0,
+            )
+            .unwrap()
+    };
+    let bottom = arch_edge(0, 1, [0.0, 0.0, 0.0]);
+    let top = arch_edge(2, 3, EXTRUSION);
+    let surface = geo_shapes::SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(
+            geo_shapes::CurveRef::Nurbs(arch([0.0, 0.0, 0.0])),
+            geo_topology::Vector3D::new(dx, dy, dz),
+        )
+        .unwrap(),
+    );
+    let side = vec![
+        edge_use(bottom, false),
+        solid.line(0, 2),
+        edge_use(top, true),
+        solid.line(3, 1),
+    ];
+    let face = solid.brep.add_face(surface, false, vec![side]).unwrap();
+    solid.faces.push(face);
+    solid.plane_face(&[0, 1, 3, 2], Vec::new());
+    for (z, up, cap) in [
+        (0.0, false, vec![solid.line(1, 0), edge_use(bottom, true)]),
+        (dz, true, vec![solid.line(2, 3), edge_use(top, false)]),
+    ] {
+        let face = solid
+            .brep
+            .add_face(horizontal_plane(z, up), true, vec![cap])
+            .unwrap();
+        solid.faces.push(face);
+    }
+    solid.finish()
+}
+
+/// 試験の B-rep: 長半径 6・短半径 3 の楕円（中心が原点、z = 0）を `EXTRUSION` で押し出した、楕円の柱の立体（体積は
+/// π × 6 × 3 × 5）。側面は、周期のある押し出しの面
+pub(crate) fn extruded_ellipse_brep() -> Brep<f64> {
+    use geo_contracts::{Ellipse3DConstructor, Ellipse3DEvaluation};
+    let [dx, dy, dz] = EXTRUSION;
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let z = geo_primitives::Direction3D::from_vector(geo_topology::Vector3D::new(0.0, 0.0, 1.0))
+        .unwrap();
+    let x = geo_primitives::Direction3D::from_vector(geo_topology::Vector3D::new(1.0, 0.0, 0.0))
+        .unwrap();
+    let ellipse = |center: geo_topology::Point3D<f64>| {
+        geo_topology::TopoEllipse3D::new(center, 6.0, 3.0, z, x).unwrap()
+    };
+    let mut ellipse_edge = |center| {
+        let ellipse = ellipse(center);
+        let vertex = brep
+            .add_vertex(ellipse.point_at_parameter(0.0), 0.0)
+            .unwrap();
+        brep.add_edge(
+            vertex,
+            vertex,
+            geo_shapes::CurveRef::Ellipse(ellipse),
+            (0.0, std::f64::consts::TAU),
+            0.0,
+        )
+        .unwrap()
+    };
+    let bottom = ellipse_edge(geo_topology::Point3D::new(0.0, 0.0, 0.0));
+    let top = ellipse_edge(geo_topology::Point3D::new(dx, dy, dz));
+    let side = geo_shapes::SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(
+            geo_shapes::CurveRef::Ellipse(ellipse(geo_topology::Point3D::new(0.0, 0.0, 0.0))),
+            geo_topology::Vector3D::new(dx, dy, dz),
+        )
+        .unwrap(),
+    );
+    let faces = vec![
+        brep.add_face(
+            side,
+            true,
+            vec![vec![edge_use(bottom, true)], vec![edge_use(top, false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            horizontal_plane(0.0, false),
+            true,
+            vec![vec![edge_use(bottom, false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            horizontal_plane(dz, true),
+            true,
+            vec![vec![edge_use(top, true)]],
+        )
+        .unwrap(),
+    ];
+    let shell = brep.add_shell(faces).unwrap();
+    brep.add_solid(vec![shell]).unwrap();
+    assert!(brep.is_shell_closed(shell));
+    brep
+}
+
+/// 高さ `z` の水平な平面（法線は、`up` なら +z、ほかは −z）
+fn horizontal_plane(z: f64, up: bool) -> geo_shapes::SurfaceRef<f64> {
+    use geo_contracts::Plane3DConstructor;
+    let normal = geo_primitives::Direction3D::from_vector(geo_topology::Vector3D::new(
+        0.0,
+        0.0,
+        if up { 1.0 } else { -1.0 },
+    ))
+    .unwrap();
+    geo_shapes::SurfaceRef::Plane(
+        geo_topology::TopoPlane3D::from_point_and_normal(
+            geo_topology::Point3D::new(0.0, 0.0, z),
+            normal,
+        )
+        .unwrap(),
+    )
+}

@@ -3,8 +3,8 @@ use std::f64::consts::PI;
 
 use super::*;
 use crate::product_shape::test_fixtures::{
-    BUMP_HEIGHT, bump_brep, cone_brep, cube_brep, cylinder_brep, plate_with_hole_brep,
-    seamed_sphere_brep, sphere_brep, torus_brep,
+    BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep, extruded_arch_brep,
+    extruded_ellipse_brep, plate_with_hole_brep, seamed_sphere_brep, sphere_brep, torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -127,6 +127,9 @@ fn closed_shells_are_triangulated_without_gaps() {
         // 継ぎ目の稜線が極を通る面（行きと帰りの使用が、極の線の 1 周だけ離れる）
         (seamed_sphere_brep(), 4.0 / 3.0 * PI * 1000.0),
         (cone_brep(), PI * 1000.0 / 3.0),
+        // 押し出しの面（NURBS 曲線を押し出した面と、周期のある楕円を押し出した面）
+        (extruded_arch_brep(), 2.0 / 3.0 * 10.0 * 4.0 * EXTRUSION[2]),
+        (extruded_ellipse_brep(), PI * 6.0 * 3.0 * EXTRUSION[2]),
     ] {
         let mesh = triangulate_brep(&brep, 0.05);
         assert_closed(&mesh, volume);
@@ -293,7 +296,7 @@ fn a_nurbs_side_collapsed_to_a_point_does_not_make_the_grid_fine() {
         // 範囲がつぶれた辺の丸めほど手前までなら、その辺の上の点の曲がりの半径から求めた刻みは、実際の曲がりの刻み
         // よりずっと小さい（試験が、丸め誤差で決まる曲がりを含むことを確かめる）
         let face = FaceSurface::new(&surface, &loops(u_end * (1.0 - 1.0e-15)));
-        let noisy = face.nurbs.as_ref().unwrap().bends.1.iter().any(|bend| {
+        let noisy = face.measure.as_ref().unwrap().bends.1.iter().any(|bend| {
             bend.length <= 2.0 * chord_tolerance
                 && chord_angle_step(bend.radius, chord_tolerance, max_angle) * bend.radius
                     / bend.speed

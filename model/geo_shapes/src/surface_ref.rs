@@ -3,8 +3,8 @@
 //! パラメータ (u, v) の取り方は、それぞれの曲面の型の決まりに従う。曲面の自然な法線は ∂u × ∂v の向き。
 
 use crate::{
-    ConicalSurface3D, CylindricalSurface3D, NurbsSurface3D, Plane3D, SphericalSurface3D,
-    TorusSurface3D,
+    ConicalSurface3D, CylindricalSurface3D, ExtrusionSurface3D, NurbsSurface3D, Plane3D,
+    SphericalSurface3D, TorusSurface3D,
 };
 use geo_contracts::{
     ConicalSurface3DEvaluation, ConicalSurface3DProperties, CylindricalSurface3DEvaluation,
@@ -30,6 +30,8 @@ pub enum SurfaceRef<T: Scalar> {
     Torus(TorusSurface3D<T>),
     /// NURBS 曲面（u・v はノットベクトルの値）
     Nurbs(NurbsSurface3D<T>),
+    /// 押し出しの面（u は元の曲線のパラメータ、v は押し出しのベクトルの長さを 1 とする量）
+    Extrusion(ExtrusionSurface3D<T>),
 }
 
 impl<T: Scalar> SurfaceRef<T> {
@@ -38,7 +40,7 @@ impl<T: Scalar> SurfaceRef<T> {
         matches!(self, Self::Sphere(_) | Self::Torus(_))
     }
 
-    /// パラメータ (u, v) の点（NURBS 曲面で定義域の外なら `None`）
+    /// パラメータ (u, v) の点（NURBS 曲面・NURBS 曲線の押し出しの面で定義域の外なら `None`）
     pub fn point_at_uv(&self, u: T, v: T) -> Option<Point3D<T>> {
         match self {
             Self::Plane(plane) => Some(
@@ -49,6 +51,7 @@ impl<T: Scalar> SurfaceRef<T> {
             Self::Sphere(surface) => Some(surface.point_at_uv(u, v)),
             Self::Torus(surface) => Some(surface.point_at_uv(u, v)),
             Self::Nurbs(surface) => surface.point_at_uv(u, v),
+            Self::Extrusion(surface) => surface.point_at_uv(u, v),
         }
     }
 
@@ -61,6 +64,7 @@ impl<T: Scalar> SurfaceRef<T> {
                 Some(_) => (Some(T::TAU), None),
                 None => (Some(T::TAU), Some(T::TAU)),
             },
+            Self::Extrusion(surface) => surface.periods(),
         }
     }
 
@@ -78,8 +82,8 @@ impl<T: Scalar> SurfaceRef<T> {
         }
     }
 
-    /// パラメータ (u, v) の法線（∂u × ∂v の向きの単位ベクトル。円錐の頂点・NURBS 曲面の定義域の外などで決まらなければ
-    /// `None`）
+    /// パラメータ (u, v) の法線（∂u × ∂v の向きの単位ベクトル。円錐の頂点・押し出しの面の縮退する点・NURBS 曲面の
+    /// 定義域の外などで決まらなければ `None`）
     pub fn normal_at_uv(&self, u: T, v: T) -> Option<Vector3D<T>> {
         let direction = match self {
             // 平面の u・v の軸は、直交する単位ベクトル
@@ -100,6 +104,7 @@ impl<T: Scalar> SurfaceRef<T> {
                 surface.normal_at(u, v)
             }
             Self::Nurbs(surface) => surface.normal_at(u, v)?,
+            Self::Extrusion(surface) => surface.normal_at_uv(u, v)?,
         };
         Some(direction.as_vector())
     }
@@ -139,7 +144,8 @@ impl<T: Scalar> SurfaceRef<T> {
         }
     }
 
-    /// 点 `point` のパラメータ (u, v)（解析的な曲面だけ。周期のある方向は `[0, 2π)`）
+    /// 点 `point` のパラメータ (u, v)（閉じた式で求まる平面・円柱・円錐・球・トーラスだけ。周期のある方向は
+    /// `[0, 2π)`）
     ///
     /// 点は曲面の上にある前提で、曲面から離れた点は曲面の上の近い点の値になる。
     pub fn uv_of(&self, point: Point3D<T>) -> Option<(T, T)> {
@@ -203,7 +209,7 @@ impl<T: Scalar> SurfaceRef<T> {
                 };
                 Some((periodic(y.atan2(x)), v))
             }
-            Self::Nurbs(_) => None,
+            Self::Nurbs(_) | Self::Extrusion(_) => None,
         }
     }
 }

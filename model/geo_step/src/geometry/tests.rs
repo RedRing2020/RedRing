@@ -789,3 +789,143 @@ fn converting_stops_when_the_progress_closure_breaks() {
     assert_eq!(result.err(), Some(Cancelled));
     assert_eq!(reports, 1);
 }
+
+#[test]
+fn other_extrusions_keep_the_curve_and_the_whole_extrusion_vector() {
+    let mut builder = Builder::new();
+    let points: Vec<u64> = [
+        [0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [3.0, 2.0, 0.0],
+        [4.0, 0.0, 0.0],
+    ]
+    .iter()
+    .map(|&[x, y, z]| builder.point(x, y, z))
+    .collect();
+    let spline = builder.add(Record::BSplineCurve(BSplineCurve {
+        degree: 3,
+        control_points: points,
+        closed: Some(false),
+        multiplicities: vec![4, 4],
+        knots: vec![0.0, 1.0],
+        weights: None,
+    }));
+    let slanted = builder.direction(0.0, 0.6, 0.8);
+    let slanted_vector = builder.add(Record::Vector {
+        direction: slanted,
+        magnitude: 2.5,
+    });
+    let extruded_spline = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: spline,
+        vector: slanted_vector,
+    });
+    // 軸と平行でない向きに押し出した円は、押し出しの面の型（円柱にしない）
+    let frame = builder.placement(
+        [0.0, 0.0, 0.0],
+        Some([0.0, 0.0, 1.0]),
+        Some([1.0, 0.0, 0.0]),
+    );
+    let circle = builder.add(Record::Circle {
+        placement: frame,
+        radius: 2.0,
+    });
+    let extruded_circle = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: slanted_vector,
+    });
+    // 曲線の平面の上の、接線と平行になる向き（u = 0 の接線の向き X）に押し出すと縮退する
+    let sideways = builder.direction(1.0, 0.0, 0.0);
+    let sideways_vector = builder.add(Record::Vector {
+        direction: sideways,
+        magnitude: 1.0,
+    });
+    let flat_spline = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: spline,
+        vector: sideways_vector,
+    });
+    let flat_circle = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: sideways_vector,
+    });
+    // 放物線を元にする面は範囲の外
+    let parabola = builder.add(Record::Parabola {
+        placement: frame,
+        focal_distance: 0.5,
+    });
+    let extruded_parabola = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: parabola,
+        vector: slanted_vector,
+    });
+    let geometries = builder.convert();
+
+    for id in [extruded_spline, extruded_circle] {
+        let surface = &geometries.surfaces[&id];
+        assert_eq!(surface.sense, Sense::Same);
+        let SurfaceRef::Extrusion(extrusion) = &surface.surface else {
+            panic!("an extrusion");
+        };
+        // 押し出しのベクトルは、方向に大きさを掛けたもの
+        let expected = Vector3D::new(0.0, 1.5, 2.0);
+        assert!((extrusion.extrusion() - expected).length() < 1.0e-12);
+        let (u, v) = (0.25, 0.4);
+        let point = surface.surface.point_at_uv(u, v).unwrap();
+        let on_curve = extrusion.curve().point_at_parameter(u);
+        assert!(point.distance_to(on_curve + expected * v) < 1.0e-12);
+    }
+    assert_eq!(
+        reason(&geometries, flat_spline),
+        Some(GeometryError::DegenerateSurface)
+    );
+    assert_eq!(
+        reason(&geometries, flat_circle),
+        Some(GeometryError::DegenerateSurface)
+    );
+    assert_eq!(
+        reason(&geometries, extruded_parabola),
+        Some(GeometryError::Unsupported)
+    );
+}
+
+#[test]
+fn a_zero_magnitude_keeps_planes_and_cylinders_but_not_the_extrusion_type() {
+    let mut builder = Builder::new();
+    let frame = builder.placement(
+        [0.0, 0.0, 0.0],
+        Some([0.0, 0.0, 1.0]),
+        Some([1.0, 0.0, 0.0]),
+    );
+    let circle = builder.add(Record::Circle {
+        placement: frame,
+        radius: 2.0,
+    });
+    let up = builder.direction(0.0, 0.0, 1.0);
+    let slanted = builder.direction(0.0, 0.6, 0.8);
+    let zero_up = builder.add(Record::Vector {
+        direction: up,
+        magnitude: 0.0,
+    });
+    let zero_slanted = builder.add(Record::Vector {
+        direction: slanted,
+        magnitude: 0.0,
+    });
+    // 平面・円柱は向きだけを使うので、大きさが 0 でも読む
+    let cylinder = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: zero_up,
+    });
+    // 押し出しの面の型は、大きさを掛けたベクトルを持つので、大きさが 0 なら作れない
+    let extrusion = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: zero_slanted,
+    });
+    let geometries = builder.convert();
+
+    assert!(matches!(
+        geometries.surfaces[&cylinder].surface,
+        SurfaceRef::Cylinder(_)
+    ));
+    assert_eq!(
+        reason(&geometries, extrusion),
+        Some(GeometryError::InvalidShape)
+    );
+}

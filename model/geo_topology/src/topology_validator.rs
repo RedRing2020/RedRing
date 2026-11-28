@@ -213,10 +213,12 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
                 .fold(T::ZERO, |sum, winding| sum + winding.1);
             sum_u == T::ZERO && sum_v == T::ZERO
         }
+        // 押し出しの面で周期をまわるループは、u に周期のあるもの（円柱と同じ規則）
         SurfaceRef::Cylinder(_)
         | SurfaceRef::Cone(_)
         | SurfaceRef::Sphere(_)
-        | SurfaceRef::Torus(_) => {
+        | SurfaceRef::Torus(_)
+        | SurfaceRef::Extrusion(_) => {
             match windings.as_slice() {
                 // 帯: u の正の向きにまわるループ（面はその上）が、負の向きにまわるループより下
                 [first, second] => {

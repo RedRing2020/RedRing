@@ -650,22 +650,24 @@ fn source_faces(built: &Built) -> Vec<u64> {
         .collect()
 }
 
-/// B-rep の曲線・曲面の制御点の数の合計
+/// B-rep の曲線・曲面の制御点の数の合計（押し出しの面は、元の曲線の制御点を数える）
 fn control_points(brep: &Brep<f64>) -> usize {
     let records = brep.records();
+    let curve_points = |curve: &CurveRef<f64>| match curve {
+        CurveRef::Nurbs(curve) => curve.control_point_count(),
+        _ => 0,
+    };
     let curves: usize = records
         .edges
         .iter()
-        .map(|edge| match &edge.curve {
-            CurveRef::Nurbs(curve) => curve.control_point_count(),
-            _ => 0,
-        })
+        .map(|edge| curve_points(&edge.curve))
         .sum();
     let surfaces: usize = records
         .faces
         .iter()
         .map(|face| match &face.surface {
             SurfaceRef::Nurbs(surface) => surface.u_count() * surface.v_count(),
+            SurfaceRef::Extrusion(surface) => curve_points(surface.curve()),
             _ => 0,
         })
         .sum();

@@ -45,17 +45,19 @@ const CLDT: [u8; 4] = *b"CLDT";
 /// 計算の条件を設定していない加工工程（必須でない区画。古い版のアプリは、すべての工程を設定したものとして読み、
 /// そのまま書き戻す）
 const NSET: [u8; 4] = *b"NSET";
-/// 区画 `MSEQ` のほかの区画の版
+/// 区画 `MSEQ`・`SHEL` のほかの区画の版
 const SECTION_VERSION: u16 = 1;
 /// 区画 `MSEQ` の版（2: 加工工程の属性に、工具を選んだツールライブラリの項目を足した。1 も読む）
 const MSEQ_VERSION: u16 = 2;
+/// 区画 `SHEL` の版（2: B-rep の表の曲面の種類に、押し出しの面を足した。1 も読む）
+const SHEL_VERSION: u16 = 2;
 
 /// 本モジュールが区画の種類 `kind` を書く版（これより新しい版の区画は、新しい版のアプリで保存したもの）
 pub fn section_version(kind: [u8; 4]) -> u16 {
-    if kind == MSEQ {
-        MSEQ_VERSION
-    } else {
-        SECTION_VERSION
+    match kind {
+        MSEQ => MSEQ_VERSION,
+        SHEL => SHEL_VERSION,
+        _ => SECTION_VERSION,
     }
 }
 
@@ -300,6 +302,7 @@ pub(crate) fn read_space_model<R: Read>(
     let mut shells = None;
     let mut sequences = None;
     let mut sequences_version = MSEQ_VERSION;
+    let mut shells_version = SHEL_VERSION;
     let mut toolpaths = None;
     let mut not_set = None;
     let mut preserved = Vec::new();
@@ -331,12 +334,14 @@ pub(crate) fn read_space_model<R: Read>(
         if slot.is_some() {
             return Err(SpaceModelFileError::DuplicateSection(kind));
         }
-        // 区画 `MSEQ` は前の版も読む。ほかの区画は、今の版だけを読む
+        // 区画 `MSEQ`・`SHEL` は前の版も読む。ほかの区画は、今の版だけを読む
         if version == 0 || version > section_version(kind) {
             return Err(SpaceModelFileError::UnsupportedSectionVersion { kind, version });
         }
-        if kind == MSEQ {
-            sequences_version = version;
+        match kind {
+            MSEQ => sequences_version = version,
+            SHEL => shells_version = version,
+            _ => {}
         }
         *slot = Some(body);
     }
@@ -347,7 +352,7 @@ pub(crate) fn read_space_model<R: Read>(
     let faces = codec::read_faces(faces.ok_or(SpaceModelFileError::MissingSection(FACE))?)
         .map_err(section_error(FACE))?;
     let shells = match shells {
-        Some(bytes) => codec::read_shells(bytes).map_err(section_error(SHEL))?,
+        Some(bytes) => codec::read_shells(bytes, shells_version).map_err(section_error(SHEL))?,
         None => Vec::new(),
     };
     let mut sequences = codec::read_sequences(

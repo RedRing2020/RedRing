@@ -2,10 +2,11 @@
 
 use crate::{Circle3D, Ellipse3D, InfiniteLine3D, NurbsCurve3D};
 use geo_contracts::{
-    Circle3DEvaluation, Ellipse3DEvaluation, InfiniteLine3DEvaluation, NurbsCurve3DEvaluation,
+    Circle3DEvaluation, Circle3DProperties, Ellipse3DEvaluation, Ellipse3DProperties,
+    InfiniteLine3DEvaluation, InfiniteLine3DProperties, NurbsCurve3DEvaluation,
     NurbsCurve3DProperties, Scalar, default_kernel_numerical_zero_tolerance,
 };
-use geo_core::Point3D;
+use geo_core::{Point3D, Vector3D};
 
 /// 稜線が参照する母曲線
 #[derive(Debug, Clone)]
@@ -44,22 +45,67 @@ impl<T: Scalar> CurveRef<T> {
             Self::Circle(circle) => circle.point_at_parameter(t),
             Self::Ellipse(ellipse) => ellipse.point_at_parameter(t),
             Self::Nurbs(curve) => {
-                let (u_min, u_max) =
-                    <NurbsCurve3D<T> as NurbsCurve3DProperties<T>>::parameter_domain(curve);
-                let tolerance = Self::nurbs_parameter_tolerance_for_domain(u_min, u_max);
-                assert!(
-                    t >= u_min - tolerance && t <= u_max + tolerance,
-                    "CurveRef::point_at_parameter received out-of-domain NURBS parameter: t={:?}, domain=[{:?}, {:?}]",
-                    t,
-                    u_min,
-                    u_max
-                );
-                let clamped = t.max(u_min).min(u_max);
-                <NurbsCurve3D<T> as NurbsCurve3DEvaluation<T>>::point_at_parameter(curve, clamped)
-                    .expect("a parameter clamped to the domain should be evaluable")
+                <NurbsCurve3D<T> as NurbsCurve3DEvaluation<T>>::point_at_parameter(
+                    curve,
+                    nurbs_parameter(curve, t),
+                )
+                .expect("a parameter clamped to the domain should be evaluable")
             }
         }
     }
+
+    /// 母曲線の native parameter `t` の 1 階の微分（NURBS の `t` は、`point_at_parameter` と同じく扱う）
+    pub fn derivative_at_parameter(&self, t: T) -> Vector3D<T> {
+        match self {
+            Self::Line(line) => line.direction().as_vector(),
+            Self::Circle(circle) => {
+                let x = circle.ref_direction().as_vector();
+                let y = circle.axis().as_vector().cross(x);
+                (y * t.cos() - x * t.sin()) * circle.radius()
+            }
+            Self::Ellipse(ellipse) => {
+                ellipse.minor_axis_direction().as_vector() * (ellipse.semi_minor_axis() * t.cos())
+                    - ellipse.major_axis_direction().as_vector()
+                        * (ellipse.semi_major_axis() * t.sin())
+            }
+            Self::Nurbs(curve) => curve
+                .derivative_at(nurbs_parameter(curve, t))
+                .expect("a parameter clamped to the domain should be differentiable"),
+        }
+    }
+
+    /// パラメータの周期（円・楕円は 2π。ほかは `None`）
+    pub fn period(&self) -> Option<T> {
+        match self {
+            Self::Circle(_) | Self::Ellipse(_) => Some(T::TAU),
+            Self::Line(_) | Self::Nurbs(_) => None,
+        }
+    }
+
+    /// パラメータの定義域（円・楕円は 1 周の `[0, 2π]`、NURBS はノットの範囲。直線は限りがないので `None`）
+    pub fn parameter_domain(&self) -> Option<(T, T)> {
+        match self {
+            Self::Line(_) => None,
+            Self::Circle(_) | Self::Ellipse(_) => Some((T::ZERO, T::TAU)),
+            Self::Nurbs(curve) => {
+                Some(<NurbsCurve3D<T> as NurbsCurve3DProperties<T>>::parameter_domain(curve))
+            }
+        }
+    }
+}
+
+/// NURBS 曲線のパラメータ `t` を定義域に収めた値（定義域の端のわずかなはみ出しより外ではパニックする）
+fn nurbs_parameter<T: Scalar>(curve: &NurbsCurve3D<T>, t: T) -> T {
+    let (u_min, u_max) = <NurbsCurve3D<T> as NurbsCurve3DProperties<T>>::parameter_domain(curve);
+    let tolerance = CurveRef::<T>::nurbs_parameter_tolerance_for_domain(u_min, u_max);
+    assert!(
+        t >= u_min - tolerance && t <= u_max + tolerance,
+        "CurveRef received out-of-domain NURBS parameter: t={:?}, domain=[{:?}, {:?}]",
+        t,
+        u_min,
+        u_max
+    );
+    t.max(u_min).min(u_max)
 }
 
 #[cfg(test)]

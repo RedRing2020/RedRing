@@ -833,7 +833,7 @@ fn shells_are_written_as_the_golden_bytes() {
 #[test]
 fn the_shell_golden_bytes_are_read() {
     let expected = shell_record();
-    let [shell] = codec::read_shells(&shell_golden())
+    let [shell] = codec::read_shells(&shell_golden(), 1)
         .unwrap()
         .try_into()
         .unwrap();
@@ -860,7 +860,7 @@ fn breps_that_no_shell_refers_to_are_rejected() {
     let mut broken = 2_u32.to_le_bytes().to_vec();
     broken.extend_from_slice(&golden[4..brep_end]);
     broken.extend_from_slice(&golden[4..]);
-    assert_eq!(codec::read_shells(&broken).unwrap_err(), "breps");
+    assert_eq!(codec::read_shells(&broken, 2).unwrap_err(), "breps");
 }
 
 #[test]
@@ -888,7 +888,7 @@ fn breps_whose_edges_or_loops_do_not_fit_are_rejected() {
             metadata: face.metadata,
         };
         let bytes = codec::write_shells(&[shell]).unwrap();
-        assert_eq!(codec::read_shells(&bytes).unwrap_err(), "brep");
+        assert_eq!(codec::read_shells(&bytes, 2).unwrap_err(), "brep");
     }
 }
 
@@ -911,4 +911,94 @@ fn times_before_1970_are_written_as_floored_seconds_and_positive_nanoseconds() {
     assert!(bytes.windows(written.len()).any(|window| window == written));
     let (read_model, _) = read(&bytes).unwrap();
     assert_same_faces(&read_model.shapes.records(), &records);
+}
+
+/// 押し出しの面を持つ B-rep の表のシェル（NURBS 曲線と楕円を押し出した面）
+fn extrusion_shells() -> Vec<crate::product_shape::ProductShellRecord> {
+    use crate::product_shape::test_fixtures::{extruded_arch_brep, extruded_ellipse_brep};
+    use crate::product_shape::{ProductShellRecord, SimilarityTransform3D};
+    [(extruded_arch_brep(), 40), (extruded_ellipse_brep(), 50)]
+        .into_iter()
+        .map(|(brep, id)| {
+            let face = face_records().remove(1);
+            let face_count = brep.records().faces.len();
+            ProductShellRecord {
+                entity_id: EntityId::from_uuid(uuid(id)),
+                brep: std::sync::Arc::new(brep),
+                placement: SimilarityTransform3D::identity(),
+                face_ids: (0..face_count)
+                    .map(|index| FaceId::from_uuid(uuid(id + 1 + index as u128)))
+                    .collect(),
+                source: None,
+                display: face.display,
+                attributes: face.attributes,
+                metadata: face.metadata,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn extrusion_surfaces_are_written_and_read_back() {
+    use geo_shapes::SurfaceRef;
+    let shells = extrusion_shells();
+    let bytes = codec::write_shells(&shells).unwrap();
+    let read = codec::read_shells(&bytes, section_version(SHEL)).unwrap();
+    assert_eq!(read.len(), shells.len());
+    for (read, written) in read.iter().zip(&shells) {
+        assert!(read.brep.validate().is_valid());
+        let (read, written) = (read.brep.records(), written.brep.records());
+        assert_eq!(read.faces.len(), written.faces.len());
+        let mut extrusions = 0;
+        for (a, b) in read.faces.iter().zip(&written.faces) {
+            assert_eq!((a.same_sense, &a.loops), (b.same_sense, &b.loops));
+            let (SurfaceRef::Extrusion(a), SurfaceRef::Extrusion(b)) = (&a.surface, &b.surface)
+            else {
+                continue;
+            };
+            extrusions += 1;
+            assert_eq!(a.extrusion(), b.extrusion());
+            for (u, v) in [(0.0, 0.0), (0.3, 0.6), (1.0, 1.0)] {
+                assert_eq!(a.point_at_uv(u, v), b.point_at_uv(u, v));
+            }
+        }
+        assert_eq!(extrusions, 1);
+    }
+    // 書き直しても、同じバイト列になる
+    assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+}
+
+#[test]
+fn the_shell_section_is_written_in_version_2_and_version_1_has_no_extrusion() {
+    let shells = extrusion_shells();
+    let bytes = codec::write_shells(&shells).unwrap();
+    assert_eq!(section_version(SHEL), 2);
+    // 版 1 の区画に押し出しの面の種類があれば、壊れたファイル
+    assert_eq!(
+        codec::read_shells(&bytes, 1).unwrap_err(),
+        "brep.face.surface"
+    );
+    // 押し出しの面のない版 1 の区画は、今の版と同じ並びで読める
+    codec::read_shells(&shell_golden(), 1).unwrap();
+}
+
+#[test]
+fn an_extrusion_vector_that_is_zero_is_rejected() {
+    use crate::product_shape::test_fixtures::EXTRUSION;
+    let bytes = codec::write_shells(&extrusion_shells()[..1]).unwrap();
+    // 押し出しのベクトル（面の表は頂点・稜線の後なので、同じ値の並びの最後）を 0 にする
+    let vector: Vec<u8> = EXTRUSION
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let at = bytes
+        .windows(vector.len())
+        .rposition(|window| window == vector.as_slice())
+        .unwrap();
+    let mut broken = bytes.clone();
+    broken[at..at + vector.len()].fill(0);
+    assert_eq!(
+        codec::read_shells(&broken, 2).unwrap_err(),
+        "brep.face.surface"
+    );
 }
