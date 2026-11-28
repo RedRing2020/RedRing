@@ -10,3 +10,10 @@ pub mod surface_ref;
 
 pub use curve_ref::CurveRef;
 pub use surface_ref::SurfaceRef;
+
+// CurveRef・SurfaceRef が持つ形状の型（crate の中だけで使う）
+pub(crate) use geo_nurbs::{NurbsCurve3D, NurbsSurface3D};
+pub(crate) use geo_primitives::{
+    Circle3D, ConicalSurface3D, CylindricalSurface3D, Ellipse3D, InfiniteLine3D, Plane3D,
+    SphericalSurface3D, TorusSurface3D,
+};
