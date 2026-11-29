@@ -833,7 +833,7 @@ fn other_extrusions_keep_the_curve_and_the_whole_extrusion_vector() {
         curve: circle,
         vector: slanted_vector,
     });
-    // 曲線の平面の上の、接線と平行になる向き（u = 0 の接線の向き X）に押し出すと縮退する
+    // 曲線の平面の上の、接線と平行になる向き（u = π/2 の接線の向き X）に押し出すと縮退する
     let sideways = builder.direction(1.0, 0.0, 0.0);
     let sideways_vector = builder.add(Record::Vector {
         direction: sideways,
@@ -872,6 +872,12 @@ fn other_extrusions_keep_the_curve_and_the_whole_extrusion_vector() {
         let on_curve = extrusion.curve().point_at_parameter(u);
         assert!(point.distance_to(on_curve + expected * v) < 1.0e-12);
     }
+    // 円の u は、STEP の配置の X の向きから測る（u = 0 は中心から X の向きに半径の所）
+    let start = geometries.surfaces[&extruded_circle]
+        .surface
+        .point_at_uv(0.0, 0.0)
+        .unwrap();
+    assert!(start.distance_to(Point3D::new(2.0, 0.0, 0.0)) < 1.0e-12);
     assert_eq!(
         reason(&geometries, flat_spline),
         Some(GeometryError::DegenerateSurface)

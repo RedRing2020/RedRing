@@ -770,7 +770,7 @@ fn offset(surface: SurfaceRef<f64>, distance: f64) -> Result<SurfaceRef<f64>, Ge
 }
 
 fn circle(frame: &Frame, radius: f64) -> Option<TopoCircle3D<f64>> {
-    TopoCircle3D::new(frame.origin, frame.z, radius)
+    TopoCircle3D::from_frame(frame.origin, frame.z, frame.x, radius)
 }
 
 fn cylinder(frame: &Frame, radius: f64) -> Option<TopoCylindricalSurface3D<f64>> {
