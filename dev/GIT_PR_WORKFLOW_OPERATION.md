@@ -52,11 +52,11 @@
 
 1. CodeRabbit のレビューは、push を終えてから頼む
 
-- CodeRabbit のレビューは、リポジトリ全体でおよそ 1 時間に 1 回に限られる。設定（`.coderabbit.yaml`）で、push のたびの自動の再レビューを止めている（`auto_incremental_review: false`）。下書きの PR は自動ではレビューされない（`drafts: false`）
-- PR は下書き（ドラフト）で開き、push を終えてから「Ready for review」にする。Ready にしたときに、自動のレビューが 1 回走る
-- 指摘への対応は、まとめて直して push した後に、PR に `@coderabbitai review` を 1 回書いて再レビューを頼む（修正のたびに頼まない）
-- レビューの基準は、`.github/copilot-instructions.md`・`.github/skills/` と、`.coderabbit.yaml` の `knowledge_base.code_guidelines` で指定した `dev/architecture/` の規則の文書。規則の文書を増やしたら、`.coderabbit.yaml` にも足す
-- 設定を変えた後で develop に向く PR に自動のレビューが来なくなったら、`reviews.auto_review.base_branches` に `^develop$` を足す
+- いまは、スターが 10 未満のため自動のレビューが付かない。レビューは、push を終えてから「Trigger review」に印を付けるか、`@coderabbitai full review` を送って頼む（上の項）
+- PR は下書き（ドラフト）で開き、push を終えてから「Ready for review」にしてレビューを頼む
+- 指摘への対応は、まとめて直して push した後に、`@coderabbitai full review` を 1 回送って再レビューを頼む（修正のたびに頼まない）
+- 設定（`.coderabbit.yaml`）は、自動のレビューが付くようになったときに備えて、push のたびの自動の再レビュー（`auto_incremental_review: false`）と下書きの PR のレビュー（`drafts: false`）を止めている。そのときは Ready にしたときに自動のレビューが 1 回走り、develop に向く PR に来なければ `reviews.auto_review.base_branches` に `^develop$` を足す
+- レビューの基準は、`.github/copilot-instructions.md`・`.github/skills/` と、`.coderabbit.yaml` の `knowledge_base.code_guidelines` で指定した `dev/architecture/` の規則の文書。規則の文書を増やしたら、`.coderabbit.yaml` にも足す。規則は対象の `.rs` を変えた PR にだけ当たる
 
 1. PR の題名の形を固定する
 
