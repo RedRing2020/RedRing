@@ -91,3 +91,71 @@ fn the_bezier_segments_pass_through_the_curve_at_the_knots() {
         }
     }
 }
+
+/// 2 次の NURBS 曲線の 2 つの区間を、中のノットの重なり 3（次数 + 1）でつないだ曲線（P2 = P3 でつながる）
+fn curve_with_a_full_interior_knot() -> NurbsCurve3D<f64> {
+    <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+        2,
+        vec![0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0],
+        &[
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 1.0, 0.0),
+            Point3D::new(2.0, 0.0, 0.0),
+            Point3D::new(2.0, 0.0, 0.0),
+            Point3D::new(3.0, -1.0, 0.0),
+            Point3D::new(4.0, 0.0, 0.0),
+        ],
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_interior_knot_of_full_multiplicity_splits_at_its_own_control_points() {
+    let curve = curve_with_a_full_interior_knot();
+    let segments = bezier_segments(&curve).unwrap();
+    let points: Vec<Vec<Vector3D<f64>>> = segments
+        .iter()
+        .map(|segment| segment.iter().map(|h| h.point).collect())
+        .collect();
+    assert_eq!(
+        points,
+        vec![
+            vec![
+                Vector3D::new(0.0, 0.0, 0.0),
+                Vector3D::new(1.0, 1.0, 0.0),
+                Vector3D::new(2.0, 0.0, 0.0),
+            ],
+            vec![
+                Vector3D::new(2.0, 0.0, 0.0),
+                Vector3D::new(3.0, -1.0, 0.0),
+                Vector3D::new(4.0, 0.0, 0.0),
+            ],
+        ]
+    );
+    assert!(!degenerates(
+        &CurveRef::Nurbs(curve),
+        Vector3D::new(0.0, 0.0, 1.0),
+        ANGLE
+    ));
+}
+
+#[test]
+fn a_curve_with_many_control_points_splits_into_one_segment_per_knot_span() {
+    // 制御点の数に比例する時間で分ける（ノットの重なりを数え直したり、制御点の全体を作り直したりしない）
+    let count = 200_000;
+    let points: Vec<Point3D<f64>> = (0..count)
+        .map(|index| Point3D::new(index as f64, (index % 2) as f64, 0.0))
+        .collect();
+    let mut knots = vec![0.0];
+    knots.extend((0..count).map(|index| index as f64));
+    knots.push((count - 1) as f64);
+    let curve =
+        <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(1, knots, &points, None).unwrap();
+    assert_eq!(bezier_segments(&curve).unwrap().len(), count - 1);
+    assert!(!degenerates(
+        &CurveRef::Nurbs(curve),
+        Vector3D::new(0.0, 0.0, 1.0),
+        ANGLE
+    ));
+}

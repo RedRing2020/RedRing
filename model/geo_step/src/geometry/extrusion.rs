@@ -181,8 +181,8 @@ fn split(segment: &[Homogeneous]) -> (Vec<Homogeneous>, Vec<Homogeneous>) {
 /// 0 の曲線は `None`）
 fn bezier_segments(curve: &NurbsCurve3D<f64>) -> Option<Vec<Vec<Homogeneous>>> {
     let degree = curve.degree();
-    let mut knots = curve.knot_vector().to_vec();
-    let mut points: Vec<Homogeneous> = (0..curve.control_point_count())
+    let knots = curve.knot_vector();
+    let points: Vec<Homogeneous> = (0..curve.control_point_count())
         .map(|index| {
             let point = curve.control_point(index)?;
             let weight = curve.weight(index)?;
@@ -202,26 +202,30 @@ fn bezier_segments(curve: &NurbsCurve3D<f64>) -> Option<Vec<Vec<Homogeneous>>> {
     if degree == 0 || knots.len() != points.len() + degree + 1 || !clamped {
         return None;
     }
-    // 中のノットを、重なりが次数になるまで挿入する
-    let mut interior: Vec<f64> = knots
-        .iter()
-        .copied()
-        .filter(|&knot| knot != first && knot != last)
-        .collect();
-    interior.dedup();
-    for knot in interior {
-        let multiplicity = knots.iter().filter(|&&value| value == knot).count();
-        for _ in multiplicity..degree {
-            insert_knot(&mut knots, &mut points, degree, knot)?;
-        }
-    }
-    Some(
-        points
-            .windows(degree + 1)
-            .step_by(degree)
-            .map(<[Homogeneous]>::to_vec)
-            .collect(),
-    )
+    // 幅が正のノットの区間ごとに、その区間に効く制御点（次数 + 1 個）とノット（2 × 次数 + 2 個）だけを取り出し、
+    // 区間の両端のノットを、重なりが次数になるまで挿入する
+    (degree..points.len())
+        .filter(|&span| knots.get(span) < knots.get(span + 1))
+        .map(|span| {
+            let start = span - degree;
+            let mut local_knots = knots.get(start..=span + degree + 1)?.to_vec();
+            let mut local_points = points.get(start..=span)?.to_vec();
+            let (&from, &to) = (knots.get(span)?, knots.get(span + 1)?);
+            for knot in [from, to] {
+                let multiplicity = local_knots.iter().filter(|&&value| value == knot).count();
+                for _ in multiplicity..degree {
+                    insert_knot(&mut local_knots, &mut local_points, degree, knot)?;
+                }
+            }
+            // knots[local] = from < knots[local + 1] = to の区間の Bezier の制御点
+            let local = local_knots.iter().rposition(|&value| value <= from)?;
+            Some(
+                local_points
+                    .get(local.checked_sub(degree)?..=local)?
+                    .to_vec(),
+            )
+        })
+        .collect()
 }
 
 /// ノット `knot` を 1 回挿入する（Boehm の方法。重みを掛けた制御点で行う。番号が合わなければ `None`）

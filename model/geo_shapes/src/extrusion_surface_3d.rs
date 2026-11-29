@@ -89,21 +89,28 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
         for _ in 0..NEWTON_MAX_ITER {
             let partial_u = self.curve.derivative_at_parameter(u);
             let offset = point - (self.curve.point_at_parameter(u) + partial_v * v);
-            let (uu, uv) = (partial_u.dot(partial_u), partial_u.dot(partial_v));
-            let (along_u, along_v) = (partial_u.dot(offset), partial_v.dot(offset));
-            let cross = partial_u.cross(partial_v).length();
-            let (du, dv) = if cross > parallel * partial_u.length() * partial_v.length() {
-                let determinant = uu * vv - uv * uv;
+            let uu = partial_u.dot(partial_u);
+            let cross = partial_u.cross(partial_v);
+            let (du, dv) = if cross.length() > parallel * partial_u.length() * partial_v.length() {
+                // 点のずれを ∂u と ∂v の組で表す（|∂u × ∂v|² で割る式。内積の差で割ると、桁落ちで 0 になる）
+                let area = cross.dot(cross);
                 (
-                    (vv * along_u - uv * along_v) / determinant,
-                    (uu * along_v - uv * along_u) / determinant,
+                    offset.cross(partial_v).dot(cross) / area,
+                    partial_u.cross(offset).dot(cross) / area,
                 )
             } else if uu > T::ZERO {
-                (along_u / uu, T::ZERO)
+                (partial_u.dot(offset) / uu, T::ZERO)
             } else {
-                (T::ZERO, along_v / vv)
+                (T::ZERO, partial_v.dot(offset) / vv)
             };
             let next_u = clamp(u + du);
+            // u を定義域に収めたときは、収めた u で、点を V の向きに写して v を決める
+            let dv = if next_u == u + du {
+                dv
+            } else {
+                let offset = point - (self.curve.point_at_parameter(next_u) + partial_v * v);
+                partial_v.dot(offset) / vv
+            };
             let moved = (partial_u * (next_u - u) + partial_v * dv).length();
             (u, v) = (next_u, v + dv);
             if moved <= tolerance {

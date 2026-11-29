@@ -165,3 +165,39 @@ fn an_extrusion_needs_a_finite_vector_that_is_not_zero() {
     assert!(ExtrusionSurface3D::new(circle(), Vector3D::new(0.0, 0.0, 0.0)).is_none());
     assert!(ExtrusionSurface3D::new(circle(), Vector3D::new(0.0, f64::INFINITY, 1.0)).is_none());
 }
+
+#[test]
+fn the_parameters_are_found_where_the_extrusion_is_nearly_along_the_tangent() {
+    // ∂u と V の内積の差（|∂u|²|V|² − (∂u·V)²）は桁落ちで 0 になるが、外積は平行とみなす値より大きい
+    let line = CurveRef::Line(
+        InfiniteLine3D::new(Point3D::new(0.0, 0.0, 0.0), Vector3D::new(1.0, 0.0, 0.0)).unwrap(),
+    );
+    let surface = ExtrusionSurface3D::new(line, Vector3D::new(1.0, 1.0e-8, 0.0)).unwrap();
+    let point = surface.point_at_uv(0.3, 2.0).unwrap();
+    let (u, v) = surface
+        .parameter_for_point_from(point, (0.0, 0.0), 1.0e-12)
+        .unwrap();
+    assert!((u - 0.3).abs() < 1.0e-6 && (v - 2.0).abs() < 1.0e-6);
+}
+
+#[test]
+fn a_parameter_held_at_the_end_of_the_domain_still_moves_v_to_the_nearest_point() {
+    // C(u) = (u, 0, 0)、u は 0〜1。点 (−0.1, 0, 0) に最も近い u = 0 の上の点は、v = −0.05
+    let segment = CurveRef::Nurbs(
+        <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            &[Point3D::new(0.0, 0.0, 0.0), Point3D::new(1.0, 0.0, 0.0)],
+            None,
+        )
+        .unwrap(),
+    );
+    let surface = ExtrusionSurface3D::new(segment, Vector3D::new(1.0, 1.0, 0.0)).unwrap();
+    let point = Point3D::new(-0.1, 0.0, 0.0);
+    for start in [(0.0, -0.05), (0.5, 0.0)] {
+        let (u, v) = surface
+            .parameter_for_point_from(point, start, 1.0e-12)
+            .unwrap();
+        assert!(u.abs() < 1.0e-12 && (v + 0.05).abs() < 1.0e-12);
+    }
+}
