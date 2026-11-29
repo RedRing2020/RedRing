@@ -2,7 +2,7 @@
 //!
 //! パラメータ曲線は、稜線の母曲線と同じパラメータ `t` で (u, v) を返す（曲面の上で評価した点が、稜線の
 //! 母曲線の点と許容誤差の中で合う）。周期的な曲面の上では、周期で折り返さず、つながった値で持つ。正確な形に
-//! ならない組と NURBS 曲面の上では、NURBS 曲線を当てはめる（設計: BREP_AND_STEP_IMPORT_DESIGN.md 5.5）。
+//! ならない組と、NURBS 曲面・押し出しの面の上では、NURBS 曲線を当てはめる（設計: BREP_AND_STEP_IMPORT_DESIGN.md 5.5）。
 
 mod fitting;
 #[cfg(test)]
@@ -72,7 +72,7 @@ impl<T: Scalar> ParameterCurve<T> {
     /// 点と母曲線の点のずれの最大（パラメータ曲線を作れなければ `None`）
     ///
     /// 当てはめたずれは `tolerance` を超えることがある。ずれの 1 倍以上に広げた許容誤差で `new` を呼べば、
-    /// パラメータ曲線を作れる。NURBS 曲面の上では、曲面への最も近い点までの距離ではなく、このずれで稜線の
+    /// パラメータ曲線を作れる。NURBS 曲面・押し出しの面の上では、曲面への最も近い点までの距離ではなく、このずれで稜線の
     /// 曲面からのずれを測る（最も近い点の探索は、曲面の離れた部分に落ちて、ないずれを返すことがあるため）。
     pub fn deviation(
         surface: &SurfaceRef<T>,
@@ -110,7 +110,7 @@ impl<T: Scalar> ParameterCurve<T> {
     ) -> Option<(Self, T)> {
         let candidate = match surface {
             SurfaceRef::Plane(plane) => Self::on_plane(plane, curve)?,
-            SurfaceRef::Nurbs(_) => return None,
+            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => return None,
             _ => Self::line_in_uv(surface, curve, range)?,
         };
         let deviation = (0..=SAMPLE_SEGMENTS).try_fold(T::ZERO, |deviation, index| {
@@ -125,7 +125,7 @@ impl<T: Scalar> ParameterCurve<T> {
     }
 
     /// 母曲線 `curve` の区間 `range` の、解析的な曲面 `surface` からのずれの最大（区間を分けた点から、曲面の
-    /// 上の近い点までの距離で測る。NURBS 曲面では `None`。NURBS 曲面の上のずれは `deviation` で測る）
+    /// 上の近い点までの距離で測る。NURBS 曲面・押し出しの面では `None`。その上のずれは `deviation` で測る）
     ///
     /// 平面・円柱・球・トーラスでは最も近い点までの距離、円錐では軸の方向の高さが同じ点までの距離（最も
     /// 近い点までの距離を、半頂角の余弦で割った値。平たい円錐では大きくなる）になる。円錐でも、

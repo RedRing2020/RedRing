@@ -1,4 +1,4 @@
-//! 正確な形にならない組と NURBS 曲面の上の、パラメータ曲線の当てはめ
+//! 正確な形にならない組と、NURBS 曲面・押し出しの面の上の、パラメータ曲線の当てはめ
 //!
 //! 母曲線の区間を小区間に分け、小区間ごとに、両端と 1/3・2/3 の 4 点を曲面に写した (u, v) を通る 3 次の
 //! Bezier にする。写した点と、小区間の中の 3 点（4 点を通す 3 次の補間の誤差の主な項が大きくなる、
@@ -20,9 +20,10 @@ use geo_shapes::{CurveRef, SurfaceRef};
 
 /// 小区間を 2 つに分ける深さの上限（初めの小区間 1 つが、最大で 2 の この数 乗の小区間に分かれる）
 const MAX_SPLIT_DEPTH: usize = 10;
-/// NURBS 曲面の上の初めの点を探す格子の、1 方向の分け方の上限
+/// NURBS 曲面・押し出しの面の上の初めの点を探す格子の、1 方向の分け方の上限（押し出しの面の元の曲線が円・
+/// 楕円なら、この数で分ける）
 const MAX_GRID_SEGMENTS: usize = 32;
-/// NURBS 曲面の上の初めの点を探す格子の、制御点 1 つあたりの分け方
+/// NURBS 曲面・押し出しの面の上の初めの点を探す格子の、制御点 1 つあたりの分け方
 const GRID_SEGMENTS_PER_CONTROL_POINT: usize = 2;
 /// 当てはめる曲線の次数
 const DEGREE: usize = 3;
@@ -123,17 +124,36 @@ struct Mapper<'a, T: Scalar> {
 impl<T: Scalar> Mapper<'_, T> {
     /// 母曲線のパラメータ `t` の点の (u, v)（`previous` は、母曲線に沿って前の点の (u, v)）
     ///
-    /// 解析的な曲面では、点の (u, v) を、周期の分だけ動かして前の点に近づける。極の点の u は、前の点の u に
-    /// する。NURBS 曲面では、前の点（初めの点は、曲面の上の格子の点で最も近いもの）から詰める。
+    /// 閉じた式で (u, v) の求まる曲面では、点の (u, v) を、周期の分だけ動かして前の点に近づける。極の点の u
+    /// は、前の点の u にする。NURBS 曲面・押し出しの面では、前の点（初めの点は、曲面の上の格子の点で最も近い
+    /// もの）から詰める（周期のある向きも、前の点から詰めるので、つながった値になる）。
     fn uv(&self, t: T, previous: Option<Point2D<T>>) -> Option<Point2D<T>> {
         let point = self.curve.point_at_parameter(t);
-        if let SurfaceRef::Nurbs(surface) = self.surface {
-            let start = match previous {
-                Some(previous) => (previous.x(), previous.y()),
-                None => nearest_grid_point(surface, point)?,
-            };
-            let (u, v) = surface.parameter_for_point_from(point, start, self.tolerance)?;
-            return Some(Point2D::new(u, v));
+        let start = previous.map(|previous| (previous.x(), previous.y()));
+        match self.surface {
+            SurfaceRef::Nurbs(surface) => {
+                let start = match start {
+                    Some(start) => start,
+                    None => nearest_grid_point(surface, point)?,
+                };
+                let (u, v) = surface.parameter_for_point_from(point, start, self.tolerance)?;
+                return Some(Point2D::new(u, v));
+            }
+            SurfaceRef::Extrusion(surface) => {
+                let start = match start {
+                    Some(start) => start,
+                    None => {
+                        let segments = match surface.curve() {
+                            CurveRef::Nurbs(nurbs) => grid_segments(nurbs.control_point_count()),
+                            _ => MAX_GRID_SEGMENTS,
+                        };
+                        surface.initial_parameter_for_point(point, segments)?
+                    }
+                };
+                let (u, v) = surface.parameter_for_point_from(point, start, self.tolerance)?;
+                return Some(Point2D::new(u, v));
+            }
+            _ => {}
         }
         let (u, v) = self.surface.uv_of(point)?;
         let Some(previous) = previous else {
@@ -149,16 +169,29 @@ impl<T: Scalar> Mapper<'_, T> {
     }
 
     /// NURBS 曲面では、(u, v) を定義域に収めた値（Bezier は制御点の凸包の中にあるので、中の制御点を収めれば、
-    /// 定義域の端の近くを通る稜線でも、Bezier が定義域の外に出ない）。解析的な曲面では、そのまま
+    /// 定義域の端の近くを通る稜線でも、Bezier が定義域の外に出ない）。NURBS 曲線の押し出しの面では、u だけを
+    /// 元の曲線の定義域に収める（v には限りがない）。ほかの曲面では、そのまま
     fn inside(&self, uv: Point2D<T>) -> Point2D<T> {
-        let SurfaceRef::Nurbs(surface) = self.surface else {
-            return uv;
-        };
-        let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
-        Point2D::new(
-            uv.x().max(u_start).min(u_end),
-            uv.y().max(v_start).min(v_end),
-        )
+        match self.surface {
+            SurfaceRef::Nurbs(surface) => {
+                let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
+                Point2D::new(
+                    uv.x().max(u_start).min(u_end),
+                    uv.y().max(v_start).min(v_end),
+                )
+            }
+            SurfaceRef::Extrusion(surface) => match surface.curve() {
+                CurveRef::Nurbs(_) => {
+                    let (u_start, u_end) = surface
+                        .curve()
+                        .parameter_domain()
+                        .expect("a NURBS curve has a domain");
+                    Point2D::new(uv.x().max(u_start).min(u_end), uv.y())
+                }
+                _ => uv,
+            },
+            _ => uv,
+        }
     }
 
     /// (u, v) を曲面の上で評価した点と、母曲線のパラメータ `t` の点の距離（曲面の点がなければ無限大）
@@ -234,9 +267,10 @@ fn nearest_grid_point<T: Scalar>(
     point: crate::Point3D<T>,
 ) -> Option<(T, T)> {
     let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
-    let segments =
-        |count: usize| (count * GRID_SEGMENTS_PER_CONTROL_POINT).clamp(1, MAX_GRID_SEGMENTS);
-    let (u_segments, v_segments) = (segments(surface.u_count()), segments(surface.v_count()));
+    let (u_segments, v_segments) = (
+        grid_segments(surface.u_count()),
+        grid_segments(surface.v_count()),
+    );
     let mut best: Option<(T, (T, T))> = None;
     for i in 0..=u_segments {
         let u = u_start + (u_end - u_start) * T::from_f64(i as f64 / u_segments as f64);
@@ -249,4 +283,9 @@ fn nearest_grid_point<T: Scalar>(
         }
     }
     best.map(|(_, uv)| uv)
+}
+
+/// 制御点 `count` 個の向きの、初めの点を探す格子の分け方
+fn grid_segments(count: usize) -> usize {
+    (count * GRID_SEGMENTS_PER_CONTROL_POINT).clamp(1, MAX_GRID_SEGMENTS)
 }

@@ -1511,3 +1511,43 @@ fn a_loop_across_the_seam_of_a_closed_nurbs_surface_is_refused() {
         Some(BrepError::ParameterCurveGap)
     );
 }
+
+#[test]
+fn periodic_extrusion_band_closes_at_the_seam_and_requires_opposite_windings() {
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let base = horizontal_circle(0.0, 2.0);
+    let top_circle = TopoCircle3D::new_xy_plane(Point3D::new(1.0, 0.0, 3.0), 2.0).unwrap();
+    let bottom = circle_edge(&mut brep, base);
+    let top = circle_edge(&mut brep, top_circle);
+    let surface = SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(
+            CurveRef::Circle(base),
+            geo_core::Vector3D::new(1.0, 0.0, 3.0),
+        )
+        .unwrap(),
+    );
+
+    let band = brep
+        .add_face(
+            surface.clone(),
+            true,
+            vec![vec![forward(bottom)], vec![backward(top)]],
+        )
+        .unwrap();
+    assert!(brep.has_readable_winding(band));
+    assert!(brep.is_face_oriented(band));
+    let lower_loop = brep.face_loop(brep.face(band).loops()[0]);
+    let uv = &lower_loop.parameter_curves()[0];
+    let (start, end) = (uv.point_at(0.0).unwrap(), uv.point_at(TAU).unwrap());
+    assert!((end.x() - start.x() - TAU).abs() < TOLERANCE);
+    assert!((end.y() - start.y()).abs() < TOLERANCE);
+
+    for loops in [
+        vec![vec![forward(bottom)], vec![forward(top)]],
+        vec![vec![backward(bottom)], vec![forward(top)]],
+        vec![vec![forward(bottom)]],
+    ] {
+        let face = brep.add_face(surface.clone(), true, loops).unwrap();
+        assert!(!brep.is_face_oriented(face));
+    }
+}

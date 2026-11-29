@@ -789,3 +789,223 @@ fn converting_stops_when_the_progress_closure_breaks() {
     assert_eq!(result.err(), Some(Cancelled));
     assert_eq!(reports, 1);
 }
+
+#[test]
+fn other_extrusions_keep_the_curve_and_the_whole_extrusion_vector() {
+    let mut builder = Builder::new();
+    let points: Vec<u64> = [
+        [0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [3.0, 2.0, 0.0],
+        [4.0, 0.0, 0.0],
+    ]
+    .iter()
+    .map(|&[x, y, z]| builder.point(x, y, z))
+    .collect();
+    let spline = builder.add(Record::BSplineCurve(BSplineCurve {
+        degree: 3,
+        control_points: points,
+        closed: Some(false),
+        multiplicities: vec![4, 4],
+        knots: vec![0.0, 1.0],
+        weights: None,
+    }));
+    let slanted = builder.direction(0.0, 0.6, 0.8);
+    let slanted_vector = builder.add(Record::Vector {
+        direction: slanted,
+        magnitude: 2.5,
+    });
+    let extruded_spline = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: spline,
+        vector: slanted_vector,
+    });
+    // 軸と平行でない向きに押し出した円は、押し出しの面の型（円柱にしない）
+    let frame = builder.placement(
+        [0.0, 0.0, 0.0],
+        Some([0.0, 0.0, 1.0]),
+        Some([1.0, 0.0, 0.0]),
+    );
+    let circle = builder.add(Record::Circle {
+        placement: frame,
+        radius: 2.0,
+    });
+    let extruded_circle = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: slanted_vector,
+    });
+    // 曲線の平面の上の、接線と平行になる向き（u = π/2 の接線の向き X）に押し出すと縮退する
+    let sideways = builder.direction(1.0, 0.0, 0.0);
+    let sideways_vector = builder.add(Record::Vector {
+        direction: sideways,
+        magnitude: 1.0,
+    });
+    let flat_spline = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: spline,
+        vector: sideways_vector,
+    });
+    let flat_circle = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: sideways_vector,
+    });
+    // 放物線を元にする面は範囲の外
+    let parabola = builder.add(Record::Parabola {
+        placement: frame,
+        focal_distance: 0.5,
+    });
+    let extruded_parabola = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: parabola,
+        vector: slanted_vector,
+    });
+    let geometries = builder.convert();
+
+    for id in [extruded_spline, extruded_circle] {
+        let surface = &geometries.surfaces[&id];
+        assert_eq!(surface.sense, Sense::Same);
+        let SurfaceRef::Extrusion(extrusion) = &surface.surface else {
+            panic!("an extrusion");
+        };
+        // 押し出しのベクトルは、方向に大きさを掛けたもの
+        let expected = Vector3D::new(0.0, 1.5, 2.0);
+        assert!((extrusion.extrusion() - expected).length() < 1.0e-12);
+        let (u, v) = (0.25, 0.4);
+        let point = surface.surface.point_at_uv(u, v).unwrap();
+        let on_curve = extrusion.curve().point_at_parameter(u);
+        assert!(point.distance_to(on_curve + expected * v) < 1.0e-12);
+    }
+    // 円の u は、STEP の配置の X の向きから測る（u = 0 は中心から X の向きに半径の所）
+    let start = geometries.surfaces[&extruded_circle]
+        .surface
+        .point_at_uv(0.0, 0.0)
+        .unwrap();
+    assert!(start.distance_to(Point3D::new(2.0, 0.0, 0.0)) < 1.0e-12);
+    assert_eq!(
+        reason(&geometries, flat_spline),
+        Some(GeometryError::DegenerateSurface)
+    );
+    assert_eq!(
+        reason(&geometries, flat_circle),
+        Some(GeometryError::DegenerateSurface)
+    );
+    assert_eq!(
+        reason(&geometries, extruded_parabola),
+        Some(GeometryError::Unsupported)
+    );
+}
+
+#[test]
+fn a_zero_magnitude_keeps_planes_and_cylinders_but_not_the_extrusion_type() {
+    let mut builder = Builder::new();
+    let frame = builder.placement(
+        [0.0, 0.0, 0.0],
+        Some([0.0, 0.0, 1.0]),
+        Some([1.0, 0.0, 0.0]),
+    );
+    let circle = builder.add(Record::Circle {
+        placement: frame,
+        radius: 2.0,
+    });
+    let up = builder.direction(0.0, 0.0, 1.0);
+    let slanted = builder.direction(0.0, 0.6, 0.8);
+    let zero_up = builder.add(Record::Vector {
+        direction: up,
+        magnitude: 0.0,
+    });
+    let zero_slanted = builder.add(Record::Vector {
+        direction: slanted,
+        magnitude: 0.0,
+    });
+    // 平面・円柱は向きだけを使うので、大きさが 0 でも読む
+    let cylinder = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: zero_up,
+    });
+    // 押し出しの面の型は、大きさを掛けたベクトルを持つので、大きさが 0 なら作れない
+    let extrusion = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector: zero_slanted,
+    });
+    let geometries = builder.convert();
+
+    assert!(matches!(
+        geometries.surfaces[&cylinder].surface,
+        SurfaceRef::Cylinder(_)
+    ));
+    assert_eq!(
+        reason(&geometries, extrusion),
+        Some(GeometryError::InvalidShape)
+    );
+}
+
+#[test]
+fn a_circle_extrusion_uses_the_rotated_step_frame_for_points_and_normals() {
+    let mut builder = Builder::new();
+    let placement = builder.placement(
+        [10.0, 20.0, 30.0],
+        Some([0.0, 0.0, 1.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
+    let circle = builder.add(Record::Circle {
+        placement,
+        radius: 2.0,
+    });
+    let direction = builder.direction(3.0, 0.0, 4.0);
+    let vector = builder.add(Record::Vector {
+        direction,
+        magnitude: 5.0,
+    });
+    let extrusion = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector,
+    });
+    let geometries = builder.convert();
+    let surface = &geometries.surfaces[&extrusion].surface;
+    assert!(matches!(surface, SurfaceRef::Extrusion(_)));
+
+    let point = surface.point_at_uv(0.0, -2.0).unwrap();
+    assert!(point.distance_to(Point3D::new(4.0, 22.0, 22.0)) < TOLERANCE);
+    let point = surface
+        .point_at_uv(std::f64::consts::FRAC_PI_2, 0.0)
+        .unwrap();
+    assert!(point.distance_to(Point3D::new(8.0, 20.0, 30.0)) < TOLERANCE);
+    // u = 0 での接線は −X なので、押し出しのベクトルとの外積は +Y を向く。
+    let normal = surface.normal_at_uv(0.0, -2.0).unwrap();
+    assert!((normal - Vector3D::new(0.0, 1.0, 0.0)).length() < TOLERANCE);
+}
+
+#[test]
+fn an_ellipse_extrusion_is_read_but_its_offset_is_unsupported() {
+    let mut builder = Builder::new();
+    let placement = builder.placement([0.0, 0.0, 0.0], None, None);
+    let ellipse = builder.add(Record::Ellipse {
+        placement,
+        semi_axis_1: 4.0,
+        semi_axis_2: 2.0,
+    });
+    let direction = builder.direction(0.0, 0.0, 1.0);
+    let vector = builder.add(Record::Vector {
+        direction,
+        magnitude: 3.0,
+    });
+    let extrusion = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: ellipse,
+        vector,
+    });
+    let offset = builder.add(Record::OffsetSurface {
+        surface: extrusion,
+        distance: 1.0,
+    });
+    let geometries = builder.convert();
+    let SurfaceRef::Extrusion(surface) = &geometries.surfaces[&extrusion].surface else {
+        panic!("an extrusion");
+    };
+    assert!(matches!(surface.curve(), CurveRef::Ellipse(_)));
+    let point = surface
+        .point_at_uv(std::f64::consts::FRAC_PI_2, 2.0)
+        .unwrap();
+    assert!(point.distance_to(Point3D::new(0.0, 2.0, 6.0)) < TOLERANCE);
+    assert!(!geometries.surfaces.contains_key(&offset));
+    assert_eq!(
+        reason(&geometries, offset),
+        Some(GeometryError::Unsupported)
+    );
+}

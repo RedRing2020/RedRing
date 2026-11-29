@@ -1,4 +1,4 @@
-//! モデルファイルの区画の中身のバイトの並び（`MSEQ` は版 2、ほかの区画は版 1）
+//! モデルファイルの区画の中身のバイトの並び（`MSEQ`・`SHEL` は版 2、ほかの区画は版 1）
 //!
 //! 数値はすべてリトルエンディアン。文字列は長さ `u32` と UTF-8 のバイト列、有無は `u8`（0: なし、1: あり）、
 //! ID と改訂の鍵は UUID の 16 バイト、時刻は UNIX 時刻の秒 `i64` とナノ秒 `u32` で表す。
@@ -17,10 +17,11 @@
 //!   - B-rep の表: 全体の許容誤差 `f64`、頂点の数 `u32` と頂点ごとに点 `f64`×3・許容誤差 `f64`、稜線の数 `u32` と
 //!     稜線ごとに曲線の種類 `u8`（1: 直線、2: 円、3: 楕円、4: NURBS 曲線）と `geo_io::binary_geometry` の曲線・区間
 //!     `f64`×2・始点と終点の頂点の番号 `u32`×2・許容誤差 `f64`、面の数 `u32` と面ごとに曲面の種類 `u8`（1: 平面、
-//!     2: 円柱、3: 円錐、4: 球、5: トーラス、6: NURBS 曲面）と曲面・向き `u8`（1: 曲面の法線と同じ）・ループの数
+//!     2: 円柱、3: 円錐、4: 球、5: トーラス、6: NURBS 曲面、7: 押し出しの面（版 2 から））と曲面（押し出しの面は、
+//!     稜線と同じ曲線の種類 `u8` と曲線・押し出しのベクトル `f64`×3）・向き `u8`（1: 曲面の法線と同じ）・ループの数
 //!     `u32` とループごとに稜線の使用の数 `u32` と使用（稜線の番号 `u32`・稜線の向きに沿うか `u8`）、シェルの数
 //!     `u32` とシェルごとに面の数 `u32` と面の番号 `u32`、立体の数 `u32` と立体ごとにシェルの数 `u32` とシェルの
-//!     番号 `u32`。番号は表の中の位置
+//!     番号 `u32`。番号は表の中の位置。版 1 の区画は、並びが同じで、押し出しの面がないもの
 //!   - シェル: エンティティの ID、B-rep の表の番号 `u32`（同じ部品の出現は同じ表を指す）、配置（4×4 の行列の
 //!     `f64`×16。行の順）、面の数 `u32` と面の ID（B-rep の面の順）、元の要素（有無と、ファイルの名前（文字列）・
 //!     出現の数 `u32` と出現のエンティティの番号 `u64`・面の数 `u32` と元の面のエンティティの番号 `u64`）、
@@ -63,8 +64,8 @@ use geo_io::binary_geometry::{
     write_circle, write_cone, write_cylinder, write_ellipse, write_line, write_nurbs_curve,
     write_nurbs_surface, write_plane, write_sphere, write_torus, write_triangle_mesh,
 };
-use geo_shapes::{CurveRef, SurfaceRef};
-use geo_topology::{BrepRecords, EdgeRecord, FaceRecord, Point3D, VertexRecord};
+use geo_shapes::{CurveRef, ExtrusionSurface3D, SurfaceRef};
+use geo_topology::{BrepRecords, EdgeRecord, FaceRecord, Point3D, Vector3D, VertexRecord};
 use uuid::Uuid;
 
 use super::{SpaceModelFileError, SpaceModelSaveInfo};
@@ -667,6 +668,9 @@ const SURFACE_CONE: u8 = 3;
 const SURFACE_SPHERE: u8 = 4;
 const SURFACE_TORUS: u8 = 5;
 const SURFACE_NURBS: u8 = 6;
+const SURFACE_EXTRUSION: u8 = 7;
+/// 押し出しの面を書く区画 `SHEL` の版
+const SHELL_EXTRUSION_VERSION: u16 = 2;
 
 /// シェルの記録を書く（同じ B-rep の表を共有するシェルは、表を 1 回だけ書いて番号で指す）
 pub(super) fn write_shells(shells: &[ProductShellRecord]) -> Result<Vec<u8>, SpaceModelFileError> {
@@ -734,24 +738,7 @@ pub(super) fn write_brep(
     }
     out.count(brep.edges.len(), "brep.edges")?;
     for edge in &brep.edges {
-        match &edge.curve {
-            CurveRef::Line(line) => {
-                out.u8(CURVE_LINE);
-                write_line(&mut out.0, line);
-            }
-            CurveRef::Circle(circle) => {
-                out.u8(CURVE_CIRCLE);
-                write_circle(&mut out.0, circle);
-            }
-            CurveRef::Ellipse(ellipse) => {
-                out.u8(CURVE_ELLIPSE);
-                write_ellipse(&mut out.0, ellipse);
-            }
-            CurveRef::Nurbs(nurbs) => {
-                out.u8(CURVE_NURBS);
-                write_nurbs_curve(&mut out.0, nurbs).map_err(geometry_write_error)?;
-            }
-        }
+        write_curve(out, &edge.curve)?;
         out.f64(edge.parameter_range.0);
         out.f64(edge.parameter_range.1);
         out.count(edge.start, "brep.edge.start")?;
@@ -785,6 +772,14 @@ pub(super) fn write_brep(
                 out.u8(SURFACE_NURBS);
                 write_nurbs_surface(&mut out.0, nurbs).map_err(geometry_write_error)?;
             }
+            SurfaceRef::Extrusion(extrusion) => {
+                out.u8(SURFACE_EXTRUSION);
+                write_curve(out, extrusion.curve())?;
+                let vector = extrusion.extrusion();
+                out.f64(vector.x());
+                out.f64(vector.y());
+                out.f64(vector.z());
+            }
         }
         out.bool(face.same_sense);
         out.count(face.loops.len(), "brep.face.loops")?;
@@ -808,13 +803,40 @@ pub(super) fn write_brep(
     Ok(())
 }
 
-pub(super) fn read_shells(bytes: &[u8]) -> Result<Vec<ProductShellRecord>, FieldError> {
+/// 曲線の種類と曲線を書く
+fn write_curve(out: &mut ByteWriter, curve: &CurveRef<f64>) -> Result<(), SpaceModelFileError> {
+    match curve {
+        CurveRef::Line(line) => {
+            out.u8(CURVE_LINE);
+            write_line(&mut out.0, line);
+        }
+        CurveRef::Circle(circle) => {
+            out.u8(CURVE_CIRCLE);
+            write_circle(&mut out.0, circle);
+        }
+        CurveRef::Ellipse(ellipse) => {
+            out.u8(CURVE_ELLIPSE);
+            write_ellipse(&mut out.0, ellipse);
+        }
+        CurveRef::Nurbs(nurbs) => {
+            out.u8(CURVE_NURBS);
+            write_nurbs_curve(&mut out.0, nurbs).map_err(geometry_write_error)?;
+        }
+    }
+    Ok(())
+}
+
+/// 版 `version` の区画 `SHEL` の中身 `bytes` を読む
+pub(super) fn read_shells(
+    bytes: &[u8],
+    version: u16,
+) -> Result<Vec<ProductShellRecord>, FieldError> {
     let mut cursor = ByteReader::new(bytes);
     // B-rep の表 1 つは、許容誤差と要素の数だけで 28 バイト以上
     let brep_count = cursor.count(28).map_err(|_| "breps")?;
     let mut breps = Vec::with_capacity(brep_count);
     for _ in 0..brep_count {
-        let records = read_brep(&mut cursor)?;
+        let records = read_brep(&mut cursor, version)?;
         let brep = Brep::from_records(records).map_err(|_| "brep")?;
         // 保存する表なら必ず満たす性質（稜線の端と頂点の一致・ループのつながり）だけを確かめる。面の向きなどは、
         // 取り込んだ表で合わないことがあるため求めない
@@ -890,7 +912,18 @@ fn read_u64_list(cursor: &mut ByteReader<'_>, field: FieldError) -> Result<Vec<u
     Ok(values)
 }
 
-fn read_brep(cursor: &mut ByteReader<'_>) -> Result<BrepRecords<f64>, FieldError> {
+/// 曲線の種類と曲線を読む（`field` は、知らない種類のときの理由）
+fn read_curve(cursor: &mut ByteReader<'_>, field: FieldError) -> Result<CurveRef<f64>, FieldError> {
+    Ok(match cursor.u8()? {
+        CURVE_LINE => CurveRef::Line(cursor.geometry(read_line)?),
+        CURVE_CIRCLE => CurveRef::Circle(cursor.geometry(read_circle)?),
+        CURVE_ELLIPSE => CurveRef::Ellipse(cursor.geometry(read_ellipse)?),
+        CURVE_NURBS => CurveRef::Nurbs(cursor.geometry(read_nurbs_curve)?),
+        _ => return Err(field),
+    })
+}
+
+fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f64>, FieldError> {
     let tolerance = cursor.f64()?;
     let count = cursor.count(32).map_err(|_| "brep.vertices")?;
     let mut vertices = Vec::with_capacity(count);
@@ -904,13 +937,7 @@ fn read_brep(cursor: &mut ByteReader<'_>) -> Result<BrepRecords<f64>, FieldError
     let count = cursor.count(33).map_err(|_| "brep.edges")?;
     let mut edges = Vec::with_capacity(count);
     for _ in 0..count {
-        let curve = match cursor.u8()? {
-            CURVE_LINE => CurveRef::Line(cursor.geometry(read_line)?),
-            CURVE_CIRCLE => CurveRef::Circle(cursor.geometry(read_circle)?),
-            CURVE_ELLIPSE => CurveRef::Ellipse(cursor.geometry(read_ellipse)?),
-            CURVE_NURBS => CurveRef::Nurbs(cursor.geometry(read_nurbs_curve)?),
-            _ => return Err("brep.edge.curve"),
-        };
+        let curve = read_curve(cursor, "brep.edge.curve")?;
         edges.push(EdgeRecord {
             curve,
             parameter_range: (cursor.f64()?, cursor.f64()?),
@@ -930,6 +957,13 @@ fn read_brep(cursor: &mut ByteReader<'_>) -> Result<BrepRecords<f64>, FieldError
             SURFACE_SPHERE => SurfaceRef::Sphere(cursor.geometry(read_sphere)?),
             SURFACE_TORUS => SurfaceRef::Torus(cursor.geometry(read_torus)?),
             SURFACE_NURBS => SurfaceRef::Nurbs(cursor.geometry(read_nurbs_surface)?),
+            SURFACE_EXTRUSION if version >= SHELL_EXTRUSION_VERSION => {
+                let curve = read_curve(cursor, "brep.face.surface")?;
+                let vector = Vector3D::new(cursor.f64()?, cursor.f64()?, cursor.f64()?);
+                SurfaceRef::Extrusion(
+                    ExtrusionSurface3D::new(curve, vector).ok_or("brep.face.surface")?,
+                )
+            }
             _ => return Err("brep.face.surface"),
         };
         let same_sense = cursor.bool("brep.face.same_sense")?;

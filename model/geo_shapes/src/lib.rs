@@ -4,11 +4,14 @@
 //! 現在の提供:
 //! - CurveRef: 稜線が参照する母曲線
 //! - SurfaceRef: 面が載る曲面
+//! - ExtrusionSurface3D: 押し出しの面
 
 pub mod curve_ref;
+pub mod extrusion_surface_3d;
 pub mod surface_ref;
 
 pub use curve_ref::CurveRef;
+pub use extrusion_surface_3d::ExtrusionSurface3D;
 pub use surface_ref::SurfaceRef;
 
 // CurveRef・SurfaceRef が持つ形状の型（crate の中だけで使う）

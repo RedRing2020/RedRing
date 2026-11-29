@@ -2,11 +2,13 @@
 //!
 //! 配置を正規直交の座標系にし、直線・円・楕円・平面・円柱・円錐・球・トーラスを解析的な型（形を変えない）、
 //! B-spline を `geo_nurbs` の型（両端を固定していないものは、同じ形の固定したものに直す）にする。放物線・
-//! 双曲線は、稜線の区間が決まったときに NURBS にするため、円錐曲線として返す。押し出し・回転・オフセットの
-//! 面は、7 章の範囲だけを読む。読めない幾何は、理由を記録して、ほかを読み続ける。
+//! 双曲線は、稜線の区間が決まったときに NURBS にするため、円錐曲線として返す。押し出しの面は、平面・円柱に
+//! なるものはその型、ほかは元の曲線と押し出しのベクトルで持つ型にする（7.2）。回転・オフセットの面は、7 章の
+//! 範囲だけを読む。読めない幾何は、理由を記録して、ほかを読み続ける。
 
 mod bspline;
 mod conic;
+mod extrusion;
 mod placement;
 #[cfg(test)]
 mod tests;
@@ -22,7 +24,7 @@ use geo_contracts::{
     SphericalSurface3DConstructor, ToleranceSettings, TorusSurface3DConstructor,
 };
 use geo_core::{Direction3D, Point3D, Vector3D};
-use geo_shapes::{CurveRef, SurfaceRef};
+use geo_shapes::{CurveRef, ExtrusionSurface3D, SurfaceRef};
 use geo_topology::{
     TopoCircle3D, TopoConicalSurface3D, TopoCylindricalSurface3D, TopoEllipse3D,
     TopoInfiniteLine3D, TopoPlane3D, TopoSphericalSurface3D, TopoTorusSurface3D,
@@ -88,6 +90,8 @@ pub enum GeometryError {
     InvalidBSpline,
     /// 設計書 7 章の範囲の外の押し出し・回転・オフセットの面
     Unsupported,
+    /// 押し出しの面で、押し出しのベクトルが元の曲線の接線と平行になる点がある（法線が決まらない）
+    DegenerateSurface,
     /// 曲面の上の曲線・オフセットの面が、たどると自分を指している
     CyclicReference,
 }
@@ -280,6 +284,17 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// 方向に大きさを掛けたベクトル
+    fn scaled_vector(&self, id: u64) -> Result<Vector3D<f64>, GeometryError> {
+        match self.record(id)? {
+            Record::Vector {
+                direction,
+                magnitude,
+            } => Ok(self.direction(*direction)?.as_vector() * *magnitude),
+            _ => Err(GeometryError::MissingReference),
+        }
+    }
+
     /// 配置（`AXIS2_PLACEMENT_3D`）の正規直交の座標系
     fn frame(&self, id: u64) -> Result<Frame, GeometryError> {
         let Record::Placement {
@@ -439,7 +454,8 @@ impl<'a> Converter<'a> {
             )),
             Record::SurfaceOfLinearExtrusion { curve, vector } => {
                 let direction = self.vector(*vector)?;
-                self.extrusion(*curve, direction)?
+                let extrusion = self.scaled_vector(*vector)?;
+                self.extrusion(*curve, direction, extrusion)?
             }
             Record::SurfaceOfRevolution { curve, axis } => self.revolution(*curve, *axis)?,
             Record::OffsetSurface { surface, distance } => {
@@ -460,14 +476,18 @@ impl<'a> Converter<'a> {
         })
     }
 
-    /// 押し出しの面: 直線は平面、押し出しの向きが軸と平行な円は円柱（ほかは範囲の外）
+    /// 押し出しの面: 直線は平面、押し出しの向きが軸と平行な円は円柱、ほかの円・楕円・NURBS 曲線は押し出しの面の
+    /// 型（放物線・双曲線は範囲の外。押し出しのベクトルが曲線の接線と平行になる点があれば、縮退するとして外す）
     ///
     /// STEP の押し出しの面の法線は、曲線の接線 × 押し出しの向き。平面はこの法線で作り、円柱（外向き）は、
-    /// 押し出しの向きが円の軸と逆なら、法線が逆になる。
+    /// 押し出しの向きが円の軸と逆なら、法線が逆になる。押し出しの面の型は、STEP と同じパラメータと法線の向き。
+    /// 平面・円柱は向き `direction` だけを使い、押し出しの面の型は、大きさを掛けた `extrusion` を持つ（大きさが 0
+    /// なら型を作れない）。
     fn extrusion(
         &mut self,
         curve: u64,
         direction: Direction3D<f64>,
+        extrusion: Vector3D<f64>,
     ) -> Result<Surface, GeometryError> {
         use geo_contracts::{Circle3DProperties, InfiniteLine3DProperties};
         let angle = self.tolerances.angle_tolerance;
@@ -487,17 +507,15 @@ impl<'a> Converter<'a> {
                     sense: Sense::Same,
                 })
             }
-            Curve::Base(CurveRef::Circle(circle)) => {
-                let along = circle.axis().as_vector().dot(direction.as_vector());
+            Curve::Base(CurveRef::Circle(circle))
                 if circle
                     .axis()
                     .as_vector()
                     .cross(direction.as_vector())
                     .length()
-                    > angle
-                {
-                    return Err(GeometryError::Unsupported);
-                }
+                    <= angle =>
+            {
+                let along = circle.axis().as_vector().dot(direction.as_vector());
                 Ok(Surface {
                     surface: SurfaceRef::Cylinder(
                         TopoCylindricalSurface3D::new(
@@ -511,7 +529,18 @@ impl<'a> Converter<'a> {
                     sense: sense_of(along < 0.0),
                 })
             }
-            _ => Err(GeometryError::Unsupported),
+            Curve::Base(curve) => {
+                let surface =
+                    ExtrusionSurface3D::new(curve, extrusion).ok_or(GeometryError::InvalidShape)?;
+                if extrusion::degenerates(surface.curve(), extrusion, angle) {
+                    return Err(GeometryError::DegenerateSurface);
+                }
+                Ok(Surface {
+                    surface: SurfaceRef::Extrusion(surface),
+                    sense: Sense::Same,
+                })
+            }
+            Curve::Conic(_) => Err(GeometryError::Unsupported),
         }
     }
 
@@ -736,12 +765,12 @@ fn offset(surface: SurfaceRef<f64>, distance: f64) -> Result<SurfaceRef<f64>, Ge
             )
             .ok_or_else(invalid)?,
         ),
-        SurfaceRef::Nurbs(_) => return Err(GeometryError::Unsupported),
+        SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => return Err(GeometryError::Unsupported),
     })
 }
 
 fn circle(frame: &Frame, radius: f64) -> Option<TopoCircle3D<f64>> {
-    TopoCircle3D::new(frame.origin, frame.z, radius)
+    TopoCircle3D::from_frame(frame.origin, frame.z, frame.x, radius)
 }
 
 fn cylinder(frame: &Frame, radius: f64) -> Option<TopoCylindricalSurface3D<f64>> {

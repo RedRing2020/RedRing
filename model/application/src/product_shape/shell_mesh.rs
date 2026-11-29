@@ -472,19 +472,19 @@ struct FaceSurface<'a> {
     poles: (Option<f64>, Option<f64>),
     /// 円錐の面の中の半径の絶対値の最大（頂点の先の、半径が負の側も含む）
     cone_radius: f64,
-    /// NURBS 曲面の面の中で測った、u・v の向きの曲がり
-    nurbs: Option<NurbsMeasure>,
+    /// NURBS 曲面・押し出しの面の面の中で測った、u・v の向きの曲がり
+    measure: Option<BendMeasure>,
 }
 
-/// NURBS 曲面の面の (u, v) の範囲に格子で点を取って測った、u・v の向きの曲がり（設計書 6.3）
-struct NurbsMeasure {
+/// NURBS 曲面・押し出しの面の面の (u, v) の範囲に格子で点を取って測った、u・v の向きの曲がり（設計書 6.3）
+struct BendMeasure {
     /// 面の (u, v) の範囲の幅
     spans: (f64, f64),
     /// u・v の向きの、測った点ごとの曲がり（曲がっていない点は除く）
     bends: (Vec<Bend>, Vec<Bend>),
 }
 
-/// NURBS 曲面の面の中で測った 1 点の、u か v の向きの曲がり
+/// 面の中で測った 1 点の、u か v の向きの曲がり
 struct Bend {
     /// 曲がりの半径
     radius: f64,
@@ -496,17 +496,17 @@ struct Bend {
     width: f64,
 }
 
-/// NURBS 曲面の面の曲がりを測る格子の、u・v の向きの区間の数
-const NURBS_MEASURE_SEGMENTS: usize = 16;
+/// 面の曲がりを測る格子の、u・v の向きの区間の数
+const MEASURE_SEGMENTS: usize = 16;
 
-impl NurbsMeasure {
+impl BendMeasure {
     /// 面の (u, v) の範囲 `low`〜`high` に格子で点を取って測る（測れなければ `None`）
     fn new(surface: &SurfaceRef<f64>, low: (f64, f64), high: (f64, f64)) -> Option<Self> {
         let spans = (high.0 - low.0, high.1 - low.1);
         if !(spans.0 > 0.0 && spans.1 > 0.0 && spans.0.is_finite() && spans.1.is_finite()) {
             return None;
         }
-        let count = NURBS_MEASURE_SEGMENTS;
+        let count = MEASURE_SEGMENTS;
         let steps = (spans.0 / count as f64, spans.1 / count as f64);
         let mut grid = Vec::with_capacity((count + 1) * (count + 1));
         for i in 0..=count {
@@ -629,19 +629,20 @@ impl<'a> FaceSurface<'a> {
             }
             _ => 0.0,
         };
-        let nurbs = match surface {
+        let measure = match surface {
             SurfaceRef::Nurbs(nurbs) if loops.is_empty() => {
                 let ((u_min, u_max), (v_min, v_max)) = nurbs.parameter_domain();
-                NurbsMeasure::new(surface, (u_min, v_min), (u_max, v_max))
+                BendMeasure::new(surface, (u_min, v_min), (u_max, v_max))
             }
-            SurfaceRef::Nurbs(_) => {
+            // 押し出しの面は閉じた曲面でないので、いつもループがある
+            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => {
                 let (u_low, u_high) = loops
                     .iter()
                     .flatten()
                     .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
                         (low.min(point.uv.x()), high.max(point.uv.x()))
                     });
-                NurbsMeasure::new(surface, (u_low, low), (u_high, high))
+                BendMeasure::new(surface, (u_low, low), (u_high, high))
             }
             _ => None,
         };
@@ -649,7 +650,7 @@ impl<'a> FaceSurface<'a> {
             surface,
             poles,
             cone_radius,
-            nurbs,
+            measure,
         }
     }
 }
@@ -675,10 +676,12 @@ impl TriangulationSurface for FaceSurface<'_> {
         let step = |radius: f64| Some(chord_angle_step(radius, chord_tolerance, max_angle));
         match self.surface {
             SurfaceRef::Plane(_) => (None, None),
-            SurfaceRef::Nurbs(_) => self.nurbs.as_ref().map_or((None, None), |nurbs| {
-                let (u, v) = nurbs.steps(chord_tolerance, max_angle);
-                (Some(u), Some(v))
-            }),
+            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => {
+                self.measure.as_ref().map_or((None, None), |measure| {
+                    let (u, v) = measure.steps(chord_tolerance, max_angle);
+                    (Some(u), Some(v))
+                })
+            }
             SurfaceRef::Cylinder(cylinder) => (step(cylinder.radius()), None),
             SurfaceRef::Cone(_) => (step(self.cone_radius), None),
             SurfaceRef::Sphere(sphere) => (step(sphere.radius()), step(sphere.radius())),
