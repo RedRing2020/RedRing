@@ -50,6 +50,14 @@
 - 指摘への対応は、すべての指摘を 1 つのコミットにまとめて直してから push する（指摘ごとにコミットして push しない）。Copilot の再レビューは最後に 1 回だけ依頼する
 - push の前に、まだ push していないコミットを見直してまとめる（fmt・clippy の直しは、直す元のコミットに含める）。push したコミットは書き換えない（強制 push はしない）
 
+1. CodeRabbit のレビューは、push を終えてから頼む
+
+- CodeRabbit のレビューは、リポジトリ全体でおよそ 1 時間に 1 回に限られる。設定（`.coderabbit.yaml`）で、push のたびの自動の再レビューを止めている（`auto_incremental_review: false`）。下書きの PR は自動ではレビューされない（`drafts: false`）
+- PR は下書き（ドラフト）で開き、push を終えてから「Ready for review」にする。Ready にしたときに、自動のレビューが 1 回走る
+- 指摘への対応は、まとめて直して push した後に、PR に `@coderabbitai review` を 1 回書いて再レビューを頼む（修正のたびに頼まない）
+- レビューの基準は、`.github/copilot-instructions.md`・`.github/skills/` と、`.coderabbit.yaml` の `knowledge_base.code_guidelines` で指定した `dev/architecture/` の規則の文書。規則の文書を増やしたら、`.coderabbit.yaml` にも足す
+- 設定を変えた後で develop に向く PR に自動のレビューが来なくなったら、`reviews.auto_review.base_branches` に `^develop$` を足す
+
 1. PR の題名の形を固定する
 
 - PR の題名は、次の形にする（Conventional Commits の形に、Issue の番号を足したもの）

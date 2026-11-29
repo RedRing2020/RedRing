@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit のレビューはリポジトリ全体でおよそ 1 時間に 1 回に限られるため、
+# push のたびの自動の再レビューを止め、必要なときだけ `@coderabbitai review` で頼む。
+# 運用の手順は dev/GIT_PR_WORKFLOW_OPERATION.md に書く。
+language: "ja-JP"
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: false
+  path_filters:
+    - "!**/Cargo.lock"
+  path_instructions:
+    - path: "**/*.rs"
+      instructions: |
+        clippy と rustfmt は CI で確かめているので、同じ指摘は出さないでください。
+        次を重点に見てください。
+        - 浮動小数点の比較が、許容誤差を通っているか（`==` での比較、許容誤差の値のリテラルの直書き）
+        - 退化した形状（長さ 0、半径 0、平行、同一点）での扱い
+        - 幾何の計算での `unwrap`・`expect`・パニック（失敗は `Option`・`Result` で返す）
+        - 計算量（点列や制御点の数に対して二乗以上になっていないか）
+        - `geo_algorithms` の実装のファイルで `use geo_primitives::...` を直接書いていないか（`crate::` の再エクスポートを使う）
+        - ソースコードとコメントに、Issue・PR の番号や URL を書いていないか
+        - `model/` の実行時のエラー・ログの文言が英語か
+        - `// ====` のような区切り線のコメントを新しく足していないか
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - files: "dev/architecture/GEOMETRIC_TOLERANCE_USAGE_RULES.md"
+        applyTo: "**/*.rs"
+      - files: "dev/architecture/NUMERIC_HELPER_RULES.md"
+        applyTo: "**/*.rs"
+      - files: "dev/architecture/GEO_API_ADDITION_RULES.md"
+        applyTo: "model/geo_*/**/*.rs"
+      - files: "dev/architecture/GEO_ALGORITHMS_MODULE_STRUCTURE_RULES.md"
+        applyTo: "model/geo_algorithms/**/*.rs"
+      - files: "dev/architecture/GEO_PRIMITIVES_MODULE_STRUCTURE_RULES.md"
+        applyTo: "model/geo_primitives/**/*.rs,model/geo_nurbs/**/*.rs,model/geo_core/**/*.rs"
+      - files: "dev/architecture/TEST_PLACEMENT_RULES.md"
+        applyTo: "**/*.rs"
