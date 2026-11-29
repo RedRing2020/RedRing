@@ -159,3 +159,23 @@ fn a_curve_with_many_control_points_splits_into_one_segment_per_knot_span() {
         ANGLE
     ));
 }
+
+#[test]
+fn an_extrusion_is_rejected_when_only_a_later_knot_span_degenerates() {
+    let curve = CurveRef::Nurbs(
+        <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+            1,
+            vec![2.0, 2.0, 2.25, 5.0, 5.0],
+            &[
+                Point3D::new(0.0, 0.0, 0.0),
+                Point3D::new(1.0, 0.0, 0.0),
+                Point3D::new(1.0, 0.0, 2.0),
+            ],
+            Some(vec![1.0, 2.0, 0.5]),
+        )
+        .unwrap(),
+    );
+    // 最初の区間は X 方向、後の区間だけが押し出しと平行な Z 方向。
+    assert!(degenerates(&curve, Vector3D::new(0.0, 0.0, 3.0), ANGLE));
+    assert!(!degenerates(&curve, Vector3D::new(0.0, 1.0, 3.0), ANGLE));
+}

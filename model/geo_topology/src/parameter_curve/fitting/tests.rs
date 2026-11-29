@@ -239,3 +239,42 @@ fn a_curve_near_the_border_stays_in_the_domain() {
         assert!(point.x() >= 0.0 && point.y() >= 0.0, "{point:?}");
     }
 }
+
+#[test]
+fn a_nurbs_extrusion_fits_its_boundary_with_unbounded_v() {
+    let profile = TopoNurbsCurve3D::new(
+        1,
+        vec![2.0, 2.0, 5.0, 5.0],
+        &[Point3D::new(0.0, 0.0, 0.0), Point3D::new(3.0, 0.0, 0.0)],
+        None,
+    )
+    .unwrap();
+    let surface = SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(CurveRef::Nurbs(profile), Vector3D::new(1.0, 0.0, 2.0))
+            .unwrap(),
+    );
+    // u = 5 の境界に沿い、v は負から正へ進む。Y のずれがあると面上にはない。
+    let edge_at_y = |y| {
+        CurveRef::Nurbs(
+            TopoNurbsCurve3D::new(
+                1,
+                vec![0.0, 0.0, 1.0, 1.0],
+                &[Point3D::new(0.0, y, -6.0), Point3D::new(7.0, y, 8.0)],
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    let range = (0.0, 1.0);
+    let tolerance = 1.0e-8;
+    let fitted = assert_fitted_within(&surface, &edge_at_y(0.0), range, tolerance);
+    for (t, v) in [(0.0, -3.0), (0.5, 0.5), (1.0, 4.0)] {
+        let uv = fitted.point_at(t).unwrap();
+        assert!((uv.x() - 5.0).abs() < tolerance);
+        assert!((uv.y() - v).abs() < tolerance);
+    }
+    let off_surface = edge_at_y(0.25);
+    let deviation = ParameterCurve::deviation(&surface, &off_surface, range, tolerance).unwrap();
+    assert!((deviation - 0.25).abs() < tolerance);
+    assert!(ParameterCurve::new(&surface, &off_surface, range, tolerance).is_none());
+}

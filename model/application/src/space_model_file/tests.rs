@@ -1002,3 +1002,34 @@ fn an_extrusion_vector_that_is_zero_is_rejected() {
         "brep.face.surface"
     );
 }
+
+#[test]
+fn the_model_reader_honors_the_shell_version_in_the_section_header() {
+    let model = bytes(&sample_model());
+    let old_file = with_extra_section(&model, SHEL, 1, 0, &shell_golden());
+    let (loaded, _) = read(&old_file).unwrap();
+    let [shell] = loaded.shapes.shell_records().try_into().unwrap();
+    assert_eq!(shell.entity_id, shell_record().entity_id);
+
+    let extrusion_body = codec::write_shells(&extrusion_shells()[..1]).unwrap();
+    let current_file = with_extra_section(&model, SHEL, 2, 0, &extrusion_body);
+    let (loaded, _) = read(&current_file).unwrap();
+    let [shell] = loaded.shapes.shell_records().try_into().unwrap();
+    assert!(
+        shell
+            .brep
+            .records()
+            .faces
+            .iter()
+            .any(|face| matches!(face.surface, geo_shapes::SurfaceRef::Extrusion(_)))
+    );
+
+    let mislabeled = with_extra_section(&model, SHEL, 1, 0, &extrusion_body);
+    assert!(matches!(
+        read(&mislabeled),
+        Err(SpaceModelFileError::InvalidSection {
+            kind: SHEL,
+            field: "brep.face.surface",
+        })
+    ));
+}

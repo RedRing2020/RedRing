@@ -359,3 +359,13 @@ fn the_overall_progress_of_a_stage_stays_within_the_span_of_the_stage() {
     assert_eq!(at(0, 0), start);
     assert_eq!(at(9, 4), start + span);
 }
+
+#[test]
+fn the_control_point_budget_includes_the_nurbs_extrusion_profile() {
+    use crate::product_shape::test_fixtures::{extruded_arch_brep, extruded_ellipse_brep};
+
+    // 3 制御点ずつの NURBS 稜線が 2 本、さらに押し出しの面の元の曲線に 3 点。
+    assert_eq!(control_points(&extruded_arch_brep()), 9);
+    // 解析的な楕円とその押し出しには、数える制御点がない。
+    assert_eq!(control_points(&extruded_ellipse_brep()), 0);
+}

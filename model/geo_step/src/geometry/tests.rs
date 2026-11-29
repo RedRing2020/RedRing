@@ -935,3 +935,77 @@ fn a_zero_magnitude_keeps_planes_and_cylinders_but_not_the_extrusion_type() {
         Some(GeometryError::InvalidShape)
     );
 }
+
+#[test]
+fn a_circle_extrusion_uses_the_rotated_step_frame_for_points_and_normals() {
+    let mut builder = Builder::new();
+    let placement = builder.placement(
+        [10.0, 20.0, 30.0],
+        Some([0.0, 0.0, 1.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
+    let circle = builder.add(Record::Circle {
+        placement,
+        radius: 2.0,
+    });
+    let direction = builder.direction(3.0, 0.0, 4.0);
+    let vector = builder.add(Record::Vector {
+        direction,
+        magnitude: 5.0,
+    });
+    let extrusion = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: circle,
+        vector,
+    });
+    let geometries = builder.convert();
+    let surface = &geometries.surfaces[&extrusion].surface;
+    assert!(matches!(surface, SurfaceRef::Extrusion(_)));
+
+    let point = surface.point_at_uv(0.0, -2.0).unwrap();
+    assert!(point.distance_to(Point3D::new(4.0, 22.0, 22.0)) < TOLERANCE);
+    let point = surface
+        .point_at_uv(std::f64::consts::FRAC_PI_2, 0.0)
+        .unwrap();
+    assert!(point.distance_to(Point3D::new(8.0, 20.0, 30.0)) < TOLERANCE);
+    // u = 0 での接線は −X なので、押し出しのベクトルとの外積は +Y を向く。
+    let normal = surface.normal_at_uv(0.0, -2.0).unwrap();
+    assert!((normal - Vector3D::new(0.0, 1.0, 0.0)).length() < TOLERANCE);
+}
+
+#[test]
+fn an_ellipse_extrusion_is_read_but_its_offset_is_unsupported() {
+    let mut builder = Builder::new();
+    let placement = builder.placement([0.0, 0.0, 0.0], None, None);
+    let ellipse = builder.add(Record::Ellipse {
+        placement,
+        semi_axis_1: 4.0,
+        semi_axis_2: 2.0,
+    });
+    let direction = builder.direction(0.0, 0.0, 1.0);
+    let vector = builder.add(Record::Vector {
+        direction,
+        magnitude: 3.0,
+    });
+    let extrusion = builder.add(Record::SurfaceOfLinearExtrusion {
+        curve: ellipse,
+        vector,
+    });
+    let offset = builder.add(Record::OffsetSurface {
+        surface: extrusion,
+        distance: 1.0,
+    });
+    let geometries = builder.convert();
+    let SurfaceRef::Extrusion(surface) = &geometries.surfaces[&extrusion].surface else {
+        panic!("an extrusion");
+    };
+    assert!(matches!(surface.curve(), CurveRef::Ellipse(_)));
+    let point = surface
+        .point_at_uv(std::f64::consts::FRAC_PI_2, 2.0)
+        .unwrap();
+    assert!(point.distance_to(Point3D::new(0.0, 2.0, 6.0)) < TOLERANCE);
+    assert!(!geometries.surfaces.contains_key(&offset));
+    assert_eq!(
+        reason(&geometries, offset),
+        Some(GeometryError::Unsupported)
+    );
+}
