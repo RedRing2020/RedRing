@@ -31,14 +31,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use analysis::consts::tessellation::MAX_TRIANGLE_NORMAL_ANGLE_DEGREES;
-
 use spade::handles::{FixedFaceHandle, FixedVertexHandle, InnerTag};
 use spade::{ConstrainedDelaunayTriangulation, Point2, PositionInTriangulation, Triangulation};
 
 use super::{
     AddedPoint, FaceRegion, FaceTriangulation, FaceTriangulationError, FaceTriangulationSettings,
-    FaceVertex, TriangulationSurface,
+    FaceVertex, MAX_TRIANGLE_NORMAL_ANGLE_DEGREES, TriangulationSurface,
 };
 use crate::{Point2D, Point3D, Vector3D};
 

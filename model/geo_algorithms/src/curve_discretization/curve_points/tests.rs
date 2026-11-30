@@ -1,11 +1,13 @@
 use super::*;
-use analysis::consts::tessellation::MAX_CHORD_ANGLE_DEGREES;
 use geo_contracts::{
     Circle3DConstructor, Ellipse3DConstructor, InfiniteLine3DConstructor, NurbsCurve3DConstructor,
 };
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::Direction3D;
+
+/// 試験で使う、隣り合う弦のなす角の上限（度）
+const MAX_CHORD_ANGLE_DEGREES: f64 = 20.0;
 
 fn settings(chord_tolerance: f64) -> CurveDiscretizationSettings {
     CurveDiscretizationSettings {

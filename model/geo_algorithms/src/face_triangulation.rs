@@ -18,7 +18,14 @@ mod tests;
 
 pub use region::FaceRegion;
 
-use analysis::consts::tessellation::GRID_DIAGONAL_TO_STEP_RATIO;
+/// 曲面の内側に置く格子のマスの対角線の、許容弦誤差から決まる刻みに対する比。マスを分けた三角形の離れを
+/// 許容弦誤差の 0.9 倍ほどにし、細分化で点を足さずに済ませる（1 だと離れが許容弦誤差の 2 倍になり、ほぼすべての
+/// マスに点を足す）
+const GRID_DIAGONAL_TO_STEP_RATIO: f64 = 0.95;
+
+/// 曲面を分けた三角形の法線と、重心での曲面の法線のなす角の上限（度）。曲面に垂直に立つ三角形を見つける。極の
+/// 近くでは、許容弦誤差を守る細長い三角形でも 30 度ほど傾くので、それより大きくする
+const MAX_TRIANGLE_NORMAL_ANGLE_DEGREES: f64 = 60.0;
 
 use crate::{Angle, Point2D, Point3D, Vector3D};
 
@@ -115,7 +122,7 @@ fn triangulation_coordinate(value: f64, scale: f64) -> f64 {
 /// ループの点（境界の頂点の番号と (u, v)）
 ///
 /// 極（`TriangulationSurface::poles`）の上の点は、v を極の値に合わせて渡す（差が
-/// `analysis::consts::tessellation::POLE_PARAMETER_TOLERANCE` より大きいと、極の点として扱わない）。
+/// `analysis::consts::numerical::POLE_PARAMETER_TOLERANCE` より大きいと、極の点として扱わない）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopPoint {
     pub vertex: usize,
