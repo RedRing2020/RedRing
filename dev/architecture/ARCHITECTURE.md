@@ -1,6 +1,6 @@
 # RedRing アーキテクチャ構成
 
-**最終更新日**: 2026年11月28日
+**最終更新日**: 2026年11月30日
 
 RedRing のレイヤー構成、クレートの責務と依存の規則を定義する。クレートの依存の検査は `scripts/check_architecture_dependencies.ps1` と、そのルール `scripts/_arch_rules_data.ps1` で行う。
 
@@ -42,7 +42,7 @@ foundation（analysis / logging_foundation / i18n_foundation / platform_foundati
 
 ### クレート責務定義
 
-- **`foundation/analysis`**: 線形代数などの純粋な数値解析・抽象型・許容誤差
+- **`foundation/analysis`**: 線形代数などの純粋な数値解析・抽象型と、計算の誤差・収束の閾値。CAD のモデルの許容誤差と、用途（表示・三角形分割・読み込み・CAM）の許容誤差は持たない（`GEOMETRIC_TOLERANCE_USAGE_RULES.md` の「許容誤差の種類と持ち主」）
 - **`foundation/logging_foundation`** / **`foundation/i18n_foundation`**: ログの初期化・レート制御 / ローカライズのメッセージカタログ
 - **`foundation/platform_foundation`**: 動かす環境（OS・コンテナなど）によって違う処理の、環境に依らない API の薄いラッパー（子プロセスの扱い・ファイルの置き換え・プロセスの間の口・利用者のフォルダの場所など）。ドメインの知識と画面の部品を持たない（動かす環境に依存するコードの方針）
 - **`model/framework/command_framework`**: 扱うデータの型（空間モデル・製品形状など）に依らない、使い回せる仕組み。時間のかかる処理 1 つを別のスレッドで行い、進み具合・結果・取り消しを待たずに受け渡す（`background_task`）。コマンドの宣言（実行の形・触るもの・許す割り込みなど）から、実行中のコマンドの最中に来たコマンドを、すぐ実行するか・待たせるか・受け付けないかを決める（`command`。実行中のコマンドのスタックと、待たせたコマンドの待ち行列を持つ）。幾何・CAM・ジョブ・`application` に依存せず、async のランタイムを入れず、std のスレッド・`Mutex`・原子変数で作る。依存してよいのは `application` だけで、`viewmodel` は `application` の再エクスポート（`application::background_task`・`application::command`）を使う（`COMMAND_AND_BACKGROUND_TASK_DESIGN.md` 4 章〜6 章）
@@ -65,7 +65,7 @@ foundation（analysis / logging_foundation / i18n_foundation / platform_foundati
 - **`job_runner`**: ジョブ 1 つの計算だけを行うランナーの実行ファイル（`redring-batch-runner`）。引数・入力と成果物のファイル・ログ・進み具合・終了の番号だけを持つ（`JOB_MANAGER_STORAGE_DESIGN.md` 3 章）
 - **`job_manager`**: ジョブマネージャーのサービス。ジョブの保存先を排他に開き、投入の取り込み・実行の順・ランナーの起動と終わりの判断・取り消しを行う。保存先から答える、問い合わせる口の受け手も持つ。CAD/CAM に依らない（`JOB_MANAGER_STORAGE_DESIGN.md` 3.2、`JOB_IPC_DESIGN.md`）
 - **`job_ipc`**: ジョブマネージャーに問い合わせる口。口の名前、枠、要求と応答の型、要求を送る側と受ける側を持つ（利用者ごとの口の開き方・つなぎ方は `platform_foundation` の `ipc`）。ジョブの保存先の形式と分けるため、`platform_foundation` のほかには、ワークスペースの他のクレートに依存しない（`JOB_IPC_DESIGN.md`）
-- **`application`**: テセレーション・シミュレーション・ジョブ投入などのユースケースの orchestration（`APPLICATION_ORCHESTRATION_LAYER_DESIGN.md`）
+- **`application`**: テセレーション・シミュレーション・ジョブ投入などのユースケースの orchestration（`APPLICATION_ORCHESTRATION_LAYER_DESIGN.md`）。モデルの許容誤差（空間モデルが持ち、.rrm に保存する）と、三角形分割・読み込みの用途の許容誤差（三角形分割の角度と点の数の上限・読み込みで広げる比と倍率など）の既定値を持ち、アルゴリズムの層には引数で渡す（表示の許容弦誤差は `viewmodel` の表示の設定、CAM の工程の精度は工程が持つ）（`GEOMETRIC_TOLERANCE_USAGE_RULES.md` の「許容誤差の種類と持ち主」）
 - **`viewmodel/*`**: モデルのデータの描画用への変換（`converter`）、カメラ等のグラフィックス制御（`graphics`）
 - **`view/*`**: GPU 描画基盤（`render`）、レンダリングステージ（`stage`）、メインアプリケーション（`app`）、ジョブマネージャーの画面と実行ファイル（`job_manager_app`。`redring-job-manager`。CAD/CAM の ViewModel を通さず、`job_manager`・`job_runtime` に直接依存する。`CAM_OPERATION_UI_DESIGN.md` 3.7）
 
