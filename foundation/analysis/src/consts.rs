@@ -63,43 +63,6 @@ pub mod special {
     pub const SQRT_3_OVER_2_F32: f32 = SQRT_3_F32 / 2.0;
 }
 
-/// 幾何計算用の定数
-pub mod game {
-    /// 数学定数（f32）
-    pub const PI: f32 = std::f32::consts::PI;
-    pub const TAU: f32 = std::f32::consts::TAU;
-    pub const E: f32 = std::f32::consts::E;
-
-    /// 円・円弧関連の定数（f32）
-    pub const PI_2: f32 = PI / 2.0; // π/2 (90度)
-    pub const PI_4: f32 = PI / 4.0; // π/4 (45度)
-    pub const PI_3: f32 = PI / 3.0; // π/3 (60度)
-    pub const PI_6: f32 = PI / 6.0; // π/6 (30度)
-
-    /// 角度変換定数（f32）
-    pub const DEG_TO_RAD: f32 = PI / 180.0;
-    pub const RAD_TO_DEG: f32 = 180.0 / PI;
-
-    /// 幾何計算用の許容誤差（f32用）
-    pub const GEOMETRIC_TOLERANCE: f32 = 1e-6;
-
-    /// 距離計算用の許容誤差（f32用）
-    pub const GEOMETRIC_DISTANCE_TOLERANCE: f32 = 1e-6;
-
-    /// 角度計算用の許容誤差（f32用、ラジアン）
-    pub const GEOMETRIC_ANGLE_TOLERANCE: f32 = 1e-6;
-
-    /// よく使われる角度（f32）
-    pub const ANGLE_0: f32 = 0.0;
-    pub const ANGLE_30: f32 = PI_6;
-    pub const ANGLE_45: f32 = PI_4;
-    pub const ANGLE_60: f32 = PI_3;
-    pub const ANGLE_90: f32 = PI_2;
-    pub const ANGLE_180: f32 = PI;
-    pub const ANGLE_270: f32 = 3.0 * PI_2;
-    pub const ANGLE_360: f32 = TAU;
-}
-
 /// 高精度幾何計算用の定数
 pub mod precision {
     /// 数学定数（f64）
@@ -125,6 +88,15 @@ pub mod precision {
 
     /// 角度計算用の許容誤差（f64用、ラジアン）
     pub const GEOMETRIC_ANGLE_TOLERANCE: f64 = 1e-12;
+
+    /// 幾何計算用の許容誤差（f32用）
+    pub const GEOMETRIC_TOLERANCE_F32: f32 = 1e-6;
+
+    /// 距離計算用の許容誤差（f32用）
+    pub const GEOMETRIC_DISTANCE_TOLERANCE_F32: f32 = 1e-6;
+
+    /// 角度計算用の許容誤差（f32用、ラジアン）
+    pub const GEOMETRIC_ANGLE_TOLERANCE_F32: f32 = 1e-6;
 
     /// よく使われる角度（f64）
     pub const ANGLE_0: f64 = 0.0;
@@ -198,9 +170,9 @@ pub trait GeometricTolerance {
 }
 
 impl GeometricTolerance for f32 {
-    const TOLERANCE: f32 = game::GEOMETRIC_TOLERANCE;
-    const DISTANCE_TOLERANCE: f32 = game::GEOMETRIC_DISTANCE_TOLERANCE;
-    const ANGLE_TOLERANCE: f32 = game::GEOMETRIC_ANGLE_TOLERANCE;
+    const TOLERANCE: f32 = precision::GEOMETRIC_TOLERANCE_F32;
+    const DISTANCE_TOLERANCE: f32 = precision::GEOMETRIC_DISTANCE_TOLERANCE_F32;
+    const ANGLE_TOLERANCE: f32 = precision::GEOMETRIC_ANGLE_TOLERANCE_F32;
     const PARALLEL_CROSS_ERROR_TOLERANCE: f32 = numerical::PARALLEL_CROSS_ERROR_TOLERANCE_F32;
     const ORTHOGONALITY_DOT_ERROR_TOLERANCE: f32 = numerical::ORTHOGONALITY_DOT_ERROR_TOLERANCE_F32;
 }

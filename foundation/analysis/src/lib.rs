@@ -22,7 +22,7 @@ pub use linalg::vector::{Vector2, Vector3, Vector4};
 pub use consts::{
     DEG_TO_RAD, DERIVATIVE_ZERO_THRESHOLD_F32, DERIVATIVE_ZERO_THRESHOLD_F64, E,
     GEOMETRIC_ANGLE_TOLERANCE, GEOMETRIC_DISTANCE_TOLERANCE, GeometricTolerance, PI, PI_2, PI_3,
-    PI_4, PI_6, RAD_TO_DEG, TAU, game, precision, test_constants,
+    PI_4, PI_6, RAD_TO_DEG, TAU, precision, test_constants,
 };
 
 // 数値計算関数の再エクスポート（numericsモジュールから）
