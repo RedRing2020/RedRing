@@ -41,6 +41,8 @@ const MAX_NEWTON_STEPS: usize = 32;
 const EDGE_COMPARISON_SEGMENTS: usize = 8;
 /// 作れなかった面を外して表を作り直す回数の上限（設計 8.4）
 const MAX_REBUILDS: usize = 8;
+/// 稜線の許容誤差を面の曲面に合わせて広げるときに、広げた許容誤差でパラメータ曲線のずれを測り直す回数の上限
+const MAX_REFITS: usize = 4;
 /// 座標の大きさの上限（mm に直した後の値。設計 4.3）
 const MAX_COORDINATE_MM: f64 = 1.0e9;
 /// 1 つの表現の要素の面の数の上限（設計 4.3）
@@ -1085,15 +1087,27 @@ impl<'a> ItemBuilder<'a> {
                     None => (0.0, shape.tolerance),
                 };
             // パラメータ曲線は、面を足すときと同じく、稜線の許容誤差の半分を目安に作る（パラメータ曲線を作れない
-            // 組は、面を足すときに理由を残す）
-            let Some(curve_deviation) =
+            // 組は、面を足すときに理由を残す）。ずれが目安を超えれば、ずれの倍率まで広げ、広げた許容誤差の半分を
+            // 目安に作り直して測り直す（目安が変わると、当てはめの分け方が変わり、ずれも変わるため。面を足すときは、
+            // 最後の目安で作る）
+            let curve_deviation = |tolerance: f64| {
                 ParameterCurve::deviation(surface, &shape.curve, shape.range, tolerance / 2.0)
-            else {
+            };
+            let Some(mut curve_deviation_now) = curve_deviation(tolerance) else {
                 continue;
             };
-            if curve_deviation > tolerance / 2.0 {
-                deviation = curve_deviation;
-                tolerance = curve_deviation * self.factor;
+            let mut refits = 0;
+            while curve_deviation_now > tolerance / 2.0 && refits < MAX_REFITS {
+                deviation = curve_deviation_now;
+                tolerance = curve_deviation_now * self.factor;
+                if tolerance > self.limit {
+                    break;
+                }
+                let Some(next) = curve_deviation(tolerance) else {
+                    break;
+                };
+                curve_deviation_now = next;
+                refits += 1;
             }
             if tolerance > self.limit {
                 self.face_failures.insert(

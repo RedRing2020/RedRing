@@ -216,6 +216,20 @@ fn a_curve_off_the_surface_is_fitted_with_its_deviation() {
 }
 
 #[test]
+fn a_curve_slightly_off_the_surface_is_fitted_within_the_tolerance() {
+    // 平面から許容誤差より小さい 6e-7 だけ離れた円は、写した点のずれが許容誤差に収まるので、中の点のずれも許容誤差
+    // まで分ける（写した点のずれを足した値までは許さない）
+    let surface = SurfaceRef::Nurbs(uneven_planar_surface());
+    let circle = CurveRef::Circle(
+        crate::TopoCircle3D::new_xy_plane(Point3D::new(2.0, 2.0, 6.0e-7), 1.5).unwrap(),
+    );
+    let tolerance = 1.0e-6;
+    let (_, deviation) = fit(&surface, &circle, (0.0, TAU), tolerance).unwrap();
+    assert!(deviation <= tolerance, "{deviation}");
+    assert!(ParameterCurve::new(&surface, &circle, (0.0, TAU), tolerance).is_some());
+}
+
+#[test]
 fn a_curve_near_the_border_stays_in_the_domain() {
     // 定義域の端（x = 0）に 1e-4 まで近づいて戻る曲線（2 次の NURBS 曲線）
     let surface = SurfaceRef::Nurbs(uneven_planar_surface());
