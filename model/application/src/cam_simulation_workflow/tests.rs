@@ -105,6 +105,7 @@ fn request(precision: f64) -> CamSimulationWorkflowRequest {
         precision,
         grid_tool_radius: 3.0,
         snapshot_interval: SnapshotInterval::default(),
+        boundary_deviation_faces: Vec::new(),
     }
 }
 
@@ -287,6 +288,7 @@ impl Machining {
 
     fn check(&self, shapes: &ProductShapeStore) -> Result<(), CamSimulationWorkflowError> {
         CamSimulationWorkflow::check_operation(shapes, &self.store, self.sequence, self.operation)
+            .map(|_| ())
     }
 
     fn submit(

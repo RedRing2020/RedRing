@@ -6,12 +6,14 @@
 //! 向きの刻みで点を置き、左右で同じ頂点にする。v の向きにまわるループ（トーラスの管のまわり）は、u と v を入れ
 //! 替えて同じように扱う。
 
+use std::collections::HashMap;
+
 use analysis::consts::numerical::POLE_PARAMETER_TOLERANCE;
 
 use super::{
     FaceTriangulationError, FaceTriangulationSettings, FaceVertex, LoopPoint, TriangulationSurface,
 };
-use crate::Point2D;
+use crate::{Point2D, Point3D};
 
 /// 三角形分割の座標にするために、u・v に掛ける値（格子の間隔 `steps` の逆数）
 ///
@@ -65,6 +67,8 @@ pub struct FaceRegion {
     pub(super) added: Vec<Point2D<f64>>,
     /// 三角形分割の座標にするために、u・v に掛ける値（範囲を作ったときの設定の、格子の間隔の逆数）
     pub(super) scale: (f64, f64),
+    /// 境界の点の 3 次元の点（ループの点の頂点の番号から）
+    pub(super) boundary_points: HashMap<usize, Point3D<f64>>,
 }
 
 impl FaceRegion {
@@ -133,10 +137,16 @@ impl FaceRegion {
             // 刻みが小さすぎて、逆数が有限の値にならない
             return Err(FaceTriangulationError::Evaluation);
         }
+        let boundary_points = loops
+            .iter()
+            .flatten()
+            .map(|point| (point.vertex, point.point))
+            .collect();
         Ok(Self {
             polygons,
             added: builder.added,
             scale,
+            boundary_points,
         })
     }
 

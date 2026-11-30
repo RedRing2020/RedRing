@@ -626,7 +626,7 @@ impl CuttingSimulationSession {
             return vec![ConditionIssue::Checking];
         }
         match CamSimulationWorkflow::check_operation(shapes, sequences, sequence, operation) {
-            Ok(()) => Vec::new(),
+            Ok(_) => Vec::new(),
             Err(error) => ConditionIssue::from_workflow_error(&error),
         }
     }
@@ -688,7 +688,7 @@ impl CuttingSimulationSession {
                     CamSimulationWorkflow::check_operations(shapes, sequences, sequence, &ids);
                 for ((id, key), result) in stale.into_iter().zip(results) {
                     let issues = match result {
-                        Ok(()) => Vec::new(),
+                        Ok(_) => Vec::new(),
                         Err(error) => ConditionIssue::from_workflow_error(&error),
                     };
                     self.condition_issues.insert(id, (key, issues));
@@ -730,7 +730,7 @@ impl CuttingSimulationSession {
             return vec![ConditionIssue::Checking];
         }
         match CamSimulationWorkflow::check_operation(shapes, &draft, sequence, operation) {
-            Ok(()) => Vec::new(),
+            Ok(_) => Vec::new(),
             Err(error) => ConditionIssue::from_workflow_error(&error),
         }
     }

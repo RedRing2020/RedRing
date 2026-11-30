@@ -282,6 +282,7 @@ fn a_nurbs_side_collapsed_to_a_point_does_not_make_the_grid_fine() {
                 .map(|(vertex, &(u, v))| LoopPoint {
                     vertex,
                     uv: Point2D::new(u, v),
+                    point: surface.point_at_uv(u, v).unwrap(),
                 })
                 .collect::<Vec<_>>(),
         ]

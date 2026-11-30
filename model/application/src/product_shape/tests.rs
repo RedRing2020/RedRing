@@ -123,6 +123,7 @@ fn hidden_entities_are_excluded_from_the_visible_faces() {
     let SolverGeometry::TriangleMesh(mesh) = store
         .resolve_solver_geometry(&store.visible_face_ids(), 0.01)
         .unwrap()
+        .0
     else {
         panic!("mesh faces resolve to a mesh");
     };
@@ -146,6 +147,7 @@ fn mesh_faces_are_concatenated_into_one_mesh() {
     let SolverGeometry::TriangleMesh(mesh) = store
         .resolve_solver_geometry(&[first.face_id, second.face_id, first.face_id], 0.01)
         .unwrap()
+        .0
     else {
         panic!("mesh faces resolve to a mesh");
     };
@@ -163,7 +165,7 @@ fn surface_faces_resolve_to_a_surface_set() {
         .map(|_| store.add_face(ProductFaceGeometry::Surface(dome())).face_id)
         .collect();
     let SolverGeometry::NurbsSurfaceSet(surfaces) =
-        store.resolve_solver_geometry(&faces, 0.01).unwrap()
+        store.resolve_solver_geometry(&faces, 0.01).unwrap().0
     else {
         panic!("surface faces resolve to a surface set");
     };
@@ -531,12 +533,14 @@ fn shell_triangles_for_the_solver_are_prepared_on_another_thread() {
     // 分けた三角形を、形状にするときに使う（同じ三角形）
     let prepared = store
         .resolve_solver_geometry(&cube_faces, tolerance)
-        .unwrap();
+        .unwrap()
+        .0;
     assert_eq!(cube_shell.shell().meshes.lock().meshes.len(), 1);
     let fresh = ProductShapeStore::from_records(Vec::new(), store.shell_records())
         .unwrap()
         .resolve_solver_geometry(&cube_faces, tolerance)
-        .unwrap();
+        .unwrap()
+        .0;
     let (SolverGeometry::TriangleMesh(prepared), SolverGeometry::TriangleMesh(fresh)) =
         (prepared, fresh)
     else {
@@ -679,6 +683,7 @@ fn shell_faces_resolve_to_one_mesh_that_shares_the_boundary_vertices() {
     let SolverGeometry::TriangleMesh(closed) = store
         .resolve_solver_geometry(&store.visible_face_ids(), 0.05)
         .unwrap()
+        .0
     else {
         panic!("shell faces resolve to a mesh");
     };
@@ -709,6 +714,7 @@ fn shell_faces_resolve_to_one_mesh_that_shares_the_boundary_vertices() {
             let SolverGeometry::TriangleMesh(mesh) = store
                 .resolve_solver_geometry(&[face_ids[0], other], 0.05)
                 .unwrap()
+                .0
             else {
                 panic!("shell faces resolve to a mesh");
             };
@@ -729,6 +735,7 @@ fn shell_faces_resolve_to_one_mesh_that_shares_the_boundary_vertices() {
     let SolverGeometry::TriangleMesh(joined) = store
         .resolve_solver_geometry(&[face_ids[0], pyramid_face.face_id], 0.05)
         .unwrap()
+        .0
     else {
         panic!("mesh and shell faces resolve to a mesh");
     };
@@ -762,4 +769,49 @@ fn shell_faces_placed_with_a_scale_are_triangulated_finer_in_the_brep() {
         .map(|(key, _)| *key)
         .collect();
     assert_eq!(cached, vec![0.05_f64.to_bits()]);
+}
+
+#[test]
+fn faces_whose_boundary_is_off_the_surface_are_used_and_reported() {
+    // 境界の稜線が平面から 0.004 だけ上にある面（稜線の許容誤差 0.01）を、許容弦誤差 0.001 で加工の対象にする。境界の
+    // そばの三角形は、境界の点の離れのために許容弦誤差を超えて平面から離れるが、面は使い、その面を知らせる
+    let (height, tolerance, chord) = (0.004, 0.01, 0.001);
+    let mut store = ProductShapeStore::new();
+    let placement = SimilarityTransform3D::translation(Vector3D::new(5.0, 0.0, 0.0));
+    store
+        .add_shell(
+            Arc::new(test_fixtures::lifted_square_brep(height, tolerance)),
+            placement,
+            None,
+        )
+        .unwrap();
+    let face_ids = store.visible_face_ids();
+    let (geometry, deviated) = store.resolve_solver_geometry(&face_ids, chord).unwrap();
+    let SolverGeometry::TriangleMesh(mesh) = geometry else {
+        panic!("a shell resolves to a triangle mesh");
+    };
+    assert!(mesh.triangle_count() > 0);
+    assert_eq!(deviated.len(), 1);
+    assert_eq!(deviated[0].face_id, face_ids[0]);
+    // 境界の離れの目安（稜線の点で稜線の許容誤差の半分、頂点の点で頂点と稜線の許容誤差の和の半分）に、許容弦誤差を
+    // 足した値
+    assert!(
+        (deviated[0].bound - (tolerance + chord)).abs() < 1.0e-12,
+        "{}",
+        deviated[0].bound
+    );
+
+    // 境界が平面の上にある面は、知らせない
+    let mut store = ProductShapeStore::new();
+    store
+        .add_shell(
+            Arc::new(test_fixtures::lifted_square_brep(0.0, tolerance)),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    let (_, deviated) = store
+        .resolve_solver_geometry(&store.visible_face_ids(), chord)
+        .unwrap();
+    assert!(deviated.is_empty());
 }
