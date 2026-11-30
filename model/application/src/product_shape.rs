@@ -377,7 +377,8 @@ impl ProductShell {
     }
 
     /// B-rep の面の位置 `positions` の三角形を、境界の頂点を共有した 1 つの三角形メッシュにして、配置を当てる（法線は
-    /// 持たない）。配置した後の許容弦誤差を `chord_tolerance` にする（配置の拡大の分、B-rep の座標では小さくする）
+    /// 持たない）。配置した後の許容弦誤差を `chord_tolerance` にする（配置の拡大の分、B-rep の座標では小さくする）。
+    /// 境界から来た離れを受け入れた面も使い、その面を返す
     ///
     /// # Errors
     ///
@@ -387,17 +388,24 @@ impl ProductShell {
         positions: &[usize],
         chord_tolerance: f64,
         entity_id: EntityId,
-    ) -> Result<TriangleMesh3D<f64>, ProductShapeError> {
+    ) -> Result<(TriangleMesh3D<f64>, Vec<BoundaryDeviationFace>), ProductShapeError> {
         let mesh = self.mesh(chord_tolerance / self.placement.scale_factor(), entity_id);
         // シェルの点の番号から、メッシュの頂点の番号
         let mut vertex_of: Vec<Option<usize>> = vec![None; mesh.points.len()];
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
+        let mut deviated = Vec::new();
         for &position in positions {
             // 内側に点を足すのを上限で終えた面は、許容弦誤差を守っていない所があるので、加工の形状にしない
             let face = mesh
                 .face_within_tolerance(position)
                 .map_err(ProductShapeError::ShellFace)?;
+            if face.boundary_deviation_accepted {
+                deviated.push(BoundaryDeviationFace {
+                    face_id: self.face_ids[position],
+                    bound: self.boundary_deviation_bound(position, chord_tolerance),
+                });
+            }
             for triangle in &face.triangles {
                 triangles.push(triangle.map(|corner| {
                     let point = face.vertices[corner];
@@ -408,9 +416,45 @@ impl ProductShell {
                 }));
             }
         }
-        Ok(TriangleMesh3D::new(vertices, triangles)
-            .expect("the triangles of the faces index the points taken from the shell"))
+        let mesh = TriangleMesh3D::new(vertices, triangles)
+            .expect("the triangles of the faces index the points taken from the shell");
+        Ok((mesh, deviated))
     }
+
+    /// B-rep の面の位置 `position` の面の、境界のそばで三角形が曲面に沿う程度の目安（配置した後の座標。配置した後の
+    /// 許容弦誤差 `chord_tolerance`。[`BoundaryDeviationFace::bound`]）
+    fn boundary_deviation_bound(&self, position: usize, chord_tolerance: f64) -> f64 {
+        let brep = &self.brep;
+        let face = brep
+            .face_indices()
+            .nth(position)
+            .expect("the face is in the B-rep");
+        let boundary = brep
+            .face(face)
+            .loops()
+            .iter()
+            .flat_map(|&loop_index| brep.face_loop(loop_index).uses())
+            .map(|edge_use| {
+                let edge = brep.edge(edge_use.edge);
+                [edge.start(), edge.end()]
+                    .map(|vertex| (brep.vertex(vertex).tolerance() + edge.tolerance()) / 2.0)
+                    .into_iter()
+                    .fold(edge.tolerance() / 2.0, f64::max)
+            })
+            .fold(0.0_f64, f64::max);
+        boundary * self.placement.scale_factor() + chord_tolerance
+    }
+}
+
+/// ツールパス生成の入力の形状にした、境界から来た離れを受け入れた面（境界の点・辺が曲面から離れているので、面の
+/// 三角形が、許容弦誤差を超えて曲面から離れる所がある）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundaryDeviationFace {
+    pub face_id: FaceId,
+    /// 境界のそばで三角形が曲面に沿う程度の目安（mm。配置した後の座標）。面の稜線の点で稜線の許容誤差の半分、頂点の
+    /// 点で頂点と稜線の許容誤差の和の半分の、面の中の最大に、許容弦誤差を足した値。どれも、離れを測る点での目安で、
+    /// 点の間ではわずかに超えうる
+    pub bound: f64,
 }
 
 /// 面の ID が指す面（面単体の番号、またはシェルの番号と B-rep の面の順の位置）
@@ -917,11 +961,13 @@ impl ProductShapeStore {
     ///
     /// 面がない場合、保持していない面がある場合、NURBS 曲面の面単体とほかの面が混ざっている場合、シェルの面を
     /// 三角形に分けられない場合。
+    ///
+    /// 形状と一緒に、シェルの面のうち、境界から来た離れを受け入れた面を返す（面の ID の順）。
     pub(crate) fn resolve_solver_geometry(
         &self,
         face_ids: &[FaceId],
         chord_tolerance: f64,
-    ) -> Result<SolverGeometry, ProductShapeError> {
+    ) -> Result<(SolverGeometry, Vec<BoundaryDeviationFace>), ProductShapeError> {
         let locations = self.face_locations();
         let mut seen = HashSet::new();
         let mut singles = Vec::new();
@@ -960,7 +1006,7 @@ impl ProductShapeStore {
                     ProductFaceGeometry::Mesh(_) => None,
                 })
                 .collect();
-            return Ok(SolverGeometry::NurbsSurfaceSet(surfaces));
+            return Ok((SolverGeometry::NurbsSurfaceSet(surfaces), Vec::new()));
         }
 
         let single_meshes = singles
@@ -970,7 +1016,7 @@ impl ProductShapeStore {
                 ProductFaceGeometry::Surface(_) => Err(ProductShapeError::MixedFaceKinds),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let shell_meshes = shell_faces
+        let (shell_meshes, deviated): (Vec<_>, Vec<_>) = shell_faces
             .iter()
             .map(|(index, positions)| {
                 let entity = &self.shells[*index];
@@ -978,12 +1024,24 @@ impl ProductShapeStore {
                     .shell()
                     .solver_mesh(positions, chord_tolerance, entity.id())
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .unzip();
         let meshes: Vec<&TriangleMesh3D<f64>> =
             single_meshes.into_iter().chain(&shell_meshes).collect();
-        Ok(SolverGeometry::TriangleMesh(concatenate_triangle_meshes(
-            &meshes,
-        )))
+        // 面の ID の順にする
+        let mut deviated: Vec<BoundaryDeviationFace> = deviated.into_iter().flatten().collect();
+        let order: HashMap<FaceId, usize> = face_ids
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(position, &face_id)| (face_id, position))
+            .collect();
+        deviated.sort_by_key(|face| order[&face.face_id]);
+        Ok((
+            SolverGeometry::TriangleMesh(concatenate_triangle_meshes(&meshes)),
+            deviated,
+        ))
     }
 
     /// 面の ID の集合 `face_ids` を [`Self::resolve_solver_geometry`] で形状にするときに、シェルの面を許容弦誤差

@@ -37,10 +37,6 @@ const MAX_FACE_POINTS: usize = 2_000_000;
 const MAX_REFINEMENT_PASSES: usize = 64;
 /// (u, v) の多角形が交わるとき、稜線を分け直す回数の上限（1 回ごとに、その稜線の許容弦誤差を半分にする）
 const MAX_RESPLITS: usize = 4;
-/// 面の内側を細かくする三角形の幅の下限の、面の稜線の許容誤差の最大に対する比。境界の点は、稜線の許容誤差ほど
-/// 曲面と食い違う稜線とパラメータ曲線から作るので、それより細かく分けても三角形の離れと傾きは直らず、点の数か繰り返し
-/// の回数の上限まで点を足し続けるため。下限より細い三角形の曲面からの離れは、許容弦誤差を超えても幅の程度にとどまる
-const MIN_WIDTH_TO_EDGE_TOLERANCE_RATIO: f64 = 2.0;
 
 /// 面を三角形にできない理由
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +105,10 @@ pub(crate) struct FaceMesh {
     /// 上限で終えた面の三角形は、面の全体を覆い、隣の面と境界の点をそろえているが、許容弦誤差と法線の角の上限を
     /// 守っていない所がある
     pub(crate) stopped_by: Option<FaceTriangulationError>,
+    /// 境界から来た離れを受け入れた三角形があるか（境界の点・辺の曲面からの離れより小さくできないので、許容弦誤差を
+    /// 超えて曲面から離れる三角形を、点を足さずに受け入れた。境界のそばは、境界の離れに許容弦誤差を足した程度までしか
+    /// 曲面に沿わない）
+    pub(crate) boundary_deviation_accepted: bool,
 }
 
 /// B-rep `brep` のすべての面を、許容弦誤差 `chord_tolerance` で三角形に分ける
@@ -134,7 +134,6 @@ fn triangulate_brep_within(
         max_angle: Angle::from_degrees(MAX_CHORD_ANGLE_DEGREES),
         max_points,
         max_passes,
-        min_width: 0.0,
     };
     let faces: Vec<FaceIndex> = brep.face_indices().collect();
     let positions: HashMap<FaceIndex, usize> = faces
@@ -155,7 +154,7 @@ fn triangulate_brep_within(
     }
     let mut prepared: Vec<Result<Prepared<'_>, ShellFaceError>> = faces
         .iter()
-        .map(|&face| prepare_face(brep, face, &edges, &settings))
+        .map(|&face| prepare_face(brep, face, &edges, &points, &settings))
         .collect();
     // 交わる辺を含む稜線を、許容弦誤差を半分にして分け直し、その稜線を使う面だけを作り直す
     let mut divisors: HashMap<EdgeIndex, f64> = HashMap::new();
@@ -177,7 +176,7 @@ fn triangulate_brep_within(
             affected.extend(brep.edge(edge).uses().iter().map(|location| location.face));
         }
         for face in affected {
-            prepared[positions[&face]] = prepare_face(brep, face, &edges, &settings);
+            prepared[positions[&face]] = prepare_face(brep, face, &edges, &points, &settings);
         }
     }
     let faces = prepared
@@ -290,6 +289,7 @@ fn prepare_face<'a>(
     brep: &'a Brep<f64>,
     face: FaceIndex,
     edges: &EdgePoints,
+    points: &Points,
     settings: &FaceTriangulationSettings,
 ) -> Result<Prepared<'a>, ShellFaceError> {
     let surface = brep.face(face).surface();
@@ -338,7 +338,11 @@ fn prepare_face<'a>(
                     _ => None,
                 };
                 let uv = pole.map_or(uv, |pole| Point2D::new(uv.x(), pole));
-                loop_points.push(LoopPoint { vertex: index, uv });
+                loop_points.push(LoopPoint {
+                    vertex: index,
+                    uv,
+                    point: points.points[index],
+                });
             }
         }
         // ループは、面の外向きの法線の側から見て面を左に置く。面が曲面の法線と逆向きなら、(u, v) では面が右に
@@ -362,8 +366,7 @@ fn prepare_face<'a>(
 }
 
 impl Prepared<'_> {
-    /// 範囲を三角形に分け、面の向きに合わせて三角形の回りと頂点の法線をそろえる（足した点は `points` に加える）。
-    /// 内側を細かくする三角形の幅の下限は、面の稜線の許容誤差の最大から決める
+    /// 範囲を三角形に分け、面の向きに合わせて三角形の回りと頂点の法線をそろえる（足した点は `points` に加える）
     fn triangulate(
         self,
         brep: &Brep<f64>,
@@ -373,20 +376,9 @@ impl Prepared<'_> {
         if !self.crossing.is_empty() {
             return Err(ShellFaceError::Crossing);
         }
-        let edge_tolerance = brep
-            .face(self.face)
-            .loops()
-            .iter()
-            .flat_map(|&loop_index| brep.face_loop(loop_index).uses())
-            .map(|edge_use| brep.edge(edge_use.edge).tolerance())
-            .fold(0.0_f64, f64::max);
-        let settings = FaceTriangulationSettings {
-            min_width: MIN_WIDTH_TO_EDGE_TOLERANCE_RATIO * edge_tolerance,
-            ..*settings
-        };
         let triangulation = self
             .region
-            .triangulate(&self.surface, &settings)
+            .triangulate(&self.surface, settings)
             .map_err(ShellFaceError::Triangulation)?;
         let same_sense = brep.face(self.face).same_sense();
         let boundary_uv: HashMap<usize, Point2D<f64>> = self
@@ -403,6 +395,7 @@ impl Prepared<'_> {
             normals: Vec::new(),
             triangles: Vec::with_capacity(triangulation.triangles.len()),
             stopped_by: triangulation.stopped_by,
+            boundary_deviation_accepted: triangulation.boundary_deviation_accepted,
         };
         // 曲面の法線が決まらない頂点（円錐の頂点）
         let mut undetermined = Vec::new();

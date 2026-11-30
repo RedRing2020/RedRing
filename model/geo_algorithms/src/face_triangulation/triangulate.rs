@@ -17,11 +17,16 @@
 //! ので、点を足し続けないため）。同じ理由で、制約の辺の離れだけで法線のなす角が上限を超えうる三角形は、法線の角
 //! では分けない（`forced_by_constraint`）。
 //!
-//! 3 次元の幅（最も長い辺に、向かいの頂点から下ろした高さ）が許容弦誤差より小さい三角形も、法線の角では分けない。
-//! 三角形のどの点も、最も長い辺から幅より離れないので、傾いても、辺の離れより許容弦誤差を超えては曲面から
-//! 離れない。分けられない辺に沿って並ぶ細い三角形や、曲面が狭い幅で折り返す所の三角形は、どこまで分けても法線の
-//! 向きが合わず、点を足し続けてしまうため。幅が設定の下限（`min_width`）より小さい三角形は、さらに、離れを下限
-//! まで許す。
+//! 境界の点は、ループの点の 3 次元の点（隣の面と同じ点）を三角形の頂点にし、曲面の (u, v) の点から離れていてよい。
+//! 境界の点を角に持つ三角形は、角の境界の点の曲面からの離れ（法線の向きの成分）の最大に許容弦誤差を足した値まで、
+//! 離れを許す（境界から来た離れ。境界の点は動かせないので、内側に点を足してもその程度より小さくできないため）。
+//! 許容弦誤差を超える離れを、境界の点か制約の辺の離れのために受け入れた三角形があれば、結果に印を付ける
+//! （`FaceTriangulation::boundary_deviation_accepted`）。
+//!
+//! 3 次元の幅（最も長い辺に、向かいの頂点から下ろした高さ）が、許される離れ（許容弦誤差か、境界から来た離れ）より
+//! 小さい三角形も、法線の角では分けない。三角形のどの点も、最も長い辺から幅より離れないので、傾いても、辺の離れより
+//! 許される離れを超えては曲面から離れない。分けられない辺に沿って並ぶ細い三角形や、曲面が狭い幅で折り返す所の
+//! 三角形は、どこまで分けても法線の向きが合わず、点を足し続けてしまうため。
 //!
 //! 頂点の数か繰り返しの回数の上限に届いたら、そこで点を足すのを終え、そこまでの三角形を、終えた理由と一緒に返す
 //! （`FaceTriangulation::stopped_by`）。どこで終えても、三角形は範囲の全体を覆う（点を 1 つ足すごとに、範囲の
@@ -72,6 +77,7 @@ impl FaceRegion {
             max_points: settings.max_points,
             edge_deviations: HashMap::new(),
             accepted: HashSet::new(),
+            boundary_deviation_accepted: HashSet::new(),
         };
         for &uv in &self.added {
             mesh.added.push(AddedPoint {
@@ -83,7 +89,11 @@ impl FaceRegion {
         for polygon in &self.polygons {
             let mut handles = Vec::with_capacity(polygon.len());
             for point in polygon {
-                let handle = mesh.insert(surface, point.uv, Some(point.vertex))?;
+                let boundary = match point.vertex {
+                    FaceVertex::Boundary(vertex) => self.boundary_points.get(&vertex).copied(),
+                    FaceVertex::Added(_) => None,
+                };
+                let handle = mesh.insert(surface, point.uv, Some((point.vertex, boundary)))?;
                 if mesh.vertices[handle.index()].vertex != point.vertex {
                     // 違う点が (u, v) の同じ位置にある
                     return Err(FaceTriangulationError::Crossing);
@@ -100,6 +110,27 @@ impl FaceRegion {
                 }
             }
         }
+        // 制約の辺は分けないので、その中点の離れを両端の点に残す（端の点に接する三角形も、その辺の離れの程度より
+        // 小さくできないため）
+        for handles in &polygons {
+            for (index, &from) in handles.iter().enumerate() {
+                let to = handles[(index + 1) % handles.len()];
+                if from == to {
+                    continue;
+                }
+                let (start, end) = (&mesh.vertices[from.index()], &mesh.vertices[to.index()]);
+                let sag = deviation(
+                    surface,
+                    start.uv.midpoint(end.uv),
+                    start.point.midpoint(end.point),
+                )?
+                .length();
+                for handle in [from, to] {
+                    let vertex = &mut mesh.vertices[handle.index()];
+                    vertex.sag = vertex.sag.max(sag);
+                }
+            }
+        }
         let (grid, coarse) = mesh.grid_points(steps)?;
         for uv in grid {
             mesh.insert(surface, uv, None)?;
@@ -108,8 +139,7 @@ impl FaceRegion {
         let mut stopped_by = coarse.then_some(FaceTriangulationError::TooManyPoints);
         let mut pass = 0;
         while stopped_by.is_none() {
-            let points =
-                mesh.points_to_add(surface, settings.chord_tolerance, settings.min_width)?;
+            let points = mesh.points_to_add(surface, settings.chord_tolerance)?;
             if points.is_empty() {
                 break;
             }
@@ -122,13 +152,19 @@ impl FaceRegion {
                 stopped_by = Some(FaceTriangulationError::TooManyPoints);
             }
         }
+        let mut boundary_deviation_accepted = false;
         let triangles = inside_faces(&mesh.cdt)
             .into_iter()
             .map(|face| {
-                mesh.cdt
+                let handles = mesh
+                    .cdt
                     .face(face)
                     .vertices()
-                    .map(|vertex| mesh.vertices[vertex.fix().index()].vertex)
+                    .map(|vertex| vertex.fix().index());
+                let mut key = handles;
+                key.sort_unstable();
+                boundary_deviation_accepted |= mesh.boundary_deviation_accepted.contains(&key);
+                handles.map(|index| mesh.vertices[index].vertex)
             })
             .filter(|[a, b, c]| a != b && b != c && c != a)
             .collect();
@@ -136,6 +172,7 @@ impl FaceRegion {
             added: mesh.added,
             triangles,
             stopped_by,
+            boundary_deviation_accepted,
         })
     }
 }
@@ -145,6 +182,12 @@ struct Vertex {
     vertex: FaceVertex,
     uv: Point2D<f64>,
     point: Point3D<f64>,
+    /// 点の、(u, v) の曲面の点からの離れ（法線の向きの成分の長さ。曲面の上で評価した点は 0）
+    offset: f64,
+    /// 点と、(u, v) の曲面の点の距離（曲面に沿う向きのずれを含む。曲面の上で評価した点は 0）
+    distance: f64,
+    /// 点を端に持つ制約の辺の、中点の離れの最大（制約の辺の端でない点は 0）
+    sag: f64,
 }
 
 struct Mesh {
@@ -158,6 +201,8 @@ struct Mesh {
     edge_deviations: HashMap<[usize; 2], Vector3D<f64>>,
     /// 許容弦誤差と刻みを守っていると確かめた三角形（spade の頂点の番号を小さい順に並べたもの）
     accepted: HashSet<[usize; 3]>,
+    /// `accepted` のうち、許容弦誤差を超える離れを、境界の点か制約の辺の離れのために受け入れた三角形
+    boundary_deviation_accepted: HashSet<[usize; 3]>,
 }
 
 impl Mesh {
@@ -169,14 +214,15 @@ impl Mesh {
         )
     }
 
-    /// (u, v) の点を足す（`vertex` が `None` なら、足した点として番号を付ける）。同じ位置に点があれば、その点
+    /// (u, v) の点を足す（`vertex` が `None` なら、足した点として番号を付ける。`vertex` の 3 次元の点が `None` なら、
+    /// 曲面の上で評価した点にする）。同じ位置に点があれば、その点
     ///
     /// 頂点の数が上限に届いていれば、新しい点は足さずにエラーを返す（三角形分割は、足す前のまま使える）。
     fn insert(
         &mut self,
         surface: &impl TriangulationSurface,
         uv: Point2D<f64>,
-        vertex: Option<FaceVertex>,
+        vertex: Option<(FaceVertex, Option<Point3D<f64>>)>,
     ) -> Result<FixedVertexHandle, FaceTriangulationError> {
         let position = self.position(uv);
         if self.vertices.len() >= self.max_points {
@@ -192,12 +238,26 @@ impl Mesh {
         if handle.index() < self.vertices.len() {
             return Ok(handle);
         }
-        let point = evaluate(surface, uv)?;
-        let vertex = vertex.unwrap_or_else(|| {
-            self.added.push(AddedPoint { uv, point });
-            FaceVertex::Added(self.added.len() - 1)
+        let on_surface = evaluate(surface, uv)?;
+        let (vertex, point, offset) = match vertex {
+            Some((vertex, Some(point))) => (vertex, point, deviation(surface, uv, point)?.length()),
+            Some((vertex, None)) => (vertex, on_surface, 0.0),
+            None => {
+                self.added.push(AddedPoint {
+                    uv,
+                    point: on_surface,
+                });
+                (FaceVertex::Added(self.added.len() - 1), on_surface, 0.0)
+            }
+        };
+        self.vertices.push(Vertex {
+            vertex,
+            uv,
+            point,
+            offset,
+            distance: point.distance_to(on_surface),
+            sag: 0.0,
         });
-        self.vertices.push(Vertex { vertex, uv, point });
         Ok(handle)
     }
 
@@ -332,13 +392,12 @@ impl Mesh {
         points
     }
 
-    /// 許容弦誤差か法線のなす角の上限を超える三角形に足す点の (u, v)（幅が `min_width` より小さい三角形は、離れを
-    /// `min_width` まで許し、法線の角では見ない。幅が許容弦誤差より小さい三角形も、法線の角では見ない）
+    /// 許容弦誤差か法線のなす角の上限を超える三角形に足す点の (u, v)（境界の点を角に持つ三角形は、角の境界の点の
+    /// 離れの最大に許容弦誤差を足した値まで離れを許す。幅が許される離れより小さい三角形は、法線の角では見ない）
     fn points_to_add(
         &mut self,
         surface: &impl TriangulationSurface,
         chord_tolerance: f64,
-        min_width: f64,
     ) -> Result<Vec<Point2D<f64>>, FaceTriangulationError> {
         let min_cosine = MAX_TRIANGLE_NORMAL_ANGLE_DEGREES.to_radians().cos();
         let max_sine = MAX_TRIANGLE_NORMAL_ANGLE_DEGREES.to_radians().sin();
@@ -366,7 +425,6 @@ impl Mesh {
                 self.accepted.insert(key);
                 continue;
             }
-            let narrow = narrower_than(corners.map(|corner| corner.point), min_width);
             let centroid = Point2D::new(
                 corners.iter().map(|corner| corner.uv.x()).sum::<f64>() / 3.0,
                 corners.iter().map(|corner| corner.uv.y()).sum::<f64>() / 3.0,
@@ -377,9 +435,20 @@ impl Mesh {
                 corners.iter().map(|corner| corner.point.z()).sum::<f64>() / 3.0,
             );
             let centroid_deviation = deviation(surface, centroid, linear)?.length();
-            // 制約の辺は分けられないので、制約の辺の中点の離れより厳しくは求めない。その辺に接する三角形の、ほかの
-            // 辺と内側の離れは、どこに点を足してもその辺の離れの程度より小さくできないため
-            let mut allowed = chord_tolerance;
+            // 境界の点は動かせないので、角の境界の点の離れに許容弦誤差を足した値より厳しくは求めない。制約の辺も
+            // 分けられないので、三角形の辺か角に接する制約の辺の中点の離れより厳しくは求めない。どちらも、その点・
+            // 辺に接する三角形の、ほかの辺と内側の離れは、どこに点を足してもその程度より小さくできないため
+            let (offset, distance, sag) = corners.iter().fold(
+                (0.0_f64, 0.0_f64, 0.0_f64),
+                |(offset, distance, sag), corner| {
+                    (
+                        offset.max(corner.offset),
+                        distance.max(corner.distance),
+                        sag.max(corner.sag),
+                    )
+                },
+            );
+            let mut allowed = (chord_tolerance + offset).max(sag);
             // 辺の中点の離れ（角の番号の組 (0, 1)・(1, 2)・(2, 0) の順）と、制約でない辺のうち離れの最も大きい辺の中点
             let mut deviations = [Vector3D::new(0.0, 0.0, 0.0); 3];
             let mut constrained = [false; 3];
@@ -412,18 +481,21 @@ impl Mesh {
                     worst_edge = Some((length, middle));
                 }
             }
-            // 幅が下限より小さい三角形は、離れを下限まで許し、法線の角では分けない（細かく分けても直らないため）
-            if narrow {
-                allowed = allowed.max(min_width);
-            }
             let corner_points = corners.map(|corner| corner.point);
-            // 幅が許容弦誤差より小さい三角形も、法線の角では分けない（離れの判定は、そのまま当てる）
-            let tilted = !narrow
-                && !narrower_than(corner_points, chord_tolerance)
+            // 幅が、許される離れか、角の境界の点の (u, v) の曲面の点からの距離（曲面に沿う向きのずれを含む）に許容
+            // 弦誤差を足した値より小さい三角形は、法線の角では分けない（境界の点のずれで傾き、点を足しても直らない
+            // ため。離れの判定は、そのまま当てる）
+            let tilted = !narrower_than(corner_points, allowed.max(chord_tolerance + distance))
                 && tilted(surface, centroid, corner_points, min_cosine)
                 && !forced_by_constraint(surface, corners, constrained, max_sine);
-            let deviated = centroid_deviation.max(quadratic_maximum(&deviations)) > allowed;
+            let largest = centroid_deviation.max(quadratic_maximum(&deviations));
+            let deviated = largest > allowed;
             if !tilted && !deviated {
+                // 許容弦誤差を超える離れ（角の境界の点そのものの離れを含む）を、境界の点か制約の辺の離れのために
+                // 受け入れた
+                if largest.max(offset) > chord_tolerance {
+                    self.boundary_deviation_accepted.insert(key);
+                }
                 self.accepted.insert(key);
                 continue;
             }

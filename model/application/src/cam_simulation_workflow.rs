@@ -47,7 +47,7 @@ use crate::job_orchestration::JobOrchestrationError;
 use crate::machining_sequence::{
     MachiningOperationId, MachiningSequenceError, MachiningSequenceId, MachiningSequenceStore,
 };
-use crate::product_shape::{ProductShapeError, ProductShapeStore};
+use crate::product_shape::{BoundaryDeviationFace, ProductShapeError, ProductShapeStore};
 
 /// ツールパス生成から切削シミュレーションまでの入力
 #[derive(Debug, Clone)]
@@ -62,6 +62,16 @@ pub(crate) struct CamSimulationWorkflowRequest {
     pub grid_tool_radius: f64,
     /// スナップショットの記録の間隔
     pub snapshot_interval: SnapshotInterval,
+    /// 加工の対象の面のうち、境界から来た離れを受け入れた面（境界のそばは、目安の離れまでしか曲面に沿わない）
+    pub boundary_deviation_faces: Vec<BoundaryDeviationFace>,
+}
+
+/// 投入前の確認の結果（計算条件に誤りはない。投入はできるが、知らせること）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CamOperationCheck {
+    /// 加工の対象の面のうち、境界から来た離れを受け入れた面（面の ID の順）。工程の精度が稜線の許容誤差より細かいと
+    /// きなど、境界のそばの三角形が工程の精度を超えて曲面から離れる面で、境界のそばは目安の離れまでしか担保しない
+    pub boundary_deviation_faces: Vec<BoundaryDeviationFace>,
 }
 
 /// 投入（ジョブの番号はジョブマネージャーが振るため、投入の ID で引く）
@@ -410,8 +420,12 @@ impl CamSimulationWorkflow {
         sequences: &MachiningSequenceStore,
         sequence_id: MachiningSequenceId,
         operation_id: MachiningOperationId,
-    ) -> Result<(), CamSimulationWorkflowError> {
-        resolve_operation_request(shapes, sequences, sequence_id, operation_id).map(|_| ())
+    ) -> Result<CamOperationCheck, CamSimulationWorkflowError> {
+        resolve_operation_request(shapes, sequences, sequence_id, operation_id).map(
+            |(request, _)| CamOperationCheck {
+                boundary_deviation_faces: request.boundary_deviation_faces,
+            },
+        )
     }
 
     /// 保管先 `sequences` の加工手順 `sequence_id` の加工工程 `operation_ids` を確かめる（[`Self::check_operation`]・
@@ -461,7 +475,7 @@ impl CamSimulationWorkflow {
         sequences: &MachiningSequenceStore,
         sequence_id: MachiningSequenceId,
         operation_ids: &[MachiningOperationId],
-    ) -> Vec<Result<(), CamSimulationWorkflowError>> {
+    ) -> Vec<Result<CamOperationCheck, CamSimulationWorkflowError>> {
         if operation_ids.is_empty() {
             return Vec::new();
         }
@@ -497,12 +511,12 @@ impl CamSimulationWorkflow {
             let index = target(tolerance);
             let stock_index = target(stock_tolerance(sequence).unwrap_or(tolerance));
             let stock_bounds = match &targets[stock_index].1 {
-                Ok((_, bounds)) => Ok(*bounds),
+                Ok((_, bounds, _)) => Ok(*bounds),
                 Err(error) => Err(error.clone()),
             };
             // 工程の形状の誤りを先に返す（[`Self::check_operation`] と同じ順）
-            let (geometry, stock_bounds) = match (&mut targets[index].1, stock_bounds) {
-                (Ok((geometry, _)), Ok(bounds)) => (geometry, bounds),
+            let (geometry, deviated, stock_bounds) = match (&mut targets[index].1, stock_bounds) {
+                (Ok((geometry, _, deviated)), Ok(bounds)) => (geometry, deviated.clone(), bounds),
                 (Err(error), _) => {
                     results.push(Err(error.clone()));
                     continue;
@@ -513,11 +527,18 @@ impl CamSimulationWorkflow {
                 }
             };
             // 形状を入力に渡し、確かめた後すぐに戻して、次の工程の確かめに使い回す（この間で抜けない）
-            let (mut request, errors) =
-                operation_request(sequence, operation, geometry_take(geometry), stock_bounds);
+            let (mut request, errors) = operation_request(
+                sequence,
+                operation,
+                geometry_take(geometry),
+                deviated,
+                stock_bounds,
+            );
             *geometry = geometry_take(&mut request.solver_input.geometry);
             results.push(if errors.is_empty() {
-                Ok(())
+                Ok(CamOperationCheck {
+                    boundary_deviation_faces: request.boundary_deviation_faces,
+                })
             } else {
                 Err(CamSimulationWorkflowError::Conditions(errors))
             });
@@ -659,6 +680,14 @@ impl CamSimulationWorkflow {
             let operation_id = planned.operation_id;
             let (request, operation) =
                 resolve_operation_request(shapes, sequences, sequence_id, operation_id)?;
+            for face in &request.boundary_deviation_faces {
+                tracing::warn!(
+                    operation = %operation_id,
+                    face = %face.face_id,
+                    bound = face.bound,
+                    "the triangles near the boundary of a target face follow the surface only within the bound, which is measured at sample points and may be slightly exceeded between them",
+                );
+            }
             let simulation_input = simulation_input(&request);
             let toolpath = match planned.toolpath {
                 PlannedToolpath::Solve => SegmentToolpath::Solve(Box::new(request.solver_input)),
@@ -1591,14 +1620,15 @@ fn resolve_operation_request<'a>(
         .operation(sequence_id, operation_id)
         .map_err(CamSimulationWorkflowError::Sequence)?;
     let tolerance = operation_tolerance(operation);
-    let (geometry, bounds) = resolve_target_geometry(shapes, sequence, tolerance)?;
+    let (geometry, bounds, deviated) = resolve_target_geometry(shapes, sequence, tolerance)?;
     let stock_bounds = match stock_tolerance(sequence) {
         Some(stock) if stock.to_bits() != tolerance.to_bits() => {
             resolve_target_geometry(shapes, sequence, stock)?.1
         }
         _ => bounds,
     };
-    let (workflow_request, errors) = operation_request(sequence, operation, geometry, stock_bounds);
+    let (workflow_request, errors) =
+        operation_request(sequence, operation, geometry, deviated, stock_bounds);
     if errors.is_empty() {
         Ok((workflow_request, operation))
     } else {
@@ -1606,8 +1636,9 @@ fn resolve_operation_request<'a>(
     }
 }
 
-/// ツールパス生成の入力の形状と、それを囲む箱（作れなければ、その誤り）
-type TargetGeometry = Result<(SolverGeometry, Aabb3D<f64>), CamSimulationWorkflowError>;
+/// ツールパス生成の入力の形状と、それを囲む箱と、境界から来た離れを受け入れた面（作れなければ、その誤り）
+type TargetGeometry =
+    Result<(SolverGeometry, Aabb3D<f64>, Vec<BoundaryDeviationFace>), CamSimulationWorkflowError>;
 
 /// 加工工程 `operation` の、ツールパス生成の許容弦誤差（シェルの面も、この値で三角形に分ける）
 fn operation_tolerance(operation: &MachiningOperation) -> f64 {
@@ -1626,19 +1657,19 @@ fn stock_tolerance(sequence: &MachiningSequence) -> Option<f64> {
 }
 
 /// 加工手順 `sequence` の加工の対象の面から、ツールパス生成の入力の形状（シェルの面は許容弦誤差
-/// `chord_tolerance` で三角形に分ける）と、それを囲む箱を作る
+/// `chord_tolerance` で三角形に分ける）と、それを囲む箱を作り、境界から来た離れを受け入れた面を返す
 fn resolve_target_geometry(
     shapes: &ProductShapeStore,
     sequence: &MachiningSequence,
     chord_tolerance: f64,
 ) -> TargetGeometry {
-    let geometry = shapes
+    let (geometry, deviated) = shapes
         .resolve_solver_geometry(sequence.target_faces(), chord_tolerance)
         .map_err(CamSimulationWorkflowError::ProductShape)?;
     let bounds = geometry
         .aabb()
         .ok_or(CamSimulationWorkflowError::EmptyProductShape)?;
-    Ok((geometry, bounds))
+    Ok((geometry, bounds, deviated))
 }
 
 /// 形状 `geometry` を取り出し、空の形状を残す（大きな形状を写さずに、入力の間で受け渡すため）
@@ -1646,9 +1677,10 @@ fn geometry_take(geometry: &mut SolverGeometry) -> SolverGeometry {
     std::mem::replace(geometry, SolverGeometry::NurbsSurfaceSet(Vec::new()))
 }
 
-/// 加工手順 `sequence` の加工工程 `operation` と、加工の対象の形状 `geometry`、素材を決める加工の対象を囲む箱 `bounds`
-/// （[`stock_tolerance`] で三角形に分けた形状のもの）から、ツールパス生成から切削シミュレーションまでの入力を組み立て、
-/// 計算条件の誤りをすべて返す（誤りがあっても、入力を返す）
+/// 加工手順 `sequence` の加工工程 `operation` と、加工の対象の形状 `geometry`（境界から来た離れを受け入れた面
+/// `boundary_deviation_faces`）、素材を決める加工の対象を囲む箱 `bounds`（[`stock_tolerance`] で三角形に分けた形状の
+/// もの）から、ツールパス生成から切削シミュレーションまでの入力を組み立て、計算条件の誤りをすべて返す（誤りがあっても、
+/// 入力を返す）
 ///
 /// 余裕が不正な場合は素材を決められないため、製品形状を囲む箱を素材として残りの条件を確かめ、
 /// 素材の大きさで決まる線の本数は判定しない。
@@ -1656,6 +1688,7 @@ fn operation_request(
     sequence: &MachiningSequence,
     operation: &MachiningOperation,
     geometry: SolverGeometry,
+    boundary_deviation_faces: Vec<BoundaryDeviationFace>,
     bounds: Aabb3D<f64>,
 ) -> (CamSimulationWorkflowRequest, Vec<CamConditionError>) {
     let stock_margins = sequence.stock().margins;
@@ -1679,6 +1712,7 @@ fn operation_request(
         precision: sequence.stock().precision,
         grid_tool_radius: segment::grid_tool_radius(sequence, operation),
         snapshot_interval: SnapshotInterval::default(),
+        boundary_deviation_faces,
     };
     let errors = match stock {
         Some(_) => condition_errors(&workflow_request),

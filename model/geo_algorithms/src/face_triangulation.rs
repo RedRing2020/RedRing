@@ -59,10 +59,6 @@ pub struct FaceTriangulationSettings {
     pub max_points: usize,
     /// 内側に点を足す繰り返しの回数の上限（届けば、そこで足すのを終える）
     pub max_passes: usize,
-    /// 細かくする三角形の幅の下限（3 次元。0 以上）。幅（最も長い辺に、向かいの頂点から下ろした高さ）がこれより小さい
-    /// 三角形は、曲面からの離れをこの値まで許し（許容弦誤差より大きければ）、法線のなす角では点を足さない。0 なら下限を
-    /// 置かない
-    pub min_width: f64,
 }
 
 impl FaceTriangulationSettings {
@@ -73,8 +69,6 @@ impl FaceTriangulationSettings {
             && angle > 0.0
             && angle < std::f64::consts::PI
             && self.max_points >= 3
-            && self.min_width.is_finite()
-            && self.min_width >= 0.0
         {
             Ok(())
         } else {
@@ -119,14 +113,18 @@ fn triangulation_coordinate(value: f64, scale: f64) -> f64 {
     }
 }
 
-/// ループの点（境界の頂点の番号と (u, v)）
+/// ループの点（境界の頂点の番号と (u, v)、3 次元の点）
 ///
 /// 極（`TriangulationSurface::poles`）の上の点は、v を極の値に合わせて渡す（差が
 /// `analysis::consts::numerical::POLE_PARAMETER_TOLERANCE` より大きいと、極の点として扱わない）。
+///
+/// 3 次元の点は、三角形の頂点に使う境界の点（隣の面と同じ点）とする。曲面の (u, v) の点から離れていてよく、三角形の
+/// 曲面からの離れは、この点を頂点にして測る。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopPoint {
     pub vertex: usize,
     pub uv: Point2D<f64>,
+    pub point: Point3D<f64>,
 }
 
 /// 三角形の頂点
@@ -158,6 +156,11 @@ pub struct FaceTriangulation {
     /// 上限で終えた三角形は、範囲の全体を覆うが、許容弦誤差か法線の角の上限を超える三角形（曲面に垂直に立つ
     /// 三角形を含む）が残りうる。
     pub stopped_by: Option<FaceTriangulationError>,
+    /// 境界から来た離れを受け入れた三角形があるか（曲面からの離れが許容弦誤差を超えるが、境界の点・辺の曲面からの
+    /// 離れより小さくできないので、点を足さずに受け入れた三角形）
+    ///
+    /// その三角形は、境界の点の離れに許容弦誤差を足した程度まで、曲面から離れうる。
+    pub boundary_deviation_accepted: bool,
 }
 
 /// 面を三角形に分けられない理由

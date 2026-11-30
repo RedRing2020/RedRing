@@ -624,3 +624,44 @@ fn horizontal_plane(z: f64, up: bool) -> geo_shapes::SurfaceRef<f64> {
         .unwrap(),
     )
 }
+
+/// 試験の B-rep: z = 0 の平面の上の、1 辺 10 の正方形の面 1 つ。境界の稜線と頂点は、平面から `height` だけ上にあり、
+/// 稜線と頂点の許容誤差は `tolerance`（稜線と面の離れ `height` が、稜線の許容誤差の半分に収まる値を渡す）
+pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
+    use geo_contracts::{InfiniteLine3DConstructor, Plane3DConstructor};
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{EdgeUse, TopoInfiniteLine3D, TopoPlane3D, TopologyToleranceSettings};
+    let mut brep = Brep::new(TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let points = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+        .map(|(x, y)| geo_topology::Point3D::new(x, y, height));
+    let vertices = points.map(|point| brep.add_vertex(point, tolerance).unwrap());
+    let uses: Vec<EdgeUse> = (0..4)
+        .map(|index| {
+            let (a, b) = (index, (index + 1) % 4);
+            let line = TopoInfiniteLine3D::from_two_points(points[a], points[b]).unwrap();
+            let edge = brep
+                .add_edge(
+                    vertices[a],
+                    vertices[b],
+                    CurveRef::Line(line),
+                    (0.0, points[a].distance_to(points[b])),
+                    tolerance,
+                )
+                .unwrap();
+            EdgeUse {
+                edge,
+                forward: true,
+            }
+        })
+        .collect();
+    let plane = SurfaceRef::Plane(
+        TopoPlane3D::from_three_points(
+            geo_topology::Point3D::new(0.0, 0.0, 0.0),
+            geo_topology::Point3D::new(1.0, 0.0, 0.0),
+            geo_topology::Point3D::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    );
+    brep.add_face(plane, true, vec![uses]).unwrap();
+    brep
+}

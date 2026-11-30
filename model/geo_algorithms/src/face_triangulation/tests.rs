@@ -13,8 +13,35 @@ fn settings(chord_tolerance: f64) -> FaceTriangulationSettings {
         max_angle: Angle::from_degrees(MAX_CHORD_ANGLE_DEGREES),
         max_points: 200_000,
         max_passes: 64,
-        min_width: 0.0,
     }
+}
+
+/// 3 次元の点を、曲面の上の点にする前の値（`region` が置き換える）
+fn unplaced() -> Point3D<f64> {
+    Point3D::origin()
+}
+
+/// ループの点の 3 次元の点を、曲面の上で評価した点にして、切れ目を入れた範囲を作る
+fn region(
+    loops: &[Vec<LoopPoint>],
+    surface: &impl TriangulationSurface,
+    settings: &FaceTriangulationSettings,
+) -> Result<FaceRegion, FaceTriangulationError> {
+    let placed: Vec<Vec<LoopPoint>> = loops
+        .iter()
+        .map(|points| {
+            points
+                .iter()
+                .map(|point| LoopPoint {
+                    point: surface
+                        .point_at(point.uv.x(), point.uv.y())
+                        .unwrap_or_else(unplaced),
+                    ..*point
+                })
+                .collect()
+        })
+        .collect();
+    FaceRegion::new(&placed, surface, settings)
 }
 
 /// 半径 `radius` の円の、許容弦誤差と角度の上限の角の刻み
@@ -187,6 +214,7 @@ fn ring(first: usize, uv: impl IntoIterator<Item = (f64, f64)>) -> Vec<LoopPoint
         .map(|(index, (u, v))| LoopPoint {
             vertex: first + index,
             uv: Point2D::new(u, v),
+            point: unplaced(),
         })
         .collect()
 }
@@ -313,7 +341,7 @@ fn triangulate(
     chord_tolerance: f64,
 ) -> FaceTriangulation {
     let settings = settings(chord_tolerance);
-    let region = FaceRegion::new(loops, surface, &settings).unwrap();
+    let region = region(loops, surface, &settings).unwrap();
     assert!(region.crossing_edges().is_empty());
     let result = region.triangulate(surface, &settings).unwrap();
     check(loops, &result, surface, chord_tolerance);
@@ -443,20 +471,24 @@ fn a_spherical_lune_through_both_poles_splits_the_pole_lines() {
             let mut loop_points = vec![LoopPoint {
                 vertex: south,
                 uv: Point2D::new(width, -FRAC_PI_2),
+                point: unplaced(),
             }];
             loop_points.extend(ring(10, meridian(width, -FRAC_PI_2, FRAC_PI_2)));
             loop_points.push(LoopPoint {
                 vertex: north,
                 uv: Point2D::new(width, FRAC_PI_2),
+                point: unplaced(),
             });
             loop_points.push(LoopPoint {
                 vertex: north,
                 uv: Point2D::new(0.0, FRAC_PI_2),
+                point: unplaced(),
             });
             loop_points.extend(ring(1000, meridian(0.0, FRAC_PI_2, -FRAC_PI_2)));
             loop_points.push(LoopPoint {
                 vertex: south,
                 uv: Point2D::new(0.0, -FRAC_PI_2),
+                point: unplaced(),
             });
             triangulate(&[loop_points], &sphere, tolerance);
         }
@@ -494,7 +526,7 @@ fn crossing_edges_are_reported() {
     // 外側のループからはみ出す穴
     let hole = rectangle(100, (8.0, 4.0), (12.0, 6.0), 1, true);
     let settings = settings(0.01);
-    let region = FaceRegion::new(&[outer, hole], &Plane, &settings).unwrap();
+    let region = region(&[outer, hole], &Plane, &settings).unwrap();
     let crossing = region.crossing_edges();
     assert!(crossing.contains(&[1, 2]));
     assert!(crossing.contains(&[100, 101]) || crossing.contains(&[102, 103]));
@@ -511,13 +543,13 @@ fn unsupported_loops_are_refused() {
     // 極のない円柱に、1 つだけまわるループ
     let single = ring(0, line((0.0, 0.0), (TAU, 0.0), 40));
     assert_eq!(
-        FaceRegion::new(std::slice::from_ref(&single), &cylinder, &settings).unwrap_err(),
+        region(std::slice::from_ref(&single), &cylinder, &settings).unwrap_err(),
         FaceTriangulationError::UnsupportedLoops
     );
     // 2 回まわるループ
     let twice = ring(0, line((0.0, 0.0), (2.0 * TAU, 1.0), 80));
     assert_eq!(
-        FaceRegion::new(&[twice], &cylinder, &settings).unwrap_err(),
+        region(&[twice], &cylinder, &settings).unwrap_err(),
         FaceTriangulationError::UnsupportedLoops
     );
     // 穴が u の全体を覆う帯
@@ -529,13 +561,20 @@ fn unsupported_loops_are_refused() {
     let mut loops = vec![single, upper];
     loops.extend(holes);
     assert_eq!(
-        FaceRegion::new(&loops, &cylinder, &settings).unwrap_err(),
+        region(&loops, &cylinder, &settings).unwrap_err(),
         FaceTriangulationError::NoCut
     );
     // 点が足りない
     let short = ring(0, [(0.0, 0.0), (1.0, 0.0)]);
     assert_eq!(
-        FaceRegion::new(&[short], &Plane, &settings).unwrap_err(),
+        region(&[short], &Plane, &settings).unwrap_err(),
+        FaceTriangulationError::InvalidLoops
+    );
+    // 境界の 3 次元の点が有限でない
+    let mut square = ring(0, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    square[2].point = Point3D::new(1.0, 1.0, f64::NAN);
+    assert_eq!(
+        FaceRegion::new(&[square], &Plane, &settings).unwrap_err(),
         FaceTriangulationError::InvalidLoops
     );
 }
@@ -549,7 +588,7 @@ fn too_many_points_are_refused() {
     };
     // 切れ目と極の線の点だけで上限を超えれば、範囲を作るところで断る
     assert_eq!(
-        FaceRegion::new(&[], &sphere, &settings)
+        region(&[], &sphere, &settings)
             .and_then(|region| region.triangulate(&sphere, &settings))
             .unwrap_err(),
         FaceTriangulationError::TooManyPoints
@@ -565,24 +604,29 @@ fn a_hemisphere_with_a_seam_through_the_pole_goes_once_around_the_pole() {
     let mut points = vec![LoopPoint {
         vertex: corner,
         uv: Point2D::new(0.0, 0.0),
+        point: unplaced(),
     }];
     points.extend(ring(10, line((0.0, 0.0), (TAU, 0.0), 72).skip(1)));
     points.push(LoopPoint {
         vertex: corner,
         uv: Point2D::new(TAU, 0.0),
+        point: unplaced(),
     });
     let seam: Vec<(f64, f64)> = line((0.0, 0.0), (0.0, FRAC_PI_2), 20).skip(1).collect();
     points.extend(seam.iter().enumerate().map(|(index, &(_, v))| LoopPoint {
         vertex: 100 + index,
         uv: Point2D::new(TAU, v),
+        point: unplaced(),
     }));
     points.push(LoopPoint {
         vertex: north,
         uv: Point2D::new(TAU, FRAC_PI_2),
+        point: unplaced(),
     });
     points.push(LoopPoint {
         vertex: north,
         uv: Point2D::new(0.0, FRAC_PI_2),
+        point: unplaced(),
     });
     points.extend(
         seam.iter()
@@ -591,6 +635,7 @@ fn a_hemisphere_with_a_seam_through_the_pole_goes_once_around_the_pole() {
             .map(|(index, &(_, v))| LoopPoint {
                 vertex: 100 + index,
                 uv: Point2D::new(0.0, v),
+                point: unplaced(),
             }),
     );
     triangulate(&[points], &sphere, 0.05);
@@ -631,7 +676,7 @@ impl TriangulationSurface for ZeroStep {
 fn wrong_steps_are_refused() {
     let square = rectangle(0, (0.0, 0.0), (1.0, 1.0), 1, false);
     assert_eq!(
-        FaceRegion::new(&[square], &ZeroStep, &settings(0.01)).unwrap_err(),
+        region(&[square], &ZeroStep, &settings(0.01)).unwrap_err(),
         FaceTriangulationError::Evaluation
     );
 }
@@ -644,53 +689,77 @@ fn a_coarse_boundary_does_not_keep_adding_points() {
     let lower = ring(0, line((0.0, 0.0), (TAU, 0.0), 45));
     let upper = ring(1000, line((TAU, 3.0), (0.0, 3.0), 45));
     let settings = settings(0.01);
-    let region = FaceRegion::new(&[lower, upper], &cylinder, &settings).unwrap();
+    let region = region(&[lower, upper], &cylinder, &settings).unwrap();
     let result = region.triangulate(&cylinder, &settings).unwrap();
     assert_eq!(result.stopped_by, None);
 }
 
 #[test]
-fn triangles_narrower_than_the_minimum_width_are_not_refined() {
+fn a_coarse_boundary_with_a_fine_tolerance_does_not_keep_adding_points() {
     // 境界の円を許容弦誤差の 6 倍ほど粗く分けた円柱の帯（弦の離れ 約 0.006）を、許容弦誤差 0.001 で分ける。円に沿って
-    // 並ぶ点の三角形は、重心に点を足しても円の上に並ぶ細い三角形を作り続け、下限がなければ点の数か繰り返しの回数の
-    // 上限に届く。下限があれば、それより細い三角形は離れを下限まで許して終わる
+    // 並ぶ点の三角形は、境界の辺の離れより小さくできないので、点を足し続けない
     let cylinder = Cylinder { radius: 5.0 };
     let loops = [
         ring(0, line((0.0, 0.0), (TAU, 0.0), 64)),
         ring(1000, line((TAU, 3.0), (0.0, 3.0), 64)),
     ];
-    let without = FaceTriangulationSettings {
+    let settings = FaceTriangulationSettings {
         max_points: 50_000,
         ..settings(0.001)
     };
-    let region = FaceRegion::new(&loops, &cylinder, &without).unwrap();
-    assert!(matches!(
-        region.triangulate(&cylinder, &without).unwrap().stopped_by,
-        Some(FaceTriangulationError::TooManyPoints | FaceTriangulationError::NotConverged)
-    ));
-    let min_width = 0.02;
-    let with = FaceTriangulationSettings {
-        min_width,
-        ..without
-    };
-    let result = FaceRegion::new(&loops, &cylinder, &with)
+    let result = region(&loops, &cylinder, &settings)
         .unwrap()
-        .triangulate(&cylinder, &with)
+        .triangulate(&cylinder, &settings)
         .unwrap();
     assert_eq!(result.stopped_by, None);
+    // 境界の辺の離れのために、許容弦誤差を超える離れを受け入れた
+    assert!(result.boundary_deviation_accepted);
+}
+
+/// `offset_band` の上の円の、初めの頂点の番号
+const UPPER: usize = 100_000;
+
+/// 半径 `radius` の円柱の帯の、境界の点を曲面から `offset` だけ外に離したループ（下の円と上の円を `divisions` に分ける）
+fn offset_band(radius: f64, offset: f64, divisions: usize) -> [Vec<LoopPoint>; 2] {
+    let lifted = |first: usize, uv: Vec<(f64, f64)>| -> Vec<LoopPoint> {
+        uv.into_iter()
+            .enumerate()
+            .map(|(index, (u, v))| LoopPoint {
+                vertex: first + index,
+                uv: Point2D::new(u, v),
+                point: Point3D::new((radius + offset) * u.cos(), (radius + offset) * u.sin(), v),
+            })
+            .collect()
+    };
+    [
+        lifted(0, line((0.0, 0.0), (TAU, 0.0), divisions).collect()),
+        lifted(UPPER, line((TAU, 3.0), (0.0, 3.0), divisions).collect()),
+    ]
+}
+
+#[test]
+fn deviations_from_an_offset_boundary_are_accepted_within_the_boundary_offset() {
+    // 境界の点を曲面から 0.004 だけ離した円柱の帯（稜線の点が、曲面から稜線の許容誤差の半分ほど離れた面）を、許容弦
+    // 誤差 0.001 で分ける。境界の点は動かせないので、境界のそばの三角形の離れは、境界の点の離れに許容弦誤差を足した
+    // 値まで受け入れ、内側の三角形はそれを大きく超えて離れない
+    let (radius, offset, tolerance) = (5.0, 0.004, 0.001);
+    let cylinder = Cylinder { radius };
+    let loops = offset_band(radius, offset, 2_000);
+    let settings = settings(tolerance);
+    let result = FaceRegion::new(&loops, &cylinder, &settings)
+        .unwrap()
+        .triangulate(&cylinder, &settings)
+        .unwrap();
+    assert_eq!(result.stopped_by, None);
+    assert!(result.boundary_deviation_accepted);
     let point = |vertex: FaceVertex| match vertex {
-        FaceVertex::Boundary(index) => {
-            let uv = if index < 1000 {
-                loops[0][index].uv
-            } else {
-                loops[1][index - 1000].uv
-            };
-            cylinder.point_at(uv.x(), uv.y()).unwrap()
-        }
+        FaceVertex::Boundary(index) if index < UPPER => loops[0][index].point,
+        FaceVertex::Boundary(index) => loops[1][index - UPPER].point,
         FaceVertex::Added(index) => result.added[index].point,
     };
-    // 頂点・辺・内側の 28 点（重心座標が (i, j, k) / 6 の点）で、曲面からの離れが下限以内（離れは 2 次式の見積もりで
-    // 確かめるので、わずかな超えを許す）
+    // 頂点・辺・内側の 28 点（重心座標が (i, j, k) / 6 の点）で、曲面からの離れが境界の点の離れと許容弦誤差の和以内
+    // （離れは 2 次式の見積もりで確かめるので、わずかな超えを許す）
+    let allowed = offset + tolerance;
     for triangle in &result.triangles {
         let [a, b, c] = triangle.map(point);
         for i in 0..=6 {
@@ -703,26 +772,31 @@ fn triangles_narrower_than_the_minimum_width_are_not_refined() {
                 );
                 let distance = cylinder.distance(sample);
                 assert!(
-                    distance <= min_width * (1.0 + 1.0e-6),
+                    distance <= allowed * (1.0 + 1.0e-6),
                     "{distance} in {triangle:?}"
                 );
             }
         }
     }
+    // 境界から離れた内側の点（足した点）は、曲面の上にある
+    for added in &result.added {
+        assert!(cylinder.distance(added.point) < 1.0e-9);
+    }
 }
 
 #[test]
-fn a_negative_minimum_width_is_refused() {
-    let settings = FaceTriangulationSettings {
-        min_width: -1.0,
-        ..settings(0.01)
-    };
-    assert_eq!(
-        FaceRegion::new(&[], &Sphere { radius: 10.0 }, &settings)
-            .and_then(|region| region.triangulate(&Sphere { radius: 10.0 }, &settings))
-            .unwrap_err(),
-        FaceTriangulationError::InvalidSettings
-    );
+fn boundaries_on_the_surface_are_not_marked() {
+    // 境界の点が曲面の上にあり、境界の辺の離れも許容弦誤差に収まる面には、印を付けない
+    let (radius, tolerance) = (5.0, 0.001);
+    let cylinder = Cylinder { radius };
+    let loops = offset_band(radius, 0.0, 2_000);
+    let settings = settings(tolerance);
+    let result = FaceRegion::new(&loops, &cylinder, &settings)
+        .unwrap()
+        .triangulate(&cylinder, &settings)
+        .unwrap();
+    assert_eq!(result.stopped_by, None);
+    assert!(!result.boundary_deviation_accepted);
 }
 
 #[test]
@@ -767,7 +841,7 @@ fn triangles_tilted_by_a_boundary_chord_do_not_keep_adding_points() {
             .chain([(5.497939, 115.860515)]);
         let loops = vec![ring(0, bottom.iter().copied().chain(top))];
         let settings = settings(tolerance);
-        let region = FaceRegion::new(&loops, &cylinder, &settings).unwrap();
+        let region = region(&loops, &cylinder, &settings).unwrap();
         assert!(region.crossing_edges().is_empty());
         let result = region.triangulate(&cylinder, &settings).unwrap();
         assert_eq!(result.stopped_by, None);
@@ -838,7 +912,7 @@ fn triangles_flipped_beside_a_boundary_chord_do_not_keep_adding_points() {
     };
     let loops = vec![ring(0, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])];
     let settings = settings(0.01);
-    let region = FaceRegion::new(&loops, &surface, &settings).unwrap();
+    let region = region(&loops, &surface, &settings).unwrap();
     assert!(region.crossing_edges().is_empty());
     let spacing = surface.step * GRID_DIAGONAL_TO_STEP_RATIO * std::f64::consts::FRAC_1_SQRT_2;
     let grid = (1.0 / spacing).ceil() as usize;
@@ -960,12 +1034,12 @@ fn a_whole_sphere_and_a_whole_torus_meet_machining_tolerances_with_the_grid_alon
             minor: 5.0 * scale,
         };
         let settings = grid_only(tolerance);
-        let result = FaceRegion::new(&[], &sphere, &settings)
+        let result = region(&[], &sphere, &settings)
             .unwrap()
             .triangulate(&sphere, &settings)
             .unwrap();
         check(&[], &result, &sphere, tolerance);
-        let result = FaceRegion::new(&[], &torus, &settings)
+        let result = region(&[], &torus, &settings)
             .unwrap()
             .triangulate(&torus, &settings)
             .unwrap();
@@ -1082,7 +1156,7 @@ fn refinement_stopped_at_the_pass_limit_returns_the_triangles_so_far() {
         max_passes: 1,
         ..settings(tolerance)
     };
-    let result = FaceRegion::new(&loops, &surface, &limited)
+    let result = region(&loops, &surface, &limited)
         .unwrap()
         .triangulate(&surface, &limited)
         .unwrap();
@@ -1109,7 +1183,7 @@ fn refinement_stopped_at_the_point_limit_returns_the_triangles_so_far() {
         max_points,
         ..settings(tolerance)
     };
-    let result = FaceRegion::new(&loops, &surface, &limited)
+    let result = region(&loops, &surface, &limited)
         .unwrap()
         .triangulate(&surface, &limited)
         .unwrap();
@@ -1161,7 +1235,7 @@ fn points_added_to_a_grid_of_long_cells_do_not_advance_column_by_column() {
     );
     let loops = vec![divided_rectangle(low, high, counts)];
     let settings = settings(tolerance);
-    let region = FaceRegion::new(&loops, &torus, &settings).unwrap();
+    let region = region(&loops, &torus, &settings).unwrap();
     assert!(region.crossing_edges().is_empty());
     let grid = FaceTriangulationSettings {
         max_passes: 0,
@@ -1190,7 +1264,7 @@ fn a_grid_over_the_point_limit_is_made_coarse() {
         max_points: 5_000,
         ..settings(0.001)
     };
-    let result = FaceRegion::new(&[], &torus, &limited)
+    let result = region(&[], &torus, &limited)
         .unwrap()
         .triangulate(&torus, &limited)
         .unwrap();
@@ -1258,7 +1332,7 @@ fn a_grid_whose_inner_points_fit_the_point_limit_is_not_made_coarse() {
         max_points: 100,
         ..settings(0.01)
     };
-    let result = FaceRegion::new(&loops, &surface, &limited)
+    let result = region(&loops, &surface, &limited)
         .unwrap()
         .triangulate(&surface, &limited)
         .unwrap();
