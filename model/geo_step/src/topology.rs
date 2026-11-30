@@ -14,7 +14,6 @@ use crate::geometry::{Conic, Curve, Geometries, Sense};
 use crate::progress::Progress;
 use crate::record::{Geometry, Records, Topology};
 use analysis::consts::DERIVATIVE_ZERO_THRESHOLD_F64;
-use analysis::consts::import_tolerance::{DEVIATION_FACTOR, ELEMENT_TOLERANCE_LIMIT_RATIO};
 use geo_contracts::{
     Circle3DProperties, Ellipse3DProperties, InfiniteLine3DConstructor, InfiniteLine3DDistance,
     InfiniteLine3DEvaluation, NurbsCurve3DEvaluation, NurbsCurve3DProperties, Plane3DConstructor,
@@ -60,15 +59,6 @@ pub struct ImportToleranceSettings {
     pub limit_ratio: f64,
     /// 測ったずれに掛ける倍率（1 以上）
     pub deviation_factor: f64,
-}
-
-impl Default for ImportToleranceSettings {
-    fn default() -> Self {
-        Self {
-            limit_ratio: ELEMENT_TOLERANCE_LIMIT_RATIO,
-            deviation_factor: DEVIATION_FACTOR,
-        }
-    }
 }
 
 impl ImportToleranceSettings {

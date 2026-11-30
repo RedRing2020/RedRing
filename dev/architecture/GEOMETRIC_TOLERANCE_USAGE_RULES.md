@@ -109,7 +109,7 @@ STEP は、開いているモデルに加える（モデルの許容誤差は、
 - CAM の工程の精度は、工程ごとの値（.rrm に保存する工程の内容）で、`application` が工程から読んで渡す
 - 利用者が変えられるようにする値は、アプリの設定（`settings.json`）に保存する。.rrm には入れない（モデルのデータではなく、使う人・画面・機械の設定のため）。モデルが違っても同じ値を使う
 - `geo_step` の `ImportToleranceSettings` と `geo_algorithms` の設定の型は、既定値（`Default`）を持たない。試験は、試験の中で値を決める
-  - 今ある既定値（`ImportToleranceSettings` の `Default`、`geo_algorithms` の `DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM` と、それを使う `CircularArcPolylineOptions` の `Default`）は、移す順の 2 で消し、`cam_sim` の使う所にも `application` から渡す
+  - 今ある既定値（`ImportToleranceSettings` の `Default`、`geo_algorithms` の `DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM` と、それを使う `CircularArcPolylineOptions` の `Default`）は、移す順の 2 で消す。円弧の弦誤差は、ジョブのランナー（別のプロセス）で動く切削シミュレーションも使うので、`application` が持ってジョブの入力で渡す形にし、別の Issue（#1519）で行う
 
 ### 用途の許容誤差がモデル・稜線の許容誤差より細かいとき
 

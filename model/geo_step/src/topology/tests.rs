@@ -8,6 +8,12 @@ use std::collections::HashMap;
 /// 試験の全体の許容誤差
 const TOLERANCE: f64 = 1.0e-9;
 
+/// 試験の読み込みの設定（要素の許容誤差の上限の比・ずれに掛ける倍率）
+const IMPORT_SETTINGS: ImportToleranceSettings = ImportToleranceSettings {
+    limit_ratio: 1.0e-3,
+    deviation_factor: 1.5,
+};
+
 fn geometry_tolerances() -> ToleranceSettings<f64> {
     ToleranceSettings {
         distance_tolerance: TOLERANCE,
@@ -173,7 +179,7 @@ impl Builder {
             &self.records,
             &geometries,
             TopologyToleranceSettings::new(TOLERANCE),
-            ImportToleranceSettings::default(),
+            IMPORT_SETTINGS,
             &mut keep_going,
         )
         .unwrap()
@@ -688,7 +694,7 @@ fn an_invalid_tolerance_is_refused() {
         &Records::default(),
         &Geometries::default(),
         TopologyToleranceSettings::new(f64::NAN),
-        ImportToleranceSettings::default(),
+        IMPORT_SETTINGS,
         &mut keep_going,
     );
     assert_eq!(
@@ -1161,15 +1167,15 @@ fn invalid_import_tolerance_settings_are_refused() {
     for settings in [
         ImportToleranceSettings {
             limit_ratio: 0.0,
-            ..ImportToleranceSettings::default()
+            ..IMPORT_SETTINGS
         },
         ImportToleranceSettings {
             deviation_factor: 0.5,
-            ..ImportToleranceSettings::default()
+            ..IMPORT_SETTINGS
         },
         ImportToleranceSettings {
             limit_ratio: f64::INFINITY,
-            ..ImportToleranceSettings::default()
+            ..IMPORT_SETTINGS
         },
     ] {
         let result = build(
@@ -1286,7 +1292,7 @@ fn faces_are_read_one_by_one_when_rebuilding_does_not_settle() {
         records: &cube.builder.records,
         geometries: &geometries,
         tolerances: TopologyToleranceSettings::new(TOLERANCE),
-        settings: ImportToleranceSettings::default(),
+        settings: IMPORT_SETTINGS,
         uncertainty: None,
     };
 
@@ -1317,7 +1323,7 @@ fn faces_that_failed_before_adding_edges_need_no_rebuilding() {
         records: &cube.builder.records,
         geometries: &geometries,
         tolerances: TopologyToleranceSettings::new(TOLERANCE),
-        settings: ImportToleranceSettings::default(),
+        settings: IMPORT_SETTINGS,
         uncertainty: None,
     };
 
@@ -1538,7 +1544,7 @@ fn build_reporting(
         &builder.records,
         &convert_geometry(&builder.records),
         TopologyToleranceSettings::new(TOLERANCE),
-        ImportToleranceSettings::default(),
+        IMPORT_SETTINGS,
         progress,
     )
 }

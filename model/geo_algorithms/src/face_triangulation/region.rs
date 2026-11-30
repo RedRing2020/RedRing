@@ -6,7 +6,7 @@
 //! 向きの刻みで点を置き、左右で同じ頂点にする。v の向きにまわるループ（トーラスの管のまわり）は、u と v を入れ
 //! 替えて同じように扱う。
 
-use analysis::consts::tessellation::POLE_PARAMETER_TOLERANCE;
+use analysis::consts::numerical::POLE_PARAMETER_TOLERANCE;
 
 use super::{
     FaceTriangulationError, FaceTriangulationSettings, FaceVertex, LoopPoint, TriangulationSurface,

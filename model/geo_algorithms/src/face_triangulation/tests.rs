@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use analysis::consts::tessellation::{
-    GRID_DIAGONAL_TO_STEP_RATIO, MAX_CHORD_ANGLE_DEGREES, MAX_TRIANGLE_NORMAL_ANGLE_DEGREES,
-};
+/// 試験で使う、曲線の分け方・三角形分割の角度の上限（度）
+const MAX_CHORD_ANGLE_DEGREES: f64 = 20.0;
 
 use super::*;
 use crate::Vector3D;

@@ -14,7 +14,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use analysis::consts::tessellation::MAX_CHORD_ANGLE_DEGREES;
 use geo_algorithms::{
     Angle, CurveDiscretizationError, CurveDiscretizationSettings, CurvePoint, DiscretizableCurve,
     FaceRegion, FaceTriangulationError, FaceTriangulationSettings, FaceVertex, LoopPoint, Point2D,
@@ -27,6 +26,9 @@ use geo_contracts::{
 use geo_shapes::{CurveRef, SurfaceRef};
 use geo_topology::{Brep, EdgeIndex, FaceIndex, VertexIndex};
 
+/// 曲線を点に分けるとき・曲面を三角形に分けるときの、隣り合う弦のなす角の上限（度）。許容弦誤差が大きいときに、
+/// 小さな円が多角形に見えすぎないようにする
+const MAX_CHORD_ANGLE_DEGREES: f64 = 20.0;
 /// 1 本の稜線から作る点の数の上限
 const MAX_EDGE_POINTS: usize = 100_000;
 /// 1 つの面の頂点の数の上限（内側に点を足す間に届いた面は、そこまでの三角形で終える）
