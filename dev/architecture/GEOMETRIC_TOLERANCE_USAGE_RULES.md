@@ -99,10 +99,10 @@ STEP は、開いているモデルに加える（モデルの許容誤差は、
 | 値 | 持ち主 | 今の置き場 | 既定 | 渡す先 |
 |---|---|---|---|---|
 | 表示の許容弦誤差 | `viewmodel` の表示の設定 | `viewmodel` の `ProductShapeDisplaySettings`（このまま） | 0.05 mm | B-rep の三角形分割（表示の三角形） |
-| 曲線の分け方・三角形分割の角度の上限 | `application` | `analysis` の `tessellation` | 20 度 | `FaceTriangulationSettings::max_angle`・曲線を点に分ける設定 |
+| 曲線の分け方・三角形分割の角度の上限 | `application` | `application` の `shell_mesh` の定数（#1513 で `analysis` の `tessellation` から移した） | 20 度 | `FaceTriangulationSettings::max_angle`・曲線を点に分ける設定 |
 | 1 つの面の頂点の数の上限・繰り返しの回数の上限 | `application` | `application` の `shell_mesh` の定数（このまま） | 200 万・64 回 | `FaceTriangulationSettings` |
-| 読み込みの要素の許容誤差の上限の比・ずれに掛ける倍率 | `application` | `analysis` の `import_tolerance` | 1e-3・1.5（移す順の 4 で 2） | `geo_step` の `ImportToleranceSettings` |
-| ツールパスの円弧を線分に分ける弦誤差 | `application` | `geo_algorithms` の `DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM` | 0.1 mm | 切削の再生・シミュレーションの線分 |
+| 読み込みの要素の許容誤差の上限の比・ずれに掛ける倍率 | `application` | `application` の `step_import` の定数（#1513 で `analysis` の `import_tolerance` から移した） | 1e-3・1.5（移す順の 4 で 2） | `geo_step` の `ImportToleranceSettings` |
+| ツールパスの円弧を線分に分ける弦誤差 | `application` | `geo_algorithms` の `DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM`（#1519 で移す） | 0.1 mm | 切削の再生・シミュレーションの線分 |
 | CAM の工程の精度 | 工程（`cam_core` の精度プロファイル `ToleranceProfile`） | 同（このまま） | `press_rough` 0.001 mm・`mold_finish` 0.0001 mm | ツールパスの生成の入力の三角形の許容弦誤差 |
 
 - 三角形の幅の下限（今は `application` の `shell_mesh` の `MIN_WIDTH_TO_EDGE_TOLERANCE_RATIO`。稜線の許容誤差の 2 倍）は、用途の許容誤差として残さず、境界から来た離れの扱いに置き換える（次の節。移す順の 5）
