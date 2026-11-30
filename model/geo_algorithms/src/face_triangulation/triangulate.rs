@@ -491,8 +491,9 @@ impl Mesh {
             let largest = centroid_deviation.max(quadratic_maximum(&deviations));
             let deviated = largest > allowed;
             if !tilted && !deviated {
-                // 許容弦誤差を超える離れを、境界の点か制約の辺の離れのために受け入れた
-                if largest > chord_tolerance {
+                // 許容弦誤差を超える離れ（角の境界の点そのものの離れを含む）を、境界の点か制約の辺の離れのために
+                // 受け入れた
+                if largest.max(offset) > chord_tolerance {
                     self.boundary_deviation_accepted.insert(key);
                 }
                 self.accepted.insert(key);

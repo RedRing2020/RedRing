@@ -570,6 +570,13 @@ fn unsupported_loops_are_refused() {
         region(&[short], &Plane, &settings).unwrap_err(),
         FaceTriangulationError::InvalidLoops
     );
+    // 境界の 3 次元の点が有限でない
+    let mut square = ring(0, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    square[2].point = Point3D::new(1.0, 1.0, f64::NAN);
+    assert_eq!(
+        FaceRegion::new(&[square], &Plane, &settings).unwrap_err(),
+        FaceTriangulationError::InvalidLoops
+    );
 }
 
 #[test]

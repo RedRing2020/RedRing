@@ -266,7 +266,13 @@ impl Ring {
         let mut unwrapped: Vec<Point> = Vec::with_capacity(points.len());
         for point in points {
             let (u, v) = (point.uv.x(), point.uv.y());
-            if !(u.is_finite() && v.is_finite()) {
+            let at = point.point;
+            if !(u.is_finite()
+                && v.is_finite()
+                && at.x().is_finite()
+                && at.y().is_finite()
+                && at.z().is_finite())
+            {
                 return Err(FaceTriangulationError::InvalidLoops);
             }
             let next = match unwrapped.last() {
