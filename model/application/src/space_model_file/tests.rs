@@ -20,6 +20,7 @@ use crate::machining_sequence::{
     MachiningOperationId, MachiningOperationRecord, MachiningRevisionKey, MachiningSequenceId,
     MachiningSequenceRecord, MachiningStock, ToolLibraryId, ToolSetId, ToolSetReference,
 };
+use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{ProductFaceGeometry, ProductFaceRecord};
 
 fn uuid(value: u128) -> Uuid {
@@ -179,9 +180,15 @@ fn sequence_records() -> Vec<MachiningSequenceRecord> {
     }]
 }
 
+/// 試験のモデルの許容誤差（既定の値と違う値にし、読み書きで値が保たれることを確かめる）
+fn sample_tolerance() -> ModelTolerance {
+    ModelTolerance::new(0.01).unwrap()
+}
+
 fn sample_model() -> SpaceModel {
     SpaceModel {
         id: SpaceModelId(uuid(100)),
+        tolerance: sample_tolerance(),
         shapes: ProductShapeStore::from_records(face_records(), Vec::new()).unwrap(),
         sequences: MachiningSequenceStore::from_records(sequence_records()).unwrap(),
         toolpaths: ImportedToolpathStore::new(),
@@ -327,10 +334,10 @@ fn files_that_cannot_be_opened_safely_are_rejected_with_the_reason() {
     // 先頭の区画（INFO）の版を上げる（区画の数の 4 バイトと種類の 4 バイトの後ろ）
     let mut newer = valid.clone();
     let at = ArtifactHeaderV1::FIXED_HEADER_LEN + 4 + 4;
-    newer[at..at + 2].copy_from_slice(&2_u16.to_le_bytes());
+    newer[at..at + 2].copy_from_slice(&3_u16.to_le_bytes());
     assert!(matches!(
         read(&newer),
-        Err(SpaceModelFileError::UnsupportedSectionVersion { kind, version: 2 }) if kind == INFO
+        Err(SpaceModelFileError::UnsupportedSectionVersion { kind, version: 3 }) if kind == INFO
     ));
 
     // 先頭の区画（INFO）の種類を、知らない必須でない区画に変えると、INFO がない
@@ -392,6 +399,7 @@ fn duplicate_ids_are_rejected_by_the_stores() {
     faces[1].face_id = faces[0].face_id;
     let model = SpaceModel {
         id: SpaceModelId(uuid(100)),
+        tolerance: ModelTolerance::DEFAULT,
         // 保管先を通さずに書くため、重なった面をそれぞれ別の保管先に入れてから記録を並べる
         shapes: ProductShapeStore::from_records(vec![faces[0].clone()], Vec::new()).unwrap(),
         sequences: MachiningSequenceStore::new(),
@@ -404,9 +412,9 @@ fn duplicate_ids_are_rejected_by_the_stores() {
     write_section(
         &mut payload,
         INFO,
-        1,
+        section_version(INFO),
         SECTION_REQUIRED,
-        &codec::write_info(model.id.0, &info()).unwrap(),
+        &codec::write_info(model.id.0, model.tolerance, &info()).unwrap(),
     );
     write_section(
         &mut payload,
@@ -513,10 +521,8 @@ const GOLDEN_V1: &str = concat!(
     "00000008400001000000000000f03f00000000000000400000000000000840000000000000104002",
 );
 
-/// 区画 `MSEQ` が版 2 のモデルファイルのゴールデンのバイト列（`sample_model` と `info` を書いたもの。16 進数）
-///
-/// 書き方・読み方の片方だけを変えて形式が壊れないようにする。区画の中身を変えるときは、区画の版を上げて、この
-/// バイト列を前の版として読めることを確かめる。
+/// 区画 `MSEQ` が版 2、区画 `INFO` が版 1 のモデルファイルのゴールデンのバイト列（区画 `INFO` が版 1 のときに
+/// `sample_model` と `info` を書いたもの。16 進数。モデルの許容誤差は、版 1 では書かない）
 const GOLDEN_V2: &str = concat!(
     "52524d4600000300010100000000340400000000000003000000494e464f010001002100000000000000000000000000",
     "0000000000000000006405000000302e312e337b68e5cf8b010000464143450100010041020000000000000200000000",
@@ -543,6 +549,37 @@ const GOLDEN_V2: &str = concat!(
     "000000000008400001000000000000f03f00000000000000400000000000000840000000000000104002",
 );
 
+/// 区画 `INFO` が版 2 のモデルファイルのゴールデンのバイト列（`sample_model` と `info` を書いたもの。16 進数）
+///
+/// 書き方・読み方の片方だけを変えて形式が壊れないようにする。区画の中身を変えるときは、区画の版を上げて、この
+/// バイト列を前の版として読めることを確かめる。
+const GOLDEN_V3: &str = concat!(
+    "52524d46000003000101000000003c0400000000000003000000494e464f020001002900000000000000000000000000",
+    "0000000000000000006405000000302e312e337b68e5cf8b0100007b14ae47e17a843f46414345010001004102000000",
+    "000000020000000000000000000000000000000000000100000000000000000000000000000002010300000000000000",
+    "0000000000000000000000000000000000000000000000000000f03f0000000000000000000000000000000000000000",
+    "00000000000000000000f03f000000000000e03f01000000000000000100000002000000cdcc4c3ecdcccc3e9a99193f",
+    "0000803f020000004006000000e8a39ce58aa900010000005abe98000300000000008066400105000000e99da2203100",
+    "0100000009000000e8a68be58887e3828a00f153650000000015cd5b0700f153650000000015cd5b07010000000f0000",
+    "00e58f96e3828ae8bebce381bfe5858305000000612e73746c0000000000000000000000000000000300000000000000",
+    "000000000000000004020100000001000000020000000200000004000000000000000000000000000000000000000000",
+    "00000000f03f000000000000f03f0400000000000000000000000000000000000000000000000000f03f000000000000",
+    "f03f00000000000000000000000000000000000000000000000000000000000000000000000000001440000000000000",
+    "f03f00000000000014400000000000000000000000000000004000000000000014400000000000001440000000000000",
+    "084001000000000000f03f000000000000e03f000000000000e83f000000000000f03f0000803f0000803f0000803f00",
+    "00803f010000803f0100000030010000000000000000000000f153650000000015cd5b0700f153650000000015cd5b07",
+    "000000004d534551020001009e01000000000000010000000000000000000000000000000000000a06000000e6898be9",
+    "a086020000000000000000000000000000000000000200000000000000000000000000000063000000000000f03f0000",
+    "00000000004000000000000008400000000000001040000000000000000000000000000014409a9999999999a93f0200",
+    "00000000000000000000000000000000000b010000000000000000000000000000000000000c03000000e88d92010001",
+    "000000000000e03f0000000000c09240020300000000008046400104000000454d313000000000000024400000000000",
+    "00000001000000000000494000010000000000000000000000000000000d030000000000000000000000000000000000",
+    "000e03000000e4b8ad02010000000000000000000000000000000f000000000000000000000000000000100c00000052",
+    "3320e3839ce383bce383ab01000000000000e03f0000000000c0924002030000000000804640030400000042454d3600",
+    "0000000000184000000000000008400001000000000000f03f0000000000000040000000000000084000000000000010",
+    "4002",
+);
+
 fn from_hex(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
@@ -551,7 +588,7 @@ fn from_hex(hex: &str) -> Vec<u8> {
 }
 
 fn golden() -> Vec<u8> {
-    from_hex(GOLDEN_V2)
+    from_hex(GOLDEN_V3)
 }
 
 #[test]
@@ -563,14 +600,51 @@ fn space_models_are_written_as_the_golden_bytes() {
 fn the_golden_bytes_are_read() {
     let (model, saved) = read(&golden()).unwrap();
     assert_eq!(model.id, SpaceModelId(uuid(100)));
+    assert_eq!(model.tolerance(), sample_tolerance());
     assert_eq!(saved, info());
     assert_same_faces(&model.shapes.records(), &face_records());
     assert_eq!(model.sequences.records(), sequence_records());
 }
 
 #[test]
+fn files_with_the_version_1_info_are_read_with_the_default_model_tolerance() {
+    let (model, saved) = read(&from_hex(GOLDEN_V2)).unwrap();
+    assert_eq!(model.tolerance(), ModelTolerance::DEFAULT);
+    assert_eq!(saved, info());
+    assert_same_faces(&model.shapes.records(), &face_records());
+    assert_eq!(model.sequences.records(), sequence_records());
+    // 書き直すと、今の版（2）の区画になり、既定の値を書く
+    let rewritten = bytes(&model);
+    let at = rewritten
+        .windows(4)
+        .position(|kind| kind == b"INFO")
+        .unwrap();
+    assert_eq!(&rewritten[at + 4..at + 6], &2_u16.to_le_bytes());
+    let (reread, _) = read(&rewritten).unwrap();
+    assert_eq!(reread.tolerance(), ModelTolerance::DEFAULT);
+}
+
+#[test]
+fn invalid_model_tolerances_are_rejected() {
+    for value in [0.0, -1.0e-3, f64::NAN, f64::INFINITY] {
+        let mut broken = golden();
+        let at = broken.windows(4).position(|kind| kind == b"FACE").unwrap();
+        broken[at - 8..at].copy_from_slice(&value.to_le_bytes());
+        assert!(
+            matches!(
+                read(&broken),
+                Err(SpaceModelFileError::InvalidSection { kind, field: "info.tolerance" })
+                    if kind == INFO
+            ),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn files_with_the_version_1_sequences_are_read_without_toolsets() {
     let (model, saved) = read(&from_hex(GOLDEN_V1)).unwrap();
+    assert_eq!(model.tolerance(), ModelTolerance::DEFAULT);
     assert_eq!(saved, info());
     let mut expected = sequence_records();
     for operation in &mut expected[0].operations {
@@ -659,6 +733,7 @@ fn model_with_shells() -> SpaceModel {
     shapes.set_visible(first, false).unwrap();
     SpaceModel {
         id: SpaceModelId(uuid(100)),
+        tolerance: sample_tolerance(),
         shapes,
         sequences: MachiningSequenceStore::from_records(sequence_records()).unwrap(),
         toolpaths: ImportedToolpathStore::new(),

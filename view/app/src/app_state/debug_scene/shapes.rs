@@ -35,7 +35,7 @@ impl AppState {
     pub fn load_debug_line(&mut self) {
         tracing::info!("Debug shape: LineSegment3D (through the application)");
 
-        let Ok(vertex_data) = create_debug_line_vertices() else {
+        let Ok(vertex_data) = create_debug_line_vertices(self.document.model_tolerance()) else {
             tracing::error!(
                 error_kind = logging_foundation::ERROR_KIND_APP,
                 "debug line feature command failed"
@@ -58,7 +58,7 @@ impl AppState {
     pub fn load_debug_circle(&mut self) {
         tracing::info!("Debug shape: Circle3D (through feature/entity)");
 
-        let Ok(vertex_data) = create_debug_circle_vertices() else {
+        let Ok(vertex_data) = create_debug_circle_vertices(self.document.model_tolerance()) else {
             tracing::error!(
                 error_kind = logging_foundation::ERROR_KIND_APP,
                 "debug circle feature command failed"
@@ -80,7 +80,8 @@ impl AppState {
     pub fn load_debug_triangle(&mut self) {
         tracing::info!("Debug shape: Triangle3D (through the application)");
 
-        let Ok(vertex_data) = create_debug_triangle_vertices() else {
+        let Ok(vertex_data) = create_debug_triangle_vertices(self.document.model_tolerance())
+        else {
             tracing::error!(
                 error_kind = logging_foundation::ERROR_KIND_APP,
                 "debug triangle geometry command failed"
@@ -98,7 +99,7 @@ impl AppState {
     pub fn load_debug_arc(&mut self) {
         tracing::info!("Debug shape: Arc3D (through feature/entity)");
 
-        let Ok(vertex_data) = create_debug_arc_vertices() else {
+        let Ok(vertex_data) = create_debug_arc_vertices(self.document.model_tolerance()) else {
             tracing::error!(
                 error_kind = logging_foundation::ERROR_KIND_APP,
                 "debug arc feature command failed"

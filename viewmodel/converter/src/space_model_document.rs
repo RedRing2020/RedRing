@@ -17,6 +17,7 @@ use application::machining_sequence::{
     MachiningStock, OperationSpec, ScanlineCutDirection, ScanlineParams, ScanlineToolRange,
     StockMargins, Tool, scanline_finish_operation_content,
 };
+use application::model_tolerance::ModelTolerance;
 use application::product_shape::{
     EntityDisplayProperties, FaceSetEntity3DProperties, ProductFaceEntity, ProductShapeError,
     ProductShapeStore, StepImportReport,
@@ -98,7 +99,11 @@ impl SpaceModelDocument {
     /// 空の空間モデル（製品形状なし。加工工程を 1 つ持つ加工手順。名前は `names`）の文書を作る
     pub fn new(names: DefaultNames<'_>) -> Self {
         Self::from_model(
-            SpaceModel::new(ProductShapeStore::new(), MachiningSequenceStore::new()),
+            SpaceModel::new(
+                ModelTolerance::DEFAULT,
+                ProductShapeStore::new(),
+                MachiningSequenceStore::new(),
+            ),
             None,
             names,
         )
@@ -161,6 +166,11 @@ impl SpaceModelDocument {
         }
         document.modified = false;
         document
+    }
+
+    /// モデルの許容誤差
+    pub fn model_tolerance(&self) -> ModelTolerance {
+        self.model.tolerance()
     }
 
     /// 開いた・保存したモデルファイル

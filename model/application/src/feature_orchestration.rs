@@ -4,6 +4,7 @@ use crate::geometry_orchestration::{
     CreateArcGeometryRequest, CreateCircleGeometryRequest, CreateLineGeometryRequest,
     CurveGeometryMutationPort, GeometryOrchestrationError, GeometryOrchestrator,
 };
+use crate::model_tolerance::ModelTolerance;
 /// 作ったエンティティの向き（`Direction3D::as_vector`）を計算に使うベクトルの型
 pub use crate::primitives::Vector3D;
 use crate::primitives::{Angle, Arc3D, Circle3D, Direction3D, LineSegment3D, Point3D};
@@ -71,6 +72,8 @@ pub struct CreateLineFeatureRequest {
     pub local_key: String,
     pub start: [f64; 3],
     pub end: [f64; 3],
+    /// 作る B-rep の表の全体の許容誤差（モデルの許容誤差）
+    pub tolerance: ModelTolerance,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +84,8 @@ pub struct CreateCircleFeatureRequest {
     pub local_key: String,
     pub center: [f64; 3],
     pub radius: f64,
+    /// 作る B-rep の表の全体の許容誤差（モデルの許容誤差）
+    pub tolerance: ModelTolerance,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +98,8 @@ pub struct CreateArcFeatureRequest {
     pub radius: f64,
     pub start_angle_radians: f64,
     pub end_angle_radians: f64,
+    /// 作る B-rep の表の全体の許容誤差（モデルの許容誤差）
+    pub tolerance: ModelTolerance,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -582,6 +589,7 @@ impl FeatureCommandOrchestration for FeatureOrchestrator {
 
         let topology = TopologyOrchestrator.create_line_topology(CreateLineTopologyRequest {
             line: geometry.line,
+            tolerance: request.tolerance,
         })?;
 
         let entity = GeometricEntity::from_feature_output(
@@ -616,6 +624,7 @@ impl FeatureCommandOrchestration for FeatureOrchestrator {
         let topology =
             TopologyOrchestrator.create_circle_topology(CreateCircleTopologyRequest {
                 circle: geometry.circle,
+                tolerance: request.tolerance,
             })?;
 
         let entity = GeometricEntity::from_feature_output(
@@ -648,8 +657,10 @@ impl FeatureCommandOrchestration for FeatureOrchestrator {
             end_angle_radians: request.end_angle_radians,
         })?;
 
-        let topology = TopologyOrchestrator
-            .create_arc_topology(CreateArcTopologyRequest { arc: geometry.arc })?;
+        let topology = TopologyOrchestrator.create_arc_topology(CreateArcTopologyRequest {
+            arc: geometry.arc,
+            tolerance: request.tolerance,
+        })?;
 
         let entity = GeometricEntity::from_feature_output(
             geometry.arc,
@@ -680,6 +691,7 @@ mod tests {
         InMemoryCircleEntityStore, InMemoryCurveTopologyStore, InMemoryLineEntityStore,
         LineEntityStorePort,
     };
+    use crate::model_tolerance::ModelTolerance;
 
     #[test]
     fn create_line_feature_stores_entity_and_returns_line_dto() {
@@ -691,6 +703,7 @@ mod tests {
                 local_key: "line_a".to_string(),
                 start: [-50.0, 0.0, 0.0],
                 end: [50.0, 0.0, 0.0],
+                tolerance: ModelTolerance::DEFAULT,
             })
             .expect("line feature creation should succeed");
 
@@ -720,6 +733,7 @@ mod tests {
                 local_key: "circle_a".to_string(),
                 center: [0.0, 0.0, 0.0],
                 radius: 5.0,
+                tolerance: ModelTolerance::DEFAULT,
             })
             .expect("circle feature creation should succeed");
 
@@ -751,6 +765,7 @@ mod tests {
                 radius: 1.5,
                 start_angle_radians: 0.0,
                 end_angle_radians: std::f64::consts::FRAC_PI_2,
+                tolerance: ModelTolerance::DEFAULT,
             })
             .expect("arc feature creation should succeed");
 
