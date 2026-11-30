@@ -123,7 +123,12 @@ fn model_file_targeting_the_first_face(path: &Path) {
         program_version: "0.1.0".to_string(),
         saved_at_ms: 0,
     };
-    save_space_model(path, &SpaceModel::new(shapes, sequences), &info).unwrap();
+    save_space_model(
+        path,
+        &SpaceModel::new(ModelTolerance::DEFAULT, shapes, sequences),
+        &info,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -239,7 +244,11 @@ fn model_files_without_machining_sequences_get_one_operation() {
     shapes.add_face(ProductFaceGeometry::Mesh(pyramid()));
     let hidden = shapes.add_face(ProductFaceGeometry::Mesh(pyramid()));
     shapes.set_visible(hidden.entity_id, false).unwrap();
-    let model = SpaceModel::new(shapes, MachiningSequenceStore::new());
+    let model = SpaceModel::new(
+        ModelTolerance::DEFAULT,
+        shapes,
+        MachiningSequenceStore::new(),
+    );
     let info = SpaceModelSaveInfo {
         program_version: "0.1.0".to_string(),
         saved_at_ms: 0,

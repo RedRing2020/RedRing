@@ -623,6 +623,7 @@ fn write_shell_samples() {
             .unwrap();
     }
     let model = crate::space_model_file::SpaceModel::new(
+        crate::model_tolerance::ModelTolerance::DEFAULT,
         store,
         crate::machining_sequence::MachiningSequenceStore::new(),
     );

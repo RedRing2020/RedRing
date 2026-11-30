@@ -1,9 +1,10 @@
-//! モデルファイルの区画の中身のバイトの並び（`MSEQ`・`SHEL` は版 2、ほかの区画は版 1）
+//! モデルファイルの区画の中身のバイトの並び（`INFO`・`MSEQ`・`SHEL` は版 2、ほかの区画は版 1）
 //!
 //! 数値はすべてリトルエンディアン。文字列は長さ `u32` と UTF-8 のバイト列、有無は `u8`（0: なし、1: あり）、
 //! ID と改訂の鍵は UUID の 16 バイト、時刻は UNIX 時刻の秒 `i64` とナノ秒 `u32` で表す。
 //!
-//! - `INFO`: 空間モデルの ID、保存したプログラムの版（文字列）、保存した時刻（UNIX 時刻のミリ秒 `u64`）
+//! - `INFO`: 空間モデルの ID、保存したプログラムの版（文字列）、保存した時刻（UNIX 時刻のミリ秒 `u64`）、モデルの
+//!   許容誤差（mm。`f64`。版 2 から。正の有限の値）。版 1 の区画は、モデルの許容誤差がないもの
 //! - `FACE`: 面の数 `u32` と、面ごとに
 //!   - エンティティの ID・面の ID
 //!   - 形状: 種類 `u8`（1: 三角形メッシュ、2: NURBS 曲面）と、`geo_io::binary_geometry` の形状
@@ -76,6 +77,7 @@ use crate::machining_sequence::{
     MachiningOperationId, MachiningOperationRecord, MachiningRevisionKey, MachiningSequenceId,
     MachiningSequenceRecord, MachiningStock, ToolLibraryId, ToolSetId, ToolSetReference,
 };
+use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{
     Brep, ProductFaceGeometry, ProductFaceRecord, ProductShellRecord, ShellSource,
     SimilarityTransform3D,
@@ -100,23 +102,35 @@ fn geometry_write_error(error: BinaryGeometryError) -> SpaceModelFileError {
 
 pub(super) fn write_info(
     id: Uuid,
+    tolerance: ModelTolerance,
     info: &SpaceModelSaveInfo,
 ) -> Result<Vec<u8>, SpaceModelFileError> {
     let mut out = ByteWriter::default();
     out.uuid(id);
     out.string(&info.program_version, "info.program_version")?;
     out.u64(info.saved_at_ms);
+    out.f64(tolerance.value());
     Ok(out.into_bytes())
 }
 
-pub(super) fn read_info(bytes: &[u8]) -> Result<(Uuid, SpaceModelSaveInfo), FieldError> {
+/// 版 `version` の区画 `INFO` を読む（版 1 の区画は、モデルの許容誤差を既定の値にする）
+pub(super) fn read_info(
+    bytes: &[u8],
+    version: u16,
+) -> Result<(Uuid, ModelTolerance, SpaceModelSaveInfo), FieldError> {
     let mut cursor = ByteReader::new(bytes);
     let id = cursor.uuid()?;
     let program_version = cursor.string("info.program_version")?;
     let saved_at_ms = cursor.u64()?;
+    let tolerance = if version >= 2 {
+        ModelTolerance::new(cursor.f64()?).ok_or("info.tolerance")?
+    } else {
+        ModelTolerance::DEFAULT
+    };
     cursor.finish()?;
     Ok((
         id,
+        tolerance,
         SpaceModelSaveInfo {
             program_version,
             saved_at_ms,

@@ -19,6 +19,7 @@ pub mod imported_toolpath;
 mod job_client;
 pub mod job_orchestration;
 pub mod machining_sequence;
+pub mod model_tolerance;
 pub mod product_shape;
 pub mod space_model_file;
 pub mod tool_library;

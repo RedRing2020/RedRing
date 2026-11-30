@@ -27,6 +27,7 @@ use crate::machining_sequence::{
     MachiningOperationId, MachiningSequenceError, MachiningSequenceId,
     MachiningSequenceRestoreError, MachiningSequenceStore,
 };
+use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{ProductShapeRestoreError, ProductShapeStore};
 
 /// 読み込むモデルファイルの大きさの上限（バイト）
@@ -45,8 +46,10 @@ const CLDT: [u8; 4] = *b"CLDT";
 /// 計算の条件を設定していない加工工程（必須でない区画。古い版のアプリは、すべての工程を設定したものとして読み、
 /// そのまま書き戻す）
 const NSET: [u8; 4] = *b"NSET";
-/// 区画 `MSEQ`・`SHEL` のほかの区画の版
+/// 区画 `INFO`・`MSEQ`・`SHEL` のほかの区画の版
 const SECTION_VERSION: u16 = 1;
+/// 区画 `INFO` の版（2: モデルの許容誤差を足した。1 も読み、モデルの許容誤差を既定の値にする）
+const INFO_VERSION: u16 = 2;
 /// 区画 `MSEQ` の版（2: 加工工程の属性に、工具を選んだツールライブラリの項目を足した。1 も読む）
 const MSEQ_VERSION: u16 = 2;
 /// 区画 `SHEL` の版（2: B-rep の表の曲面の種類に、押し出しの面を足した。1 も読む）
@@ -55,6 +58,7 @@ const SHEL_VERSION: u16 = 2;
 /// 本モジュールが区画の種類 `kind` を書く版（これより新しい版の区画は、新しい版のアプリで保存したもの）
 pub fn section_version(kind: [u8; 4]) -> u16 {
     match kind {
+        INFO => INFO_VERSION,
         MSEQ => MSEQ_VERSION,
         SHEL => SHEL_VERSION,
         _ => SECTION_VERSION,
@@ -87,10 +91,12 @@ struct PreservedSection {
     body: Vec<u8>,
 }
 
-/// 空間モデル（製品形状と加工手順・加工工程、取り込んだ CL）
+/// 空間モデル（モデルの許容誤差、製品形状と加工手順・加工工程、取り込んだ CL）
 #[derive(Debug)]
 pub struct SpaceModel {
     pub id: SpaceModelId,
+    /// モデルの許容誤差（作るときに決め、あとからは変えない）
+    tolerance: ModelTolerance,
     pub shapes: ProductShapeStore,
     pub sequences: MachiningSequenceStore,
     pub toolpaths: ImportedToolpathStore,
@@ -101,6 +107,11 @@ pub struct SpaceModel {
 }
 
 impl SpaceModel {
+    /// モデルの許容誤差
+    pub fn tolerance(&self) -> ModelTolerance {
+        self.tolerance
+    }
+
     /// 加工手順 `sequence` から加工工程 `operation` を除き、その工程の取り込んだ CL も除く
     ///
     /// # Errors
@@ -116,10 +127,16 @@ impl SpaceModel {
         Ok(())
     }
 
-    /// 新しい ID で、製品形状 `shapes` と加工手順 `sequences` を持ち、CL を取り込んでいない空間モデルを作る
-    pub fn new(shapes: ProductShapeStore, sequences: MachiningSequenceStore) -> Self {
+    /// 新しい ID で、モデルの許容誤差を `tolerance` にし、製品形状 `shapes` と加工手順 `sequences` を持ち、CL を
+    /// 取り込んでいない空間モデルを作る
+    pub fn new(
+        tolerance: ModelTolerance,
+        shapes: ProductShapeStore,
+        sequences: MachiningSequenceStore,
+    ) -> Self {
         Self {
             id: SpaceModelId::new_random(),
+            tolerance,
             shapes,
             sequences,
             toolpaths: ImportedToolpathStore::new(),
@@ -219,7 +236,11 @@ pub(crate) fn write_space_model<W: Write>(
     info: &SpaceModelSaveInfo,
 ) -> Result<(), SpaceModelFileError> {
     let mut sections = vec![
-        (INFO, SECTION_REQUIRED, codec::write_info(model.id.0, info)?),
+        (
+            INFO,
+            SECTION_REQUIRED,
+            codec::write_info(model.id.0, model.tolerance, info)?,
+        ),
         (
             FACE,
             SECTION_REQUIRED,
@@ -301,6 +322,7 @@ pub(crate) fn read_space_model<R: Read>(
     let mut faces = None;
     let mut shells = None;
     let mut sequences = None;
+    let mut info_version = INFO_VERSION;
     let mut sequences_version = MSEQ_VERSION;
     let mut shells_version = SHEL_VERSION;
     let mut toolpaths = None;
@@ -334,11 +356,12 @@ pub(crate) fn read_space_model<R: Read>(
         if slot.is_some() {
             return Err(SpaceModelFileError::DuplicateSection(kind));
         }
-        // 区画 `MSEQ`・`SHEL` は前の版も読む。ほかの区画は、今の版だけを読む
+        // 区画 `INFO`・`MSEQ`・`SHEL` は前の版も読む。ほかの区画は、今の版だけを読む
         if version == 0 || version > section_version(kind) {
             return Err(SpaceModelFileError::UnsupportedSectionVersion { kind, version });
         }
         match kind {
+            INFO => info_version = version,
             MSEQ => sequences_version = version,
             SHEL => shells_version = version,
             _ => {}
@@ -347,8 +370,11 @@ pub(crate) fn read_space_model<R: Read>(
     }
 
     let section_error = |kind| move |field| SpaceModelFileError::InvalidSection { kind, field };
-    let (id, save_info) = codec::read_info(info.ok_or(SpaceModelFileError::MissingSection(INFO))?)
-        .map_err(section_error(INFO))?;
+    let (id, tolerance, save_info) = codec::read_info(
+        info.ok_or(SpaceModelFileError::MissingSection(INFO))?,
+        info_version,
+    )
+    .map_err(section_error(INFO))?;
     let faces = codec::read_faces(faces.ok_or(SpaceModelFileError::MissingSection(FACE))?)
         .map_err(section_error(FACE))?;
     let shells = match shells {
@@ -381,6 +407,7 @@ pub(crate) fn read_space_model<R: Read>(
     };
     let model = SpaceModel {
         id: SpaceModelId(id),
+        tolerance,
         shapes: ProductShapeStore::from_records(faces, shells)
             .map_err(SpaceModelFileError::ProductShape)?,
         sequences: MachiningSequenceStore::from_records(sequences)

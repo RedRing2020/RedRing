@@ -1,11 +1,11 @@
 //! Topology向け orchestration 境界。
 
+use crate::model_tolerance::ModelTolerance;
 use crate::primitives::{Arc3D, Circle3D, LineSegment3D, Triangle3D};
 use geo_contracts::{
     Arc3DEndpoint, Arc3DProperties, Circle3DConstructor, Circle3DEvaluation, Circle3DProperties,
     InfiniteLine3DConstructor, InfiniteLine3DProperties, LineSegment3DProperties,
     LineSegment3DSupportLine, Plane3DConstructor, Triangle3DBoundaryAccess,
-    default_distance_tolerance,
 };
 use geo_shapes::{CurveRef, SurfaceRef};
 use geo_topology::{
@@ -16,21 +16,29 @@ use geo_topology::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateLineTopologyRequest {
     pub line: LineSegment3D<f64>,
+    /// 作る B-rep の表の全体の許容誤差（モデルの許容誤差）
+    pub tolerance: ModelTolerance,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateArcTopologyRequest {
     pub arc: Arc3D<f64>,
+    /// 作る B-rep の表の全体の許容誤差（モデルの許容誤差）
+    pub tolerance: ModelTolerance,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateCircleTopologyRequest {
     pub circle: Circle3D<f64>,
+    /// 作る B-rep の表の全体の許容誤差（モデルの許容誤差）
+    pub tolerance: ModelTolerance,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTriangleTopologyRequest {
     pub triangle: Triangle3D<f64>,
+    /// 作る B-rep の表の全体の許容誤差（モデルの許容誤差）
+    pub tolerance: ModelTolerance,
 }
 
 /// 稜線 1 本の B-rep
@@ -104,7 +112,10 @@ impl CurveTopologyMutationPort for TopologyOrchestrator {
         &self,
         request: CreateLineTopologyRequest,
     ) -> Result<CreateCurveTopologyResult, TopologyOrchestrationError> {
-        let (mut brep, tolerance) = new_brep(TopologyOrchestrationError::InvalidLineTopology)?;
+        let (mut brep, tolerance) = new_brep(
+            request.tolerance,
+            TopologyOrchestrationError::InvalidLineTopology,
+        )?;
         let error = TopologyOrchestrationError::InvalidLineTopology;
         let start = brep
             .add_vertex(request.line.start_point(), tolerance)
@@ -145,7 +156,7 @@ impl CurveTopologyMutationPort for TopologyOrchestrator {
         let y = circle.axis().as_vector().cross(x);
         let start_angle = offset.dot(y).atan2(offset.dot(x));
         let end_angle = start_angle + arc.angle_span().to_radians();
-        let (mut brep, tolerance) = new_brep(error)?;
+        let (mut brep, tolerance) = new_brep(request.tolerance, error)?;
         let start = brep.add_vertex(start_point, tolerance).map_err(|_| error)?;
         let end = brep
             .add_vertex(arc.end_point(), tolerance)
@@ -167,7 +178,10 @@ impl CurveTopologyMutationPort for TopologyOrchestrator {
         request: CreateCircleTopologyRequest,
     ) -> Result<CreateCurveTopologyResult, TopologyOrchestrationError> {
         // 1 周の稜線は、始点と終点が同じ頂点
-        let (mut brep, tolerance) = new_brep(TopologyOrchestrationError::InvalidCircleTopology)?;
+        let (mut brep, tolerance) = new_brep(
+            request.tolerance,
+            TopologyOrchestrationError::InvalidCircleTopology,
+        )?;
         let vertex = brep
             .add_vertex(request.circle.point_at_parameter(0.0), tolerance)
             .map_err(|_| TopologyOrchestrationError::InvalidCircleTopology)?;
@@ -188,11 +202,12 @@ impl CurveTopologyMutationPort for TopologyOrchestrator {
     }
 }
 
-/// 作った形状の B-rep の空の表と、その頂点・稜線の許容誤差（表を作れなければ `error`）
+/// 全体の許容誤差を `tolerance` にした B-rep の空の表と、その頂点・稜線の許容誤差（表を作れなければ `error`）
 fn new_brep(
+    tolerance: ModelTolerance,
     error: TopologyOrchestrationError,
 ) -> Result<(Brep<f64>, f64), TopologyOrchestrationError> {
-    let tolerance = default_distance_tolerance();
+    let tolerance = tolerance.value();
     let brep = Brep::new(TopologyToleranceSettings::new(tolerance)).map_err(|_| error)?;
     Ok((brep, tolerance))
 }
@@ -225,7 +240,7 @@ impl DebugShapeTopologyMutationPort for TopologyOrchestrator {
             request.triangle.vertex_b(),
             request.triangle.vertex_c(),
         ];
-        let (mut brep, tolerance) = new_brep(error)?;
+        let (mut brep, tolerance) = new_brep(request.tolerance, error)?;
         let mut vertices = Vec::with_capacity(points.len());
         for point in points {
             vertices.push(brep.add_vertex(point, tolerance).map_err(|_| error)?);
@@ -274,6 +289,7 @@ mod tests {
         CreateTriangleTopologyRequest, CurveTopologyMutationPort, DebugShapeTopologyMutationPort,
         TopologyOrchestrator,
     };
+    use crate::model_tolerance::ModelTolerance;
     use crate::primitives::{Arc3D, Circle3D, LineSegment3D, Point3D, Triangle3D};
     use geo_contracts::Angle;
     use geo_contracts::Arc3DConstructor;
@@ -287,7 +303,10 @@ mod tests {
             .expect("line should be constructible");
 
         let result = TopologyOrchestrator
-            .create_line_topology(CreateLineTopologyRequest { line })
+            .create_line_topology(CreateLineTopologyRequest {
+                line,
+                tolerance: ModelTolerance::DEFAULT,
+            })
             .expect("topology orchestration should succeed");
 
         assert!(result.validation.is_valid());
@@ -307,7 +326,10 @@ mod tests {
         .expect("arc should be constructible");
 
         let result = TopologyOrchestrator
-            .create_arc_topology(CreateArcTopologyRequest { arc })
+            .create_arc_topology(CreateArcTopologyRequest {
+                arc,
+                tolerance: ModelTolerance::DEFAULT,
+            })
             .expect("arc topology orchestration should succeed");
 
         assert!(result.validation.is_valid());
@@ -319,7 +341,10 @@ mod tests {
             .expect("circle should be constructible");
 
         let result = TopologyOrchestrator
-            .create_circle_topology(CreateCircleTopologyRequest { circle })
+            .create_circle_topology(CreateCircleTopologyRequest {
+                circle,
+                tolerance: ModelTolerance::DEFAULT,
+            })
             .expect("circle topology orchestration should succeed");
 
         assert!(result.validation.is_valid());
@@ -337,12 +362,31 @@ mod tests {
         .expect("triangle should be constructible");
 
         let result = TopologyOrchestrator
-            .create_triangle_topology(CreateTriangleTopologyRequest { triangle })
+            .create_triangle_topology(CreateTriangleTopologyRequest {
+                triangle,
+                tolerance: ModelTolerance::DEFAULT,
+            })
             .expect("triangle topology orchestration should succeed");
 
         assert!(result.validation.is_valid());
         let face = result.brep.face(result.face);
         assert_eq!(face.loops().len(), 1);
         assert_eq!(result.brep.face_loop(face.loops()[0]).uses().len(), 3);
+    }
+
+    #[test]
+    fn created_vertices_and_edges_use_the_model_tolerance() {
+        let line = LineSegment3D::new(Point3D::new(0.0, 0.0, 0.0), Point3D::new(2.0, 0.0, 0.0))
+            .expect("line should be constructible");
+        let tolerance = ModelTolerance::new(0.01).expect("tolerance should be positive");
+
+        let result = TopologyOrchestrator
+            .create_line_topology(CreateLineTopologyRequest { line, tolerance })
+            .expect("topology orchestration should succeed");
+
+        let edge = result.brep.edge(result.edge);
+        assert_eq!(edge.tolerance(), 0.01);
+        assert_eq!(result.brep.vertex(edge.start()).tolerance(), 0.01);
+        assert_eq!(result.brep.vertex(edge.end()).tolerance(), 0.01);
     }
 }

@@ -5,6 +5,7 @@ use application::feature_orchestration::{
 use application::geometry_orchestration::{
     CreateTriangleGeometryRequest, DebugShapeGeometryMutationPort, GeometryOrchestrator,
 };
+use application::model_tolerance::ModelTolerance;
 use application::topology_orchestration::{
     CreateTriangleTopologyRequest, DebugShapeTopologyMutationPort, TopologyOrchestrator,
 };
@@ -24,7 +25,9 @@ pub enum FeatureCommandConvertError {
     EntityConvert(#[from] EntityConvertError),
 }
 
-pub fn create_debug_line_vertices() -> Result<Vec<VertexData>, FeatureCommandConvertError> {
+pub fn create_debug_line_vertices(
+    tolerance: ModelTolerance,
+) -> Result<Vec<VertexData>, FeatureCommandConvertError> {
     let result = FeatureOrchestrator
         .create_line_feature(CreateLineFeatureRequest {
             feature_id: "debug_line".to_string(),
@@ -33,6 +36,7 @@ pub fn create_debug_line_vertices() -> Result<Vec<VertexData>, FeatureCommandCon
             local_key: "line_a".to_string(),
             start: [-50.0, 0.0, 0.0],
             end: [50.0, 0.0, 0.0],
+            tolerance,
         })
         .map_err(|error| FeatureCommandConvertError::Orchestration(error.to_string()))?;
 
@@ -40,7 +44,9 @@ pub fn create_debug_line_vertices() -> Result<Vec<VertexData>, FeatureCommandCon
         .map_err(FeatureCommandConvertError::from)
 }
 
-pub fn create_debug_circle_vertices() -> Result<Vec<VertexData>, FeatureCommandConvertError> {
+pub fn create_debug_circle_vertices(
+    tolerance: ModelTolerance,
+) -> Result<Vec<VertexData>, FeatureCommandConvertError> {
     let result = FeatureOrchestrator
         .create_circle_feature(CreateCircleFeatureRequest {
             feature_id: "debug_circle".to_string(),
@@ -49,6 +55,7 @@ pub fn create_debug_circle_vertices() -> Result<Vec<VertexData>, FeatureCommandC
             local_key: "circle_a".to_string(),
             center: [0.0, 0.0, 0.0],
             radius: 5.0,
+            tolerance,
         })
         .map_err(|error| FeatureCommandConvertError::Orchestration(error.to_string()))?;
 
@@ -58,7 +65,9 @@ pub fn create_debug_circle_vertices() -> Result<Vec<VertexData>, FeatureCommandC
     ))
 }
 
-pub fn create_debug_arc_vertices() -> Result<Vec<VertexData>, FeatureCommandConvertError> {
+pub fn create_debug_arc_vertices(
+    tolerance: ModelTolerance,
+) -> Result<Vec<VertexData>, FeatureCommandConvertError> {
     let result = FeatureOrchestrator
         .create_arc_feature(CreateArcFeatureRequest {
             feature_id: "debug_arc".to_string(),
@@ -69,6 +78,7 @@ pub fn create_debug_arc_vertices() -> Result<Vec<VertexData>, FeatureCommandConv
             radius: 1.5,
             start_angle_radians: 0.0,
             end_angle_radians: std::f64::consts::FRAC_PI_2,
+            tolerance,
         })
         .map_err(|error| FeatureCommandConvertError::Orchestration(error.to_string()))?;
 
@@ -78,7 +88,9 @@ pub fn create_debug_arc_vertices() -> Result<Vec<VertexData>, FeatureCommandConv
     ))
 }
 
-pub fn create_debug_triangle_vertices() -> Result<Vec<VertexData>, FeatureCommandConvertError> {
+pub fn create_debug_triangle_vertices(
+    tolerance: ModelTolerance,
+) -> Result<Vec<VertexData>, FeatureCommandConvertError> {
     let result = GeometryOrchestrator
         .create_triangle_geometry(CreateTriangleGeometryRequest {
             vertex_a: [0.0, 0.0, 0.0],
@@ -90,6 +102,7 @@ pub fn create_debug_triangle_vertices() -> Result<Vec<VertexData>, FeatureComman
     TopologyOrchestrator
         .create_triangle_topology(CreateTriangleTopologyRequest {
             triangle: result.triangle,
+            tolerance,
         })
         .map_err(|error| FeatureCommandConvertError::Orchestration(error.to_string()))?;
 
@@ -102,10 +115,11 @@ mod tests {
         create_debug_arc_vertices, create_debug_circle_vertices, create_debug_line_vertices,
         create_debug_triangle_vertices,
     };
+    use application::model_tolerance::ModelTolerance;
 
     #[test]
     fn create_debug_line_vertices_returns_two_vertices() {
-        let vertices = create_debug_line_vertices()
+        let vertices = create_debug_line_vertices(ModelTolerance::DEFAULT)
             .expect("debug line command should produce viewmodel vertices");
 
         assert_eq!(vertices.len(), 2);
@@ -115,7 +129,7 @@ mod tests {
 
     #[test]
     fn create_debug_circle_vertices_returns_line_segments() {
-        let vertices = create_debug_circle_vertices()
+        let vertices = create_debug_circle_vertices(ModelTolerance::DEFAULT)
             .expect("debug circle command should produce viewmodel vertices");
 
         assert!(!vertices.is_empty());
@@ -124,7 +138,7 @@ mod tests {
 
     #[test]
     fn create_debug_arc_vertices_returns_line_segments() {
-        let vertices = create_debug_arc_vertices()
+        let vertices = create_debug_arc_vertices(ModelTolerance::DEFAULT)
             .expect("debug arc command should produce viewmodel vertices");
 
         assert!(!vertices.is_empty());
@@ -133,7 +147,7 @@ mod tests {
 
     #[test]
     fn create_debug_triangle_vertices_returns_triangle_vertices() {
-        let vertices = create_debug_triangle_vertices()
+        let vertices = create_debug_triangle_vertices(ModelTolerance::DEFAULT)
             .expect("debug triangle command should produce viewmodel vertices");
 
         assert_eq!(vertices.len(), 3);
