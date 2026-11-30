@@ -11,7 +11,7 @@ const TOLERANCE: f64 = 1.0e-9;
 /// 試験の読み込みの設定（要素の許容誤差の上限の比・ずれに掛ける倍率）
 const IMPORT_SETTINGS: ImportToleranceSettings = ImportToleranceSettings {
     limit_ratio: 1.0e-3,
-    deviation_factor: 1.5,
+    deviation_factor: 2.0,
 };
 
 fn geometry_tolerances() -> ToleranceSettings<f64> {
@@ -265,6 +265,54 @@ const CUBE_FACES: [&[usize]; 6] = [
 ];
 
 /// 閉じたシェル 1 つの立体ができ、どの面も向きの規則に合い、表の確かめを通ることを確かめる
+/// 表 `brep` の稜線と、稜線を使う各々の面の曲面の離れが、ずれを測る点（区間を 8 つに分けた点）で稜線の許容誤差の
+/// 半分に収まり、頂点と、頂点を使う稜線の曲線の端の離れが、頂点の許容誤差の半分に収まることを確かめる
+fn assert_within_half_tolerances(brep: &Brep<f64>) {
+    const SEGMENTS: usize = 8;
+    // 測る値の丸め
+    const SLACK: f64 = 1.0e-12;
+    for face in brep.face_indices() {
+        let face = brep.face(face);
+        for &face_loop in face.loops() {
+            let face_loop = brep.face_loop(face_loop);
+            for (edge_use, curve) in face_loop.uses().iter().zip(face_loop.parameter_curves()) {
+                let edge = brep.edge(edge_use.edge);
+                let (start, end) = edge.parameter_range();
+                for index in 0..=SEGMENTS {
+                    let t = start + (end - start) * index as f64 / SEGMENTS as f64;
+                    let uv = curve.point_at(t).unwrap();
+                    let on_surface = face.surface().point_at_uv(uv.x(), uv.y()).unwrap();
+                    let distance = on_surface.distance_to(edge.curve().point_at_parameter(t));
+                    assert!(
+                        distance <= edge.tolerance() / 2.0 + SLACK,
+                        "{distance} > {} / 2",
+                        edge.tolerance()
+                    );
+                }
+            }
+        }
+    }
+    for face in brep.face_indices() {
+        for &face_loop in brep.face(face).loops() {
+            for edge_use in brep.face_loop(face_loop).uses() {
+                let edge = brep.edge(edge_use.edge);
+                let (start, end) = edge.parameter_range();
+                for (vertex, t) in [(edge.start(), start), (edge.end(), end)] {
+                    let vertex = brep.vertex(vertex);
+                    let distance = vertex
+                        .point()
+                        .distance_to(edge.curve().point_at_parameter(t));
+                    assert!(
+                        distance <= vertex.tolerance() / 2.0 + SLACK,
+                        "{distance} > {} / 2",
+                        vertex.tolerance()
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn assert_closed_solid(topologies: &Topologies, faces: usize) -> &Built {
     assert!(topologies.skipped.is_empty(), "{:?}", topologies.skipped);
     assert_eq!(topologies.items.len(), 1);
@@ -930,14 +978,15 @@ fn edges_off_their_face_surface_are_widened() {
         .iter()
         .map(|correction| match *correction {
             Correction::EdgeToleranceWidened { edge, tolerance } => {
-                // ずれの 1.5 倍
-                assert!((tolerance - 3.0e-4).abs() < 1.0e-12, "{tolerance}");
+                // ずれの 2 倍
+                assert!((tolerance - 4.0e-4).abs() < 1.0e-12, "{tolerance}");
                 edge
             }
             other => panic!("{other:?}"),
         })
         .collect();
     assert_eq!(widened, cube_top_edges(&cube));
+    assert_within_half_tolerances(&built.brep);
 }
 
 #[test]
@@ -954,14 +1003,15 @@ fn edges_off_their_nurbs_surface_are_widened_by_the_fitted_deviation() {
         .iter()
         .map(|correction| match *correction {
             Correction::EdgeToleranceWidened { edge, tolerance } => {
-                // ずれの 1.5 倍
-                assert!((tolerance - 3.0e-4).abs() < 1.0e-9, "{tolerance}");
+                // ずれの 2 倍
+                assert!((tolerance - 4.0e-4).abs() < 1.0e-9, "{tolerance}");
                 edge
             }
             other => panic!("{other:?}"),
         })
         .collect();
     assert_eq!(widened, cube_top_edges(&cube));
+    assert_within_half_tolerances(&built.brep);
 
     // 上限を超えるずれの NURBS 曲面の面は、ずれを理由に外す
     let mut cube = polyhedron(&CUBE_POINTS, &CUBE_FACES, &[]);
@@ -981,7 +1031,7 @@ fn edges_off_their_nurbs_surface_are_widened_by_the_fitted_deviation() {
 
 #[test]
 fn a_face_beyond_the_tolerance_limit_is_skipped() {
-    // 上の面の平面を、稜線から 0.01 だけ上げる（1.5 倍の 0.015 は、上限 √3 × 1e-3 を超える）
+    // 上の面の平面を、稜線から 0.01 だけ上げる（2 倍の 0.02 は、上限 √3 × 1e-3 を超える）
     let mut cube = polyhedron(&CUBE_POINTS, &CUBE_FACES, &[]);
     let top = cube.faces[1];
     set_face_plane(&mut cube.builder, top, [0.0, 0.0, 1.01], [0.0, 0.0, 1.0]);
@@ -1034,15 +1084,17 @@ fn vertices_off_their_curve_are_widened() {
             panic!("{correction:?}");
         };
         assert_eq!(widened, vertex);
-        assert!((tolerance - 3.0e-4).abs() < 1.0e-12, "{tolerance}");
+        // ずれの 2 倍（頂点と円の離れが、頂点の許容誤差の半分に収まる）
+        assert!((tolerance - 4.0e-4).abs() < 1.0e-12, "{tolerance}");
     }
     let report = built.brep.validate();
     assert!(report.is_valid(), "{report:?}");
+    assert_within_half_tolerances(&built.brep);
 }
 
 #[test]
 fn a_vertex_beyond_the_tolerance_limit_skips_its_faces() {
-    // 弧の頂点を、円から 0.01 だけ外す（1.5 倍の 0.015 は、上限 ≒ 3.5e-3 を超える）
+    // 弧の頂点を、円から 0.01 だけ外す（2 倍の 0.02 は、上限 ≒ 3.5e-3 を超える）
     let (builder, face, [a, _]) = arc_face(1.01);
 
     let topologies = builder.build();
@@ -1090,9 +1142,11 @@ fn vertices_at_one_corner_are_merged() {
     let Correction::VertexToleranceWidened { vertex, tolerance } = built.corrections[1] else {
         panic!("{:?}", built.corrections[1]);
     };
-    // まとめた頂点をすべて含む: 離れ 5e-7 と 2 つ目の頂点の許容誤差 1e-6 の和
+    // まとめた頂点をすべて含み、頂点を使う稜線との離れが半分に収まる: 離れ 5e-7 の 2 倍と、2 つ目の頂点の許容誤差
+    // 1e-6 の和
     assert_eq!(vertex, first);
-    assert!((tolerance - 1.5e-6).abs() < 1.0e-15, "{tolerance}");
+    assert!((tolerance - 2.0e-6).abs() < 1.0e-15, "{tolerance}");
+    assert_within_half_tolerances(&built.brep);
 }
 
 #[test]
@@ -1171,6 +1225,11 @@ fn invalid_import_tolerance_settings_are_refused() {
         },
         ImportToleranceSettings {
             deviation_factor: 0.5,
+            ..IMPORT_SETTINGS
+        },
+        // 2 より小さい倍率では、測ったずれが許容誤差の半分を超える
+        ImportToleranceSettings {
+            deviation_factor: 1.9,
             ..IMPORT_SETTINGS
         },
         ImportToleranceSettings {

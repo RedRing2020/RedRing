@@ -32,10 +32,10 @@ const MAX_FACES_PER_FILE: usize = 5_000_000;
 /// B-rep ごとに数える）
 const MAX_CONTROL_POINTS_PER_FILE: usize = 50_000_000;
 /// 読み込みで頂点・稜線の許容誤差を広げるときの設定（設計: BREP_AND_STEP_IMPORT_DESIGN.md 6.1）。要素の許容誤差の
-/// 上限は、読み込む立体の大きさ（外形の箱の対角の長さ）の 1e-3 倍。広げるときは、測ったずれの 1.5 倍にする
+/// 上限は、読み込む立体の大きさ（外形の箱の対角の長さ）の 1e-3 倍。広げるときは、測ったずれの 2 倍にする（要素と、要素を使う稜線・面の離れを、要素の許容誤差の半分に収める）
 const IMPORT_TOLERANCE_SETTINGS: ImportToleranceSettings = ImportToleranceSettings {
     limit_ratio: 1.0e-3,
-    deviation_factor: 1.5,
+    deviation_factor: 2.0,
 };
 
 /// エンティティの属性に残す、立体の名前のキー

@@ -382,7 +382,8 @@ impl<T: Scalar> Brep<T> {
     /// 曲面 `surface` の上に、ループ `loops`（稜線の使用の並びの並び）で囲まれた面を足す
     ///
     /// 稜線の使用ごとに、曲面の上のパラメータ曲線を作る。パラメータ曲線を曲面の上で評価した点と稜線の点の
-    /// 離れは、稜線の許容誤差の中に収める。周期的な曲面では、ループの中で前の使用の終わりにつながるように、
+    /// 離れは、ずれを測る点で、稜線の許容誤差の半分の中に収める（稜線の許容誤差は、稜線と、稜線を使う各々の面の
+    /// 離れに半分ずつを使う予算。2 つの面の離れが、稜線の上で稜線の許容誤差に収まる）。周期的な曲面では、ループの中で前の使用の終わりにつながるように、
     /// 周期の分だけ動かす。
     ///
     /// # Errors
@@ -452,9 +453,13 @@ impl<T: Scalar> Brep<T> {
         let mut previous: Option<(Point2D<T>, VertexIndex, T, T)> = None;
         for &edge_use in uses {
             let edge = self.edge(edge_use.edge);
-            let curve =
-                ParameterCurve::new(surface, &edge.curve, edge.parameter_range, edge.tolerance)
-                    .ok_or(BrepError::NoParameterCurve)?;
+            let curve = ParameterCurve::new(
+                surface,
+                &edge.curve,
+                edge.parameter_range,
+                edge.tolerance * T::from_f64(0.5),
+            )
+            .ok_or(BrepError::NoParameterCurve)?;
             let (t_start, t_end) = use_parameters(edge, edge_use);
             let start = curve.point_at(t_start).ok_or(BrepError::NoParameterCurve)?;
             let curve = match previous {
