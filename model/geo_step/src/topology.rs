@@ -41,6 +41,8 @@ const MAX_NEWTON_STEPS: usize = 32;
 const EDGE_COMPARISON_SEGMENTS: usize = 8;
 /// 作れなかった面を外して表を作り直す回数の上限（設計 8.4）
 const MAX_REBUILDS: usize = 8;
+/// 稜線の許容誤差を面の曲面に合わせて広げるときに、広げた許容誤差でパラメータ曲線のずれを測り直す回数の上限
+const MAX_REFITS: usize = 4;
 /// 座標の大きさの上限（mm に直した後の値。設計 4.3）
 const MAX_COORDINATE_MM: f64 = 1.0e9;
 /// 1 つの表現の要素の面の数の上限（設計 4.3）
@@ -52,12 +54,16 @@ const MAX_EDGES_PER_LOOP: usize = 100_000;
 /// 全体の許容誤差が、f64 の刻みで表せる小ささか確かめるときの、座標の大きさの最大に対する比（設計 6.1）
 const PRECISION_RATIO: f64 = 1.0e-12;
 
+/// 測ったずれに掛ける倍率の下限（設計 6.1）
+const MIN_DEVIATION_FACTOR: f64 = 2.0;
+
 /// 読み込みで、頂点・稜線の許容誤差を広げるときの設定（設計 6.1）
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImportToleranceSettings {
     /// 要素の許容誤差の上限の、読み込む立体の大きさ（頂点と曲線の外形の箱の対角の長さ）に対する比（正）
     pub limit_ratio: f64,
-    /// 測ったずれに掛ける倍率（1 以上）
+    /// 測ったずれに掛ける倍率（2 以上。要素の許容誤差は、要素と、要素を使う稜線・面の離れに半分ずつを使う予算
+    /// なので、2 より小さいと、測ったずれが許容誤差の半分を超える）
     pub deviation_factor: f64,
 }
 
@@ -65,7 +71,7 @@ impl ImportToleranceSettings {
     fn is_valid(&self) -> bool {
         self.limit_ratio > 0.0
             && self.limit_ratio.is_finite()
-            && self.deviation_factor >= 1.0
+            && self.deviation_factor >= MIN_DEVIATION_FACTOR
             && self.deviation_factor.is_finite()
     }
 }
@@ -922,8 +928,11 @@ impl<'a> ItemBuilder<'a> {
                         continue;
                     };
                     let distance = group.point.distance_to(point);
+                    // まとめた後の点は、頂点の点から `distance` 離れる。頂点を使う稜線との離れが、まとめた頂点の
+                    // 許容誤差の半分に収まるように、離れの倍率の分を足す
+                    let merged = self.factor * distance + tolerance;
                     let joinable = distance <= group.own_tolerance + tolerance
-                        && group.tolerance.max(distance + tolerance) <= self.limit
+                        && group.tolerance.max(merged) <= self.limit
                         && !group.members.iter().any(|&member| {
                             ends.contains(&(member.min(vertex), member.max(vertex)))
                         });
@@ -938,7 +947,7 @@ impl<'a> ItemBuilder<'a> {
                     .map(|group| (distance, position, group))
             }) {
                 Some((distance, position, group)) => {
-                    group.tolerance = group.tolerance.max(distance + tolerance);
+                    group.tolerance = group.tolerance.max(self.factor * distance + tolerance);
                     group.members.push(vertex);
                     self.corrections.push(Correction::VertexMerged {
                         vertex,
@@ -1077,15 +1086,28 @@ impl<'a> ItemBuilder<'a> {
                     Some(deviation) => (deviation, (deviation * self.factor).max(shape.tolerance)),
                     None => (0.0, shape.tolerance),
                 };
-            // パラメータ曲線を作れない組は、面を足すときに理由を残す
-            let Some(curve_deviation) =
-                ParameterCurve::deviation(surface, &shape.curve, shape.range, tolerance)
-            else {
+            // パラメータ曲線は、面を足すときと同じく、稜線の許容誤差の半分を目安に作る（パラメータ曲線を作れない
+            // 組は、面を足すときに理由を残す）。ずれが目安を超えれば、ずれの倍率まで広げ、広げた許容誤差の半分を
+            // 目安に作り直して測り直す（目安が変わると、当てはめの分け方が変わり、ずれも変わるため。面を足すときは、
+            // 最後の目安で作る）
+            let curve_deviation = |tolerance: f64| {
+                ParameterCurve::deviation(surface, &shape.curve, shape.range, tolerance / 2.0)
+            };
+            let Some(mut curve_deviation_now) = curve_deviation(tolerance) else {
                 continue;
             };
-            if curve_deviation > tolerance {
-                deviation = curve_deviation;
-                tolerance = curve_deviation * self.factor;
+            let mut refits = 0;
+            while curve_deviation_now > tolerance / 2.0 && refits < MAX_REFITS {
+                deviation = curve_deviation_now;
+                tolerance = curve_deviation_now * self.factor;
+                if tolerance > self.limit {
+                    break;
+                }
+                let Some(next) = curve_deviation(tolerance) else {
+                    break;
+                };
+                curve_deviation_now = next;
+                refits += 1;
             }
             if tolerance > self.limit {
                 self.face_failures.insert(

@@ -2,9 +2,10 @@
 //!
 //! 母曲線の区間を小区間に分け、小区間ごとに、両端と 1/3・2/3 の 4 点を曲面に写した (u, v) を通る 3 次の
 //! Bezier にする。写した点と、小区間の中の 3 点（4 点を通す 3 次の補間の誤差の主な項が大きくなる、
-//! 1/2 と 1/2 ± √5/6）で、曲面の上で評価した点と母曲線の点のずれを測り、中の 3 点のずれが `tolerance` を超える小区間を 2 つに分ける。ただし、母曲線が曲面から離れて
-//! いて、写した点のずれ（曲面からの離れ）が `tolerance` を超えるときは、中の 3 点のずれが、写した点のずれに
-//! `tolerance` を足した値を超える小区間だけ分ける（分けても、曲面からの離れより小さくならないため）。小区間を、
+//! 1/2 と 1/2 ± √5/6）で、曲面の上で評価した点と母曲線の点のずれを測り、中の 3 点のずれが `tolerance` を超える
+//! 小区間を 2 つに分ける。ただし、母曲線が曲面から離れていて、写した点のずれ（曲面からの離れ）が `tolerance` を
+//! 超える小区間は、中の 3 点のずれが、写した点のずれに `tolerance` を足した値を超えるときだけ分ける（分けても、
+//! 曲面からの離れより小さくならないため）。小区間を、
 //! つなぎ目で C0 の、有理でない 3 次の NURBS 曲線にまとめる（設計: BREP_AND_STEP_IMPORT_DESIGN.md 5.5）。
 
 #[cfg(test)]
@@ -69,7 +70,7 @@ pub(super) fn fit<T: Scalar>(
         .collect();
     while let Some((start, end, depth)) = pending.pop() {
         let (piece, residual, interpolation) = mapper.piece(start, end, current)?;
-        if interpolation > tolerance + residual.max(T::ZERO) && depth < MAX_SPLIT_DEPTH {
+        if interpolation > split_threshold(tolerance, residual) && depth < MAX_SPLIT_DEPTH {
             let middle = (start + end) / T::from_f64(2.0);
             pending.push((middle, end, depth + 1));
             pending.push((start, middle, depth + 1));
@@ -89,6 +90,16 @@ pub(super) fn fit<T: Scalar>(
         <TopoNurbsCurve2D<T> as NurbsCurve2DConstructor<T>>::new(DEGREE, knots, &points, None)
             .ok()?;
     Some((ParameterCurve::Nurbs(curve), deviation))
+}
+
+/// 中の 3 点のずれがこれを超える小区間を 2 つに分ける値（写した点のずれ `residual` が `tolerance` 以下なら
+/// `tolerance`、超えるなら `residual` に `tolerance` を足した値）
+fn split_threshold<T: Scalar>(tolerance: T, residual: T) -> T {
+    if residual <= tolerance {
+        tolerance
+    } else {
+        tolerance + residual
+    }
 }
 
 /// 初めの小区間の境（区間を `SAMPLE_SEGMENTS` に分けた点と、NURBS 曲線の区間の中のノット。小さい順）
