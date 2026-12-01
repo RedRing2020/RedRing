@@ -64,6 +64,9 @@ impl AppState {
                         skipped_elements: report.skipped_elements,
                         unplaced_parts: report.unplaced_occurrences,
                         skipped_parts: report.skipped_occurrences,
+                        coarse_tolerance: report
+                            .coarse_tolerance
+                            .map(|coarse| (coarse.file, coarse.model)),
                     },
                 });
                 tracing::info!(

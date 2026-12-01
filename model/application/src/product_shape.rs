@@ -34,8 +34,8 @@ pub use shell_mesh::ShellFaceError;
 use shell_mesh::{ShellMesh, triangulate_brep};
 /// STEP の読み込みの結果・進み具合・読めない理由・属性のキー
 pub use step_import::{
-    OCCURRENCE_NAMES_KEY, PRODUCT_NAME_KEY, SOLID_NAME_KEY, StepImportError, StepImportLimit,
-    StepImportProgress, StepImportReport, StepImportStage,
+    CoarseTolerance, OCCURRENCE_NAMES_KEY, PRODUCT_NAME_KEY, SOLID_NAME_KEY, StepImportError,
+    StepImportLimit, StepImportProgress, StepImportReport, StepImportStage,
 };
 /// STEP の読み込みの読む処理と、読んだ形状・その表示用の三角形を作る仕事
 pub use step_shapes::{DisplayMeshWork, StepShapes, read_step_file};

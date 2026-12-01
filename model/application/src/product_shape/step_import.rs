@@ -21,6 +21,7 @@ use geo_topology::{Brep, TopologyToleranceSettings};
 
 use super::{ShellSource, SimilarityTransform3D};
 use crate::background_task::TaskFailure;
+use crate::model_tolerance::ModelTolerance;
 
 /// アセンブリの深さの上限（循環も、ここで止まる）
 const MAX_ASSEMBLY_DEPTH: usize = 32;
@@ -87,7 +88,7 @@ pub enum StepImportLimit {
 
 /// 読み込みの結果（画面には、外した要素・外した出現・配置なしで読んだ出現の数を種類ごとに出し、要素ごとの理由は
 /// ログに出す）
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepImportReport {
     /// 加えたシェルのエンティティの数（出現ごと）
     pub shells: usize,
@@ -103,6 +104,17 @@ pub struct StepImportReport {
     pub unplaced_occurrences: usize,
     /// 回転と移動でない配置（拡大・鏡映）のため外した出現の数
     pub skipped_occurrences: usize,
+    /// ファイルの許容誤差が、モデルの許容誤差より大きい（データの精度がモデルより粗い）ときの、その値
+    pub coarse_tolerance: Option<CoarseTolerance>,
+}
+
+/// モデルの許容誤差より大きい、ファイルの許容誤差（mm）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoarseTolerance {
+    /// ファイルの許容誤差（読めた形状の表現の文脈の許容誤差の最大）
+    pub file: f64,
+    /// モデルの許容誤差
+    pub model: f64,
 }
 
 /// STEP の読み込みの段
@@ -176,7 +188,8 @@ pub(crate) struct ImportedShell {
 /// 進み具合を受け取り、続けるか止めるかを返す閉包
 pub(crate) type ReportProgress<'a> = dyn FnMut(StepImportProgress) -> ControlFlow<()> + 'a;
 
-/// STEP のバイト列 `bytes`（ファイルの名前 `file_name`）を読み、出現ごとのシェルにする
+/// STEP のバイト列 `bytes`（ファイルの名前 `file_name`）を、モデルの許容誤差 `model_tolerance` で読み、出現ごとの
+/// シェルにする（B-rep の全体の許容誤差を、モデルの許容誤差にする）
 ///
 /// 段の初めと、段の中の区切り（エンティティ 4,096 個ごと。B-rep を作る段は、表現の要素ごと）で、`progress` に
 /// 進み具合を知らせる。
@@ -188,6 +201,7 @@ pub(crate) type ReportProgress<'a> = dyn FnMut(StepImportProgress) -> ControlFlo
 pub(crate) fn read_step(
     bytes: &[u8],
     file_name: &str,
+    model_tolerance: ModelTolerance,
     progress: &mut ReportProgress<'_>,
 ) -> Result<(Vec<ImportedShell>, StepImportReport), TaskFailure<StepImportError>> {
     let mut report_stage = |stage: StepImportStage, done: usize, total: usize| {
@@ -225,7 +239,7 @@ pub(crate) fn read_step(
     let topologies = geo_step::topology::build(
         &records,
         &geometries,
-        TopologyToleranceSettings::new(tolerances.distance_tolerance),
+        TopologyToleranceSettings::new(model_tolerance.value()),
         IMPORT_TOLERANCE_SETTINGS,
         &mut |done, total| report_stage(StepImportStage::Topology, done, total),
     )
@@ -234,6 +248,7 @@ pub(crate) fn read_step(
         BuildError::Brep(_) => TaskFailure::Failed(StepImportError::NoShapes),
     })?;
     let mut report = report_and_log(&records, &geometries, &topologies);
+    report.coarse_tolerance = coarse_tolerance(&records, &topologies, model_tolerance);
     let shells = Expansion::new(&records, topologies, &tolerances, file_name, &mut report)
         .run()
         .map_err(TaskFailure::Failed)?;
@@ -300,6 +315,34 @@ fn report_and_log(
         tracing::warn!("the tolerance is below the precision of the coordinates of the STEP file");
     }
     report
+}
+
+/// 読めた形状の表現の文脈の許容誤差のうち、モデルの許容誤差 `model_tolerance` より大きいものの最大（なければ
+/// `None`。警告をログに出す）
+fn coarse_tolerance(
+    records: &Records,
+    topologies: &Topologies,
+    model_tolerance: ModelTolerance,
+) -> Option<CoarseTolerance> {
+    let built: HashSet<u64> = topologies.items.iter().map(|built| built.item).collect();
+    let file = records
+        .representations
+        .values()
+        .filter(|representation| representation.items.iter().any(|item| built.contains(item)))
+        .filter_map(|representation| records.contexts.get(&representation.context))
+        .filter_map(|context| context.uncertainty_mm)
+        .filter(|value| value.is_finite() && *value > model_tolerance.value())
+        .reduce(f64::max)?;
+    let coarse = CoarseTolerance {
+        file,
+        model: model_tolerance.value(),
+    };
+    tracing::warn!(
+        file_tolerance = coarse.file,
+        model_tolerance = coarse.model,
+        "the tolerance of the STEP file is larger than the model tolerance"
+    );
+    Some(coarse)
 }
 
 /// 作った B-rep の、展開に使う中身（B-rep は、初めに使うときに共有の表に移す）

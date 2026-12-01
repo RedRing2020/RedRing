@@ -9,8 +9,10 @@ fn read_shells(
     bytes: &[u8],
     file_name: &str,
 ) -> Result<(Vec<ImportedShell>, StepImportReport), StepImportError> {
-    read_step(bytes, file_name, &mut |_| ControlFlow::Continue(())).map_err(|failure| match failure
-    {
+    read_step(bytes, file_name, ModelTolerance::DEFAULT, &mut |_| {
+        ControlFlow::Continue(())
+    })
+    .map_err(|failure| match failure {
         TaskFailure::Failed(error) => error,
         TaskFailure::Cancelled => panic!("the reading is not cancelled"),
     })
@@ -278,6 +280,89 @@ fn a_part_used_only_by_a_skipped_occurrence_is_not_read_in_place() {
     );
 }
 
+/// 文脈の許容誤差を `uncertainty`（`None` なら書かない）にした部品を、モデルの許容誤差 `model` で読む（読めた
+/// シェルと、読み込みの結果）
+fn read_part_with_tolerances(
+    uncertainty: Option<&str>,
+    model: f64,
+) -> (Vec<ImportedShell>, StepImportReport) {
+    let data = match uncertainty {
+        Some(value) => PART.replace(
+            "LENGTH_MEASURE(1.E-07)",
+            &format!("LENGTH_MEASURE({value})"),
+        ),
+        None => PART.replace(" GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((%4))", ""),
+    };
+    read_step(
+        &step(&data),
+        "part.step",
+        ModelTolerance::new(model).unwrap(),
+        &mut |_| ControlFlow::Continue(()),
+    )
+    .unwrap_or_else(|_| panic!("the part is read"))
+}
+
+/// シェル `shell` の面が使う頂点と稜線の許容誤差の、最小と最大
+fn element_tolerance_range(shell: &ImportedShell) -> (f64, f64) {
+    let brep = &shell.brep;
+    let mut values = Vec::new();
+    for face in brep.face_indices() {
+        for &loop_index in brep.face(face).loops() {
+            for edge_use in brep.face_loop(loop_index).uses() {
+                let edge = brep.edge(edge_use.edge);
+                values.push(edge.tolerance());
+                values.push(brep.vertex(edge.start()).tolerance());
+                values.push(brep.vertex(edge.end()).tolerance());
+            }
+        }
+    }
+    values
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &value| {
+            (low.min(value), high.max(value))
+        })
+}
+
+#[test]
+fn elements_are_read_with_the_model_tolerance_as_their_floor() {
+    // ファイルの値（1e-7）がモデルの許容誤差より小さければ、要素はモデルの許容誤差から始まり、警告しない
+    let (shells, report) = read_part_with_tolerances(Some("1.E-07"), 0.001);
+    assert_eq!(element_tolerance_range(&shells[0]).0, 0.001);
+    assert_eq!(report.coarse_tolerance, None);
+    // ファイルに値がなければ、要素はモデルの許容誤差から始まり、警告しない
+    let (shells, report) = read_part_with_tolerances(None, 0.001);
+    assert_eq!(element_tolerance_range(&shells[0]).0, 0.001);
+    assert_eq!(report.coarse_tolerance, None);
+}
+
+#[test]
+fn a_file_tolerance_coarser_than_the_model_is_used_and_warned() {
+    let (shells, report) = read_part_with_tolerances(Some("0.01"), 0.001);
+    assert_eq!(element_tolerance_range(&shells[0]).0, 0.01);
+    assert_eq!(
+        report.coarse_tolerance,
+        Some(CoarseTolerance {
+            file: 0.01,
+            model: 0.001
+        })
+    );
+}
+
+#[test]
+fn a_tiny_solid_is_limited_to_the_model_tolerance() {
+    // 立体の大きさ（約 35 mm）の 1e-3 倍はモデルの許容誤差 0.1 より小さいので、上限はモデルの許容誤差になり、
+    // ファイルの値 0.5 は、そこまでにする
+    let (shells, report) = read_part_with_tolerances(Some("0.5"), 0.1);
+    assert_eq!(element_tolerance_range(&shells[0]), (0.1, 0.1));
+    assert_eq!(
+        report.coarse_tolerance,
+        Some(CoarseTolerance {
+            file: 0.5,
+            model: 0.1
+        })
+    );
+}
+
 /// 読み込みの進み具合を集め、`stop_at` 回目の知らせで止めると返す閉包で読む（読めなかった理由と、知らせた進み具合を
 /// 返す）
 fn read_reporting(
@@ -288,14 +373,19 @@ fn read_reporting(
     Vec<StepImportProgress>,
 ) {
     let mut reports = Vec::new();
-    let result = read_step(bytes, "part.step", &mut |progress| {
-        reports.push(progress);
-        if Some(reports.len()) == stop_at {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    });
+    let result = read_step(
+        bytes,
+        "part.step",
+        ModelTolerance::DEFAULT,
+        &mut |progress| {
+            reports.push(progress);
+            if Some(reports.len()) == stop_at {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    );
     (result.err(), reports)
 }
 

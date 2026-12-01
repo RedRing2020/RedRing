@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use application::background_task::{BackgroundTask, TaskContext, TaskFailure, TaskOutcome};
+use application::model_tolerance::ModelTolerance;
 use application::product_shape::{DisplayMeshWork, ProductShapeError, read_step_file};
 /// 読み込みの進み具合と、読んだ形状
 pub use application::product_shape::{StepImportProgress, StepShapes};
@@ -40,12 +41,17 @@ pub enum StepReadingOutcome {
 }
 
 impl StepReading {
-    /// STEP ファイル `path` の読み込みを、表示の設定 `display` で、別のスレッドで始める
+    /// STEP ファイル `path` の読み込みを、モデルの許容誤差 `model_tolerance` と表示の設定 `display` で、別の
+    /// スレッドで始める
     ///
     /// スレッドを作れなければ、今のスレッドで終わりまで行う（結果の受け取り方は同じ）。
-    pub(crate) fn start(path: PathBuf, display: ProductShapeDisplaySettings) -> Self {
+    pub(crate) fn start(
+        path: PathBuf,
+        model_tolerance: ModelTolerance,
+        display: ProductShapeDisplaySettings,
+    ) -> Self {
         let work = move |context: &TaskContext<StepImportProgress>| {
-            read_step_shapes(&path, display, context)
+            read_step_shapes(&path, model_tolerance, display, context)
         };
         let task = BackgroundTask::spawn("step-reading", work).unwrap_or_else(|error| {
             tracing::warn!("reading the STEP file on the current thread: {error}");
@@ -84,17 +90,19 @@ impl StepReading {
     }
 }
 
-/// STEP ファイル `path` を読み、表示の設定 `display` の表示用の三角形を作った形状にする
+/// STEP ファイル `path` をモデルの許容誤差 `model_tolerance` で読み、表示の設定 `display` の表示用の三角形を
+/// 作った形状にする
 ///
 /// # Errors
 ///
 /// STEP の読み込みの失敗。取り消しを頼まれて止めた場合（[`TaskFailure::Cancelled`]）。
 fn read_step_shapes(
     path: &Path,
+    model_tolerance: ModelTolerance,
     display: ProductShapeDisplaySettings,
     context: &TaskContext<StepImportProgress>,
 ) -> Result<StepShapes, TaskFailure<ProductShapeError>> {
-    let shapes = read_step_file(path, context)?;
+    let shapes = read_step_file(path, model_tolerance, context)?;
     let work = Arc::new(shapes.display_mesh_work(display.chord_tolerance));
     triangulate_display_meshes(&work, context)?;
     Ok(shapes)

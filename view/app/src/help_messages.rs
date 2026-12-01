@@ -104,6 +104,10 @@ const HELP_TEMPLATE_JA: &[(&str, &str)] = &[
         "notice.step_issue.skipped_parts",
         "拡大・鏡映の配置のため読まなかった部品 {count} 個",
     ),
+    (
+        "notice.step_issue.coarse_tolerance",
+        "ファイルの許容誤差 {file} mm がモデルの許容誤差 {model} mm より大きく、データの精度がモデルより粗い",
+    ),
     ("notice.step_issue.separator", "、"),
     (
         "notice.shape_import_failed",
@@ -310,6 +314,10 @@ const HELP_TEMPLATE_EN: &[(&str, &str)] = &[
     (
         "notice.step_issue.skipped_parts",
         "{count} parts with a scale or mirror placement not loaded",
+    ),
+    (
+        "notice.step_issue.coarse_tolerance",
+        "the file tolerance {file} mm is larger than the model tolerance {model} mm, so the data is coarser than the model",
     ),
     ("notice.step_issue.separator", ", "),
     (

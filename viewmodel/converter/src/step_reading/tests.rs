@@ -44,7 +44,11 @@ fn run_cancelled<T: Send + 'static>(
 #[test]
 fn a_step_file_is_read_on_another_thread_up_to_the_display_meshes() {
     let display = ProductShapeDisplaySettings::default();
-    let mut reading = StepReading::start(step_fixture("block_with_void.step"), display);
+    let mut reading = StepReading::start(
+        step_fixture("block_with_void.step"),
+        ModelTolerance::DEFAULT,
+        display,
+    );
     assert!(!reading.is_cancel_requested());
 
     let StepReadingOutcome::Read(shapes) = wait_for(&mut reading) else {
@@ -68,6 +72,7 @@ fn a_step_file_is_read_on_another_thread_up_to_the_display_meshes() {
 fn a_file_that_cannot_be_read_fails() {
     let mut reading = StepReading::start(
         step_fixture("missing.step"),
+        ModelTolerance::DEFAULT,
         ProductShapeDisplaySettings::default(),
     );
 
@@ -81,6 +86,7 @@ fn a_file_that_cannot_be_read_fails() {
 fn cancellation_is_requested_without_waiting_for_the_reading_to_stop() {
     let mut reading = StepReading::start(
         step_fixture("block.step"),
+        ModelTolerance::DEFAULT,
         ProductShapeDisplaySettings::default(),
     );
 
@@ -99,8 +105,9 @@ fn reading_a_step_file_stops_when_cancellation_is_requested() {
     let path = step_fixture("block.step");
     let display = ProductShapeDisplaySettings::default();
 
-    let outcome =
-        run_cancelled(move |context| read_step_shapes(&path, display, context).map(|_| ()));
+    let outcome = run_cancelled(move |context| {
+        read_step_shapes(&path, ModelTolerance::DEFAULT, display, context).map(|_| ())
+    });
 
     assert_eq!(outcome, TaskOutcome::Cancelled);
 }
@@ -108,8 +115,9 @@ fn reading_a_step_file_stops_when_cancellation_is_requested() {
 #[test]
 fn building_the_display_meshes_stops_when_cancellation_is_requested() {
     let path = step_fixture("block.step");
-    let mut file_reading =
-        BackgroundTask::run_on_current_thread(|context| read_step_file(&path, context));
+    let mut file_reading = BackgroundTask::run_on_current_thread(|context| {
+        read_step_file(&path, ModelTolerance::DEFAULT, context)
+    });
     let Some(TaskOutcome::Succeeded(shapes)) = file_reading.take_outcome() else {
         panic!("the file is read");
     };
