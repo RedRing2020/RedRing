@@ -5,6 +5,7 @@ use cam_core::{ContourLevelPath, CuttingDirection, PathSegment, SegmentType, Too
 use geo_algorithms::{Aabb3D, Point3D, TriangleMesh3D, TriangleMesh3DConstructor};
 
 use super::*;
+use crate::ARC_CHORD_TOLERANCE;
 use crate::{CuttingSimulator, SnapshotInterval};
 
 /// 10 × 10 × 4 の素材を、直径 2 のボールエンドミルで斜めに掘り下げてから水平に削った結果
@@ -48,6 +49,7 @@ fn simulated() -> CuttingSimulator {
             &toolpath,
             &Tool::ball_end_mill("BEM2".to_string(), 2.0, 6.0),
             0.001,
+            ARC_CHORD_TOLERANCE,
         )
         .unwrap();
     simulator

@@ -64,6 +64,8 @@ pub struct CuttingSimulationReplay {
 impl CuttingSimulationReplay {
     /// 成果物 `artifact` を、ツールパス `toolpath` と工具 `tool` から作った掃引体の列で再生する（最初の時点から始める）
     ///
+    /// 円弧は、成果物を計算したときと同じ弦の許容誤差 `arc_chord_tolerance` で直線の区間の列にする。
+    ///
     /// # Errors
     ///
     /// 工具がフラット・ボールエンドミルでない場合、成果物の時点が差し引く掃引体の数が、ツールパスと工具から作った
@@ -76,6 +78,7 @@ impl CuttingSimulationReplay {
         artifact: CuttingSimulationArtifact,
         toolpath: &ToolPath<f64>,
         tool: &Tool<f64>,
+        arc_chord_tolerance: f64,
     ) -> Result<Self, SimulationError> {
         assert!(
             !artifact.snapshots.is_empty(),
@@ -83,7 +86,7 @@ impl CuttingSimulationReplay {
         );
         let [x, y, z] = artifact.grids.map(|grid| grid.initial);
         let stock = Aabb3D::new(Point3D::new(x.0, y.0, z.0), Point3D::new(x.1, y.1, z.1));
-        let model = StockModel::from_toolpath(stock, toolpath, tool)?;
+        let model = StockModel::from_toolpath(stock, toolpath, tool, arc_chord_tolerance)?;
         let needed = artifact.snapshot_applied.last().copied().unwrap_or(0);
         if needed > model.primitives().len() {
             return Err(SimulationError::PrimitiveCountMismatch {
@@ -365,6 +368,7 @@ fn dexel_number(index: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::ARC_CHORD_TOLERANCE;
     use cam_core::{ContourLevelPath, CuttingDirection, PathSegment, SegmentType};
 
     use super::*;
@@ -419,7 +423,9 @@ mod tests {
                 include_segment_endpoints: true,
             },
         );
-        simulator.simulate(&toolpath(), &tool(), 0.005).unwrap();
+        simulator
+            .simulate(&toolpath(), &tool(), 0.005, ARC_CHORD_TOLERANCE)
+            .unwrap();
         let artifact = simulator.artifact().unwrap();
         // 経路が短いため、キーフレームは最後の時点だけになる
         assert_eq!(
@@ -427,7 +433,8 @@ mod tests {
             vec![artifact.snapshots.len() - 1]
         );
 
-        let model = StockModel::from_toolpath(stock, &toolpath(), &tool()).unwrap();
+        let model =
+            StockModel::from_toolpath(stock, &toolpath(), &tool(), ARC_CHORD_TOLERANCE).unwrap();
         let spacing = artifact.grids[2].pitch[0].max(artifact.grids[2].pitch[1]);
         let every = TriDexelModel::from_stock_model(&model, spacing, &artifact.snapshot_applied);
         let truth = CuttingSimulationArtifact {
@@ -448,7 +455,8 @@ mod tests {
     ) -> CuttingSimulationArtifact {
         let [x, y, z] = artifact.grids.map(|grid| grid.initial);
         let stock = Aabb3D::new(Point3D::new(x.0, y.0, z.0), Point3D::new(x.1, y.1, z.1));
-        let model = StockModel::from_toolpath(stock, &toolpath(), &tool()).unwrap();
+        let model =
+            StockModel::from_toolpath(stock, &toolpath(), &tool(), ARC_CHORD_TOLERANCE).unwrap();
         let spacing = artifact.grids[2].pitch[0].max(artifact.grids[2].pitch[1]);
         let applied: Vec<usize> = keyframes
             .iter()
@@ -470,7 +478,9 @@ mod tests {
         order: &[usize],
         undo_distance_mm: f64,
     ) {
-        let mut replay = CuttingSimulationReplay::new(artifact, &toolpath(), &tool()).unwrap();
+        let mut replay =
+            CuttingSimulationReplay::new(artifact, &toolpath(), &tool(), ARC_CHORD_TOLERANCE)
+                .unwrap();
         replay.undo_distance_mm = undo_distance_mm;
         assert_eq!(replay.states(), states[0]);
         // 返した変化だけを当てていく表示の側の状態
@@ -546,7 +556,7 @@ mod tests {
             vec![],
         );
         assert!(matches!(
-            CuttingSimulationReplay::new(artifact, &short, &tool()),
+            CuttingSimulationReplay::new(artifact, &short, &tool(), ARC_CHORD_TOLERANCE),
             Err(SimulationError::PrimitiveCountMismatch { toolpath: 1, .. })
         ));
     }

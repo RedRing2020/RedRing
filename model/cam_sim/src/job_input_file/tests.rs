@@ -1,4 +1,5 @@
 use super::*;
+use crate::ARC_CHORD_TOLERANCE;
 
 use cam_core::{CoordinateFrame, LengthUnit};
 use geo_algorithms::{
@@ -89,6 +90,7 @@ fn sim_input(snapshot_interval: SnapshotInterval) -> CuttingSimulationInput {
         snapshot_interval,
         product: mesh(),
         tolerance: 0.001,
+        arc_chord_tolerance: ARC_CHORD_TOLERANCE,
     }
 }
 
@@ -152,6 +154,7 @@ fn cutting_simulation_input_round_trips() {
         let input = CuttingSimulationInput {
             product: nurbs(),
             grid_tool_radius: 2.5,
+            arc_chord_tolerance: 0.02,
             ..sim_input(interval)
         };
         let bytes = sim_bytes(&input);
@@ -161,27 +164,50 @@ fn cutting_simulation_input_round_trips() {
         assert_eq!(read.precision, input.precision);
         assert_eq!(read.grid_tool_radius, input.grid_tool_radius);
         assert_eq!(read.tolerance, input.tolerance);
+        assert_eq!(read.arc_chord_tolerance, input.arc_chord_tolerance);
         assert_eq!(sim_bytes(&read), bytes);
     }
+}
+
+/// 入力 `input` のファイルから、本体の末尾の `trailing` バイトを除いたファイル（前の版で書いた入力）
+fn without_trailing(input: &CuttingSimulationInput, trailing: usize) -> Vec<u8> {
+    let bytes = sim_bytes(input);
+    let mut header = ArtifactHeaderV1::read_from(&mut bytes.as_slice()).unwrap();
+    let header_len = bytes.len() - header.payload_len as usize;
+    header.payload_len -= trailing as u64;
+    let mut older = Vec::new();
+    header.write_to(&mut older).unwrap();
+    older.extend_from_slice(&bytes[header_len..bytes.len() - trailing]);
+    older
+}
+
+#[test]
+fn inputs_without_the_arc_chord_tolerance_use_the_previous_value() {
+    let input = CuttingSimulationInput {
+        grid_tool_radius: 2.5,
+        arc_chord_tolerance: 0.02,
+        ..sim_input(SnapshotInterval::ByToolAndGrid)
+    };
+    // 前の版の入力: 末尾の円弧の弦の許容誤差がない
+    let read =
+        read_cutting_simulation_input_v1(&mut without_trailing(&input, 8).as_slice()).unwrap();
+    assert_eq!(read.arc_chord_tolerance, PREVIOUS_ARC_CHORD_TOLERANCE);
+    assert_eq!(read.grid_tool_radius, input.grid_tool_radius);
+    assert_eq!(read.tolerance, input.tolerance);
 }
 
 #[test]
 fn inputs_without_the_grid_tool_radius_use_the_tool_radius() {
     let input = CuttingSimulationInput {
         grid_tool_radius: 2.5,
+        arc_chord_tolerance: 0.02,
         ..sim_input(SnapshotInterval::ByToolAndGrid)
     };
-    let bytes = sim_bytes(&input);
-    // 前の版の入力: 末尾の格子を決める工具の半径がなく、本体の長さもその分短い
-    let mut header = ArtifactHeaderV1::read_from(&mut bytes.as_slice()).unwrap();
-    let header_len = bytes.len() - header.payload_len as usize;
-    header.payload_len -= 8;
-    let mut older = Vec::new();
-    header.write_to(&mut older).unwrap();
-    older.extend_from_slice(&bytes[header_len..bytes.len() - 8]);
-
-    let read = read_cutting_simulation_input_v1(&mut older.as_slice()).unwrap();
+    // さらに前の版の入力: 末尾の格子を決める工具の半径と円弧の弦の許容誤差がない
+    let read =
+        read_cutting_simulation_input_v1(&mut without_trailing(&input, 16).as_slice()).unwrap();
     assert_eq!(read.grid_tool_radius, input.tool.radius());
+    assert_eq!(read.arc_chord_tolerance, PREVIOUS_ARC_CHORD_TOLERANCE);
     assert_eq!(read.tolerance, input.tolerance);
 }
 

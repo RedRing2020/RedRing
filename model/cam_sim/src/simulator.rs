@@ -1,6 +1,4 @@
-use geo_algorithms::{
-    Aabb3D, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM, LineSegment3D, LineSegment3DProperties,
-};
+use geo_algorithms::{Aabb3D, LineSegment3D, LineSegment3DProperties};
 
 use cam_algorithms::ProductSurface;
 use cam_core::{Tool, ToolPath};
@@ -167,8 +165,8 @@ impl CuttingSimulator {
 
     /// ToolPathをシミュレーションする。
     ///
-    /// 円弧は既定の弦の許容誤差で直線の区間の列にする。トリデクセルの格子の間隔は、素材の精度 `precision` と
-    /// 工具の半径から決める（`dexel_spacing`）。
+    /// 円弧は弦の許容誤差 `arc_chord_tolerance` で直線の区間の列にする。トリデクセルの格子の間隔は、素材の精度
+    /// `precision` と工具の半径から決める（`dexel_spacing`）。
     ///
     /// # Errors
     ///
@@ -178,10 +176,12 @@ impl CuttingSimulator {
         toolpath: &ToolPath<f64>,
         tool: &Tool<f64>,
         precision: f64,
+        arc_chord_tolerance: f64,
     ) -> Result<(), SimulationError> {
         self.simulate_reporting(
             toolpath,
             tool,
+            arc_chord_tolerance,
             dexel_spacing(tool.radius(), precision),
             StockDexels::default(),
             &mut |_, _| {},
@@ -191,18 +191,18 @@ impl CuttingSimulator {
     /// [`Self::simulate`] と同じくシミュレーションし、掃引体をトリデクセルから差し引く前に、`progress` に差し引いた
     /// 掃引体の数と、差し引く掃引体の数を知らせる（掃引体を作る間・記録の時点を決める間は知らせない）
     ///
-    /// 格子の間隔は `spacing` 以下とし、素材の範囲を始まりの素材 `start`（素材の範囲から変わったデクセル。格子は
+    /// 円弧は弦の許容誤差 `arc_chord_tolerance` で直線の区間の列にする。格子の間隔は `spacing` 以下とし、素材の範囲を始まりの素材 `start`（素材の範囲から変わったデクセル。格子は
     /// 素材と `spacing` から決まるもの）に変えてから差し引く。
     pub(crate) fn simulate_reporting(
         &mut self,
         toolpath: &ToolPath<f64>,
         tool: &Tool<f64>,
+        arc_chord_tolerance: f64,
         spacing: f64,
         start: StockDexels,
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), SimulationError> {
-        let segments =
-            collect_toolpath_line_segments(toolpath, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM);
+        let segments = collect_toolpath_line_segments(toolpath, arc_chord_tolerance);
         if segments.is_empty() {
             return Err(SimulationError::EmptyToolpath);
         }

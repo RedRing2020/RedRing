@@ -75,6 +75,10 @@ pub use tri_dexel::TriDexelModel;
 /// CAM工程向けワークフロー制約ファサード。
 pub use workflow::{CamWorkflowError, CamWorkflowSubmitter};
 
+/// 試験で、ツールパスの円弧を直線の区間の列にする弦の許容誤差
+#[cfg(test)]
+const ARC_CHORD_TOLERANCE: f64 = 0.1;
+
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]

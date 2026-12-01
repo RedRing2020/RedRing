@@ -14,7 +14,7 @@ use cam_sim::{
     collect_toolpath_line_segments, read_cutting_simulation_artifact_v1,
 };
 pub use cam_sim::{DeviationClass, SimulationSnapshotExport, SurfaceMesh};
-use geo_algorithms::{DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM, LineSegment3D};
+use geo_algorithms::LineSegment3D;
 
 use crate::cam_simulation_workflow::CamSimulationWorkflowResult;
 use crate::toolpath::ToolPath;
@@ -71,15 +71,18 @@ impl CuttingSimulationPlayback {
             &result.simulation_artifact,
             &result.simulation_input.tool,
             result.simulation_input.precision,
+            result.simulation_input.arc_chord_tolerance,
         )
     }
 
-    /// ツールパスと切削シミュレーションの成果物と工具と素材の精度から、最初の時点の再生にする
+    /// ツールパスと切削シミュレーションの成果物と工具と素材の精度から、最初の時点の再生にする（円弧は、切削シミュレーション
+    /// と同じ弦の許容誤差 `arc_chord_tolerance` で直線の区間の列にする）
     fn from_artifacts(
         toolpath_artifact: &[u8],
         simulation_artifact: &[u8],
         tool: &Tool<f64>,
         precision: f64,
+        arc_chord_tolerance: f64,
     ) -> Result<Self, CuttingSimulationPlaybackError> {
         let artifact_error = |error: cam_core::BinaryFormatError| {
             CuttingSimulationPlaybackError::Artifact(error.to_string())
@@ -91,11 +94,10 @@ impl CuttingSimulationPlayback {
         if artifact.snapshots.is_empty() {
             return Err(CuttingSimulationPlaybackError::NoSnapshot);
         }
-        let segments =
-            collect_toolpath_line_segments(&toolpath, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM);
+        let segments = collect_toolpath_line_segments(&toolpath, arc_chord_tolerance);
         let snapshots = artifact.snapshots.clone();
         let stock_top = artifact.grids[2].initial.1;
-        let stock = StockPlayback::new(artifact, &toolpath, tool, precision)?;
+        let stock = StockPlayback::new(artifact, &toolpath, tool, precision, arc_chord_tolerance)?;
         Ok(Self {
             toolpath,
             segments,
@@ -122,8 +124,9 @@ impl StockPlayback {
         toolpath: &ToolPath<f64>,
         tool: &Tool<f64>,
         precision: f64,
+        arc_chord_tolerance: f64,
     ) -> Result<Self, CuttingSimulationPlaybackError> {
-        let replay = CuttingSimulationReplay::new(artifact, toolpath, tool)
+        let replay = CuttingSimulationReplay::new(artifact, toolpath, tool, arc_chord_tolerance)
             .map_err(|error| CuttingSimulationPlaybackError::Replay(error.to_string()))?;
         let surface = DexelSurface::new(
             replay.artifact().grids,

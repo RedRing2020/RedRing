@@ -6,15 +6,16 @@ use geo_algorithms::{
 
 /// ToolPathから線分セグメントを抽出し、切削フラグ付きで返す。
 ///
-/// Arc は polyline 近似して展開する。
+/// Arc は、弦の許容誤差 `arc_chord_tolerance_mm` だけで分割数を決めて polyline 近似して展開する。
 pub fn collect_toolpath_line_segments<T: Scalar>(
     toolpath: &ToolPath<T>,
     arc_chord_tolerance_mm: f64,
 ) -> Vec<(LineSegment3D<T>, bool)> {
     collect_toolpath_line_segments_with_arc_options(
         toolpath,
-        CircularArcPolylineOptions::simulation_default()
-            .with_chord_tolerance_mm(arc_chord_tolerance_mm),
+        CircularArcPolylineOptions::new(arc_chord_tolerance_mm)
+            .without_max_angle_step()
+            .without_max_divisions(),
     )
 }
 
@@ -79,9 +80,9 @@ mod tests {
     use cam_core::{
         ArcDirection, ContourLevelPath, CuttingDirection, PathSegment, SegmentType, ToolPath,
     };
-    use geo_algorithms::{
-        CircularArcPolylineOptions, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM, Point3D,
-    };
+    use geo_algorithms::{CircularArcPolylineOptions, Point3D};
+
+    use crate::ARC_CHORD_TOLERANCE;
 
     #[test]
     fn collect_toolpath_line_segments_expands_arc_and_keeps_flags() {
@@ -104,15 +105,14 @@ mod tests {
             Vec::new(),
         );
 
-        let segments =
-            collect_toolpath_line_segments(&toolpath, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM);
+        let segments = collect_toolpath_line_segments(&toolpath, ARC_CHORD_TOLERANCE);
 
         assert!(!segments.is_empty());
         assert!(segments.iter().all(|(_, is_cutting)| *is_cutting));
     }
 
     #[test]
-    fn collect_toolpath_line_segments_with_arc_options_accepts_display_default() {
+    fn collect_toolpath_line_segments_with_arc_options_accepts_general_options() {
         let cutting_arc = PathSegment {
             start: Point3D::new(1.0_f64, 0.0, 0.0),
             geometry: cam_core::PathGeometry::Arc {
@@ -134,7 +134,7 @@ mod tests {
 
         let segments = collect_toolpath_line_segments_with_arc_options(
             &toolpath,
-            CircularArcPolylineOptions::default(),
+            CircularArcPolylineOptions::new(ARC_CHORD_TOLERANCE),
         );
 
         assert!(!segments.is_empty());

@@ -15,6 +15,7 @@ use job_runtime::{
     RefValidationError, RetryPolicy,
 };
 
+use crate::ARC_CHORD_TOLERANCE;
 use crate::{
     CamJobExecutorAdapter, CuttingSimulationInput, InMemoryCamSolverInputStore,
     InMemoryCuttingSimulationInputStore, SnapshotInterval,
@@ -127,6 +128,7 @@ fn assert_cam_to_simulation_succeeds(tool: Tool<f64>) {
                 snapshot_interval: SnapshotInterval::default(),
                 product: SolverGeometry::TriangleMesh(pyramid_mesh()),
                 tolerance: 0.01,
+                arc_chord_tolerance: ARC_CHORD_TOLERANCE,
             },
         )
         .unwrap();
@@ -337,7 +339,9 @@ fn material_left_above_flat_face(
         Point3D::new(10.0 + r, 10.0 + r, stock_top),
     );
     let mut simulator = crate::CuttingSimulator::new(stock, SnapshotInterval::default());
-    simulator.simulate(&toolpath, &tool, 0.001).unwrap();
+    simulator
+        .simulate(&toolpath, &tool, 0.001, ARC_CHORD_TOLERANCE)
+        .unwrap();
     let remaining = simulator.snapshots().last().unwrap().remaining_volume;
     let below_face = (10.0 + 2.0 * r) * (10.0 + 2.0 * r) * 2.0;
     remaining - below_face

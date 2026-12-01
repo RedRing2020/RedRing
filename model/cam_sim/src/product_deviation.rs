@@ -40,6 +40,7 @@ pub(crate) fn compare_with_product(
 
 #[cfg(test)]
 mod tests {
+    use crate::ARC_CHORD_TOLERANCE;
     use cam_algorithms::ProductSurface;
     use cam_core::{ContourLevelPath, CuttingDirection, PathSegment, SegmentType, Tool, ToolPath};
     use geo_algorithms::{Aabb3D, Point3D, TriangleMesh3D, TriangleMesh3DConstructor};
@@ -97,7 +98,8 @@ mod tests {
             vec![],
         );
         let tool = Tool::ball_end_mill("BEM2".to_string(), 2.0, 10.0);
-        let model = StockModel::from_toolpath(stock, &toolpath, &tool).unwrap();
+        let model =
+            StockModel::from_toolpath(stock, &toolpath, &tool, ARC_CHORD_TOLERANCE).unwrap();
         TriDexelModel::from_stock_model(&model, 0.25, &[model.primitives().len()])
     }
 

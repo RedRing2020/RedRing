@@ -154,6 +154,7 @@ fn base() -> Base {
             snapshot_interval: SnapshotInterval::default(),
             product: pyramid,
             tolerance: 0.01,
+            arc_chord_tolerance: 0.1,
         },
         source: Some(CamJobSource {
             source_id: "operation-1".to_string(),

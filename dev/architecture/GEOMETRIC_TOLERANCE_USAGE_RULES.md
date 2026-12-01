@@ -103,14 +103,14 @@ STEP は、開いているモデルに加える（モデルの許容誤差は、
 | 曲線の分け方・三角形分割の角度の上限 | `application` | `application` の `shell_mesh` の定数（#1513 で `analysis` の `tessellation` から移した） | 20 度 | `FaceTriangulationSettings::max_angle`・曲線を点に分ける設定 |
 | 1 つの面の頂点の数の上限・繰り返しの回数の上限 | `application` | `application` の `shell_mesh` の定数（このまま） | 200 万・64 回 | `FaceTriangulationSettings` |
 | 読み込みの要素の許容誤差の上限の比・ずれに掛ける倍率 | `application` | `application` の `step_import` の定数（#1513 で `analysis` の `import_tolerance` から移した） | 1e-3・1.5（移す順の 4 で 2） | `geo_step` の `ImportToleranceSettings` |
-| ツールパスの円弧を線分に分ける弦誤差 | `application` | `geo_algorithms` の `DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM`（#1519 で移す） | 0.1 mm | 切削の再生・シミュレーションの線分 |
+| ツールパスの円弧を線分に分ける弦誤差 | `application` | `application` の `cam_simulation_workflow` の定数（#1519 で `geo_algorithms` から移した。切削シミュレーションの入力で渡す） | 0.1 mm | 切削の再生・シミュレーションの線分 |
 | CAM の工程の精度 | 工程（`cam_core` の精度プロファイル `ToleranceProfile`） | 同（このまま） | `press_rough` 0.001 mm・`mold_finish` 0.0001 mm | ツールパスの生成の入力の三角形の許容弦誤差 |
 
 - 三角形の幅の下限（前は `application` の `shell_mesh` の `MIN_WIDTH_TO_EDGE_TOLERANCE_RATIO`。稜線の許容誤差の 2 倍）は、用途の許容誤差として残さず、境界から来た離れの扱いに置き換えた（次の節。移す順の 5。#1514）
 - CAM の工程の精度は、工程ごとの値（.rrm に保存する工程の内容）で、`application` が工程から読んで渡す
 - 利用者が変えられるようにする値は、アプリの設定（`settings.json`）に保存する。.rrm には入れない（モデルのデータではなく、使う人・画面・機械の設定のため）。モデルが違っても同じ値を使う
 - `geo_step` の `ImportToleranceSettings` と `geo_algorithms` の設定の型は、既定値（`Default`）を持たない。試験は、試験の中で値を決める
-  - 今ある既定値（`ImportToleranceSettings` の `Default`、`geo_algorithms` の `DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM` と、それを使う `CircularArcPolylineOptions` の `Default`）は、移す順の 2 で消す。円弧の弦誤差は、ジョブのランナー（別のプロセス）で動く切削シミュレーションも使うので、`application` が持ってジョブの入力で渡す形にし、別の Issue（#1519）で行う
+  - 前にあった既定値（`ImportToleranceSettings` の `Default`、`geo_algorithms` の `DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM` と、それを使う `CircularArcPolylineOptions` の `Default`・`simulation_default`）は消した。円弧の弦誤差は、ジョブのランナー（別のプロセス）で動く切削シミュレーションも使うので、`application` が持ち、切削シミュレーションの入力（`RRSI`）で渡す（#1519）。切削の再生は、取り込んだ結果の入力の値で分ける（切削シミュレーションと同じ線分にするため）。表示のツールパスの円弧の分け方は、`viewmodel` の表示の設定が自分の既定値を持つ
 
 ### 用途の許容誤差がモデル・稜線の許容誤差より細かいとき
 

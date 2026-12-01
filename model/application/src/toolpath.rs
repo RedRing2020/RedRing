@@ -41,7 +41,7 @@ mod tests {
             Point3D::new(0.0, 2.0, 0.0),
             Point3D::new(0.0, 0.0, 0.0),
             direction,
-            CircularArcPolylineOptions::default(),
+            CircularArcPolylineOptions::new(0.1),
         )
         .iter()
         .map(|segment| segment.end_point())
