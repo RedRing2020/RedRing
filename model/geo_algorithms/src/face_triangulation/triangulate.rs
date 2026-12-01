@@ -499,16 +499,94 @@ impl Mesh {
                 self.accepted.insert(key);
                 continue;
             }
-            let uv = match worst_edge {
+            let mut uv = match worst_edge {
                 Some((length, middle)) if deviated && length > centroid_deviation => middle,
                 _ => centroid,
             };
+            // 足す点が、近くの境界の辺の離れの帯に入るなら、重心にする。重心も入るなら、点を足さずに受け入れる
+            // （帯の中の点は、境界の辺と同じ程度にしか離れを小さくできず、境界の辺に沿う平たい三角形を作り続けるため）
+            if self.in_boundary_band(surface, uv, handles, chord_tolerance)? {
+                uv = centroid;
+                if self.in_boundary_band(surface, uv, handles, chord_tolerance)? {
+                    if largest.max(offset) > chord_tolerance {
+                        self.boundary_deviation_accepted.insert(key);
+                    }
+                    self.accepted.insert(key);
+                    continue;
+                }
+            }
             if seen.insert((uv.x().to_bits(), uv.y().to_bits())) {
                 points.push(uv);
             }
         }
         Ok(points)
     }
+
+    /// (u, v) の点 `uv` の曲面の点が、近くの境界の辺（制約の辺）の帯に入るか
+    ///
+    /// 帯は、境界の辺の両端の 3 次元の点を結ぶ線分から、許容弦誤差に、辺の両端の制約の辺の中点の離れの最大と、
+    /// 両端の境界の点の離れの最大を足した距離まで。近くの境界の辺は、`uv` を含む三角形（辺・頂点の上なら、その
+    /// 辺・頂点）の頂点と、点を足す三角形の角 `corners`（spade の頂点の番号）に接する制約の辺。
+    fn in_boundary_band(
+        &self,
+        surface: &impl TriangulationSurface,
+        uv: Point2D<f64>,
+        corners: [usize; 3],
+        chord_tolerance: f64,
+    ) -> Result<bool, FaceTriangulationError> {
+        let mut handles: Vec<FixedVertexHandle> = match self.cdt.locate(self.position(uv)) {
+            PositionInTriangulation::OnFace(face) => self
+                .cdt
+                .face(face)
+                .vertices()
+                .iter()
+                .map(|vertex| vertex.fix())
+                .collect(),
+            PositionInTriangulation::OnEdge(edge) => self
+                .cdt
+                .directed_edge(edge)
+                .vertices()
+                .iter()
+                .map(|vertex| vertex.fix())
+                .collect(),
+            PositionInTriangulation::OnVertex(vertex) => vec![vertex],
+            _ => Vec::new(),
+        };
+        handles.extend(corners.map(FixedVertexHandle::from_index));
+        let point = evaluate(surface, uv)?;
+        for handle in handles {
+            for edge in self.cdt.vertex(handle).out_edges() {
+                if !edge.is_constraint_edge() {
+                    continue;
+                }
+                let [from, to] = edge
+                    .vertices()
+                    .map(|vertex| &self.vertices[vertex.fix().index()]);
+                let band = chord_tolerance + from.sag.max(to.sag) + from.offset.max(to.offset);
+                if distance_to_segment(point, from.point, to.point) <= band {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// 点 `point` と、`start`〜`end` の線分の距離
+fn distance_to_segment(point: Point3D<f64>, start: Point3D<f64>, end: Point3D<f64>) -> f64 {
+    let along = Vector3D::from_points(start, end);
+    let length2 = along.dot(along);
+    let t = if length2 > 0.0 {
+        (Vector3D::from_points(start, point).dot(along) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let nearest = Point3D::new(
+        start.x() + along.x() * t,
+        start.y() + along.y() * t,
+        start.z() + along.z() * t,
+    );
+    nearest.distance_to(point)
 }
 
 /// 格子の u・v の区間の数 `counts`（1 以上）を、区間の数の積が `room` 以下になるように減らした数
