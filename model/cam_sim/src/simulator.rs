@@ -191,8 +191,9 @@ impl CuttingSimulator {
     /// [`Self::simulate`] と同じくシミュレーションし、掃引体をトリデクセルから差し引く前に、`progress` に差し引いた
     /// 掃引体の数と、差し引く掃引体の数を知らせる（掃引体を作る間・記録の時点を決める間は知らせない）
     ///
-    /// 円弧は弦の許容誤差 `arc_chord_tolerance` で直線の区間の列にする。格子の間隔は `spacing` 以下とし、素材の範囲を始まりの素材 `start`（素材の範囲から変わったデクセル。格子は
-    /// 素材と `spacing` から決まるもの）に変えてから差し引く。
+    /// 円弧は弦の許容誤差 `arc_chord_tolerance` で直線の区間の列にする。格子の間隔は `spacing` 以下とし、素材の
+    /// 範囲を始まりの素材 `start`（素材の範囲から変わったデクセル。格子は素材と `spacing` から決まるもの）に変えて
+    /// から差し引く。
     pub(crate) fn simulate_reporting(
         &mut self,
         toolpath: &ToolPath<f64>,
