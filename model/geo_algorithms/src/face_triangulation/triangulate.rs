@@ -503,11 +503,18 @@ impl Mesh {
                 Some((length, middle)) if deviated && length > centroid_deviation => middle,
                 _ => centroid,
             };
-            // 足す点が、近くの境界の辺の離れの帯に入るなら、重心にする。重心も入るなら、点を足さずに受け入れる
-            // （帯の中の点は、境界の辺と同じ程度にしか離れを小さくできず、境界の辺に沿う平たい三角形を作り続けるため）
-            if self.in_boundary_band(surface, uv, handles, chord_tolerance)? {
+            // 足す点が、近くの境界の辺の帯に入るなら、重心にする。重心も帯に入り、三角形の離れが帯の幅以下なら、点を
+            // 足さずに受け入れる（帯の中の点は、境界の辺と同じ程度にしか離れを小さくできず、境界の辺に沿う平たい三角形を
+            // 作り続けるため）
+            if self
+                .boundary_band(surface, uv, handles, chord_tolerance)?
+                .is_some()
+            {
                 uv = centroid;
-                if self.in_boundary_band(surface, uv, handles, chord_tolerance)? {
+                if self
+                    .boundary_band(surface, uv, handles, chord_tolerance)?
+                    .is_some_and(|band| largest <= band)
+                {
                     if largest.max(offset) > chord_tolerance {
                         self.boundary_deviation_accepted.insert(key);
                     }
@@ -522,18 +529,18 @@ impl Mesh {
         Ok(points)
     }
 
-    /// (u, v) の点 `uv` の曲面の点が、近くの境界の辺（制約の辺）の帯に入るか
+    /// (u, v) の点 `uv` の曲面の点が入る、近くの境界の辺（制約の辺）の帯の幅の最大（どの帯にも入らなければ `None`）
     ///
     /// 帯は、境界の辺の両端の 3 次元の点を結ぶ線分から、許容弦誤差に、辺の両端の制約の辺の中点の離れの最大と、
-    /// 両端の境界の点の離れの最大を足した距離まで。近くの境界の辺は、`uv` を含む三角形（辺・頂点の上なら、その
-    /// 辺・頂点）の頂点と、点を足す三角形の角 `corners`（spade の頂点の番号）に接する制約の辺。
-    fn in_boundary_band(
+    /// 両端の境界の点の離れの最大を足した距離（帯の幅）まで。近くの境界の辺は、`uv` を含む三角形（辺・頂点の上なら、
+    /// その辺・頂点）の頂点と、点を足す三角形の角 `corners`（spade の頂点の番号）に接する制約の辺。
+    fn boundary_band(
         &self,
         surface: &impl TriangulationSurface,
         uv: Point2D<f64>,
         corners: [usize; 3],
         chord_tolerance: f64,
-    ) -> Result<bool, FaceTriangulationError> {
+    ) -> Result<Option<f64>, FaceTriangulationError> {
         let mut handles: Vec<FixedVertexHandle> = match self.cdt.locate(self.position(uv)) {
             PositionInTriangulation::OnFace(face) => self
                 .cdt
@@ -554,6 +561,7 @@ impl Mesh {
         };
         handles.extend(corners.map(FixedVertexHandle::from_index));
         let point = evaluate(surface, uv)?;
+        let mut widest = None;
         for handle in handles {
             for edge in self.cdt.vertex(handle).out_edges() {
                 if !edge.is_constraint_edge() {
@@ -564,11 +572,11 @@ impl Mesh {
                     .map(|vertex| &self.vertices[vertex.fix().index()]);
                 let band = chord_tolerance + from.sag.max(to.sag) + from.offset.max(to.offset);
                 if distance_to_segment(point, from.point, to.point) <= band {
-                    return Ok(true);
+                    widest = Some(widest.map_or(band, |widest: f64| widest.max(band)));
                 }
             }
         }
-        Ok(false)
+        Ok(widest)
     }
 }
 
