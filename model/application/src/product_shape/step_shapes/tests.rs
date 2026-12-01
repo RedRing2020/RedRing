@@ -28,7 +28,9 @@ fn temporary_step(bytes: &[u8]) -> PathBuf {
 /// STEP のバイト列 `bytes` を、今のスレッドで終わりまで読んだ形状と、最後に知らせた進み具合
 fn read(bytes: &[u8]) -> (StepShapes, Option<StepImportProgress>) {
     let path = temporary_step(bytes);
-    let mut task = BackgroundTask::run_on_current_thread(|context| read_step_file(&path, context));
+    let mut task = BackgroundTask::run_on_current_thread(|context| {
+        read_step_file(&path, ModelTolerance::DEFAULT, context)
+    });
     std::fs::remove_file(&path).unwrap();
     let progress = task.progress();
     match task.take_outcome() {
@@ -88,8 +90,9 @@ fn read_shapes_are_added_as_shells_that_share_the_brep_of_their_part() {
 #[test]
 fn a_missing_file_fails_without_shapes() {
     let path = std::env::temp_dir().join("redring_step_shapes_missing.step");
-    let mut task =
-        BackgroundTask::run_on_current_thread(|context| read_step_file(&path, context).map(|_| ()));
+    let mut task = BackgroundTask::run_on_current_thread(|context| {
+        read_step_file(&path, ModelTolerance::DEFAULT, context).map(|_| ())
+    });
 
     let Some(TaskOutcome::Failed(ProductShapeError::StepFile { kind, .. })) = task.take_outcome()
     else {
@@ -106,7 +109,7 @@ fn reading_stops_when_cancellation_is_requested() {
     let mut task = BackgroundTask::spawn("step-shapes-test", move |context| {
         // 取り消しを頼まれてから読み始める
         started.recv().unwrap();
-        read_step_file(&reading_path, context).map(|_| ())
+        read_step_file(&reading_path, ModelTolerance::DEFAULT, context).map(|_| ())
     })
     .unwrap();
     task.request_cancel();

@@ -20,6 +20,7 @@ use super::step_import::{
 };
 use super::{ProductShapeError, ShellMeshCache};
 use crate::background_task::{TaskContext, TaskFailure};
+use crate::model_tolerance::ModelTolerance;
 
 /// 読んだ STEP の形状（アセンブリの出現ごとのシェル。同じ部品の出現は、B-rep の表と三角形の置き場を共有する）
 pub struct StepShapes {
@@ -75,8 +76,8 @@ impl StepShapes {
     }
 }
 
-/// STEP ファイル `path` を読み、製品形状の保管先に加える前の形状にする（外した要素・直したことは、要素ごとにログに
-/// 出す）
+/// STEP ファイル `path` を、モデルの許容誤差 `model_tolerance` で読み、製品形状の保管先に加える前の形状にする
+/// （外した要素・直したことは、要素ごとにログに出す）
 ///
 /// 段の初めと、段の中の区切りごとに、`context` に進み具合を知らせ、取り消しを頼まれていれば止める。
 ///
@@ -86,6 +87,7 @@ impl StepShapes {
 /// （[`TaskFailure::Cancelled`]）。
 pub fn read_step_file(
     path: &Path,
+    model_tolerance: ModelTolerance,
     context: &TaskContext<StepImportProgress>,
 ) -> Result<StepShapes, TaskFailure<ProductShapeError>> {
     let file_error = |error: std::io::Error| {
@@ -106,18 +108,19 @@ pub fn read_step_file(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (shells, report) = step_import::read_step(&bytes, &file_name, &mut |progress| {
-        context.report_progress(progress);
-        if context.is_cancel_requested() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    })
-    .map_err(|failure| match failure {
-        TaskFailure::Cancelled => TaskFailure::Cancelled,
-        TaskFailure::Failed(error) => TaskFailure::Failed(ProductShapeError::Step(error)),
-    })?;
+    let (shells, report) =
+        step_import::read_step(&bytes, &file_name, model_tolerance, &mut |progress| {
+            context.report_progress(progress);
+            if context.is_cancel_requested() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .map_err(|failure| match failure {
+            TaskFailure::Cancelled => TaskFailure::Cancelled,
+            TaskFailure::Failed(error) => TaskFailure::Failed(ProductShapeError::Step(error)),
+        })?;
     Ok(StepShapes::new(shells, report))
 }
 

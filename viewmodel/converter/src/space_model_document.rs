@@ -221,10 +221,10 @@ impl SpaceModelDocument {
         self.import_shapes(|shapes| shapes.import_stl(path).map(|_| ()))
     }
 
-    /// STEP ファイル `path` の読み込みを、別のスレッドで始める（この文書の表示の設定で、表示用の三角形まで作る。
-    /// 文書は変えない。読めた形状は、[`Self::add_step_shapes`] で加える）
+    /// STEP ファイル `path` の読み込みを、別のスレッドで始める（この文書のモデルの許容誤差で読み、表示の設定で、
+    /// 表示用の三角形まで作る。文書は変えない。読めた形状は、[`Self::add_step_shapes`] で加える）
     pub fn start_step_reading(&self, path: &Path) -> StepReading {
-        StepReading::start(path.to_path_buf(), self.display)
+        StepReading::start(path.to_path_buf(), self.model_tolerance(), self.display)
     }
 
     /// 読んだ STEP の形状 `shapes`（アセンブリの出現ごとのシェル）を、今の空間モデルに加え、その面を編集の対象の

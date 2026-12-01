@@ -137,8 +137,8 @@ pub(crate) enum Notice {
     ToolsAligned { count: usize },
 }
 
-/// STEP の読み込みで、注意として知らせる数（種類ごと。知らせには、0 でない種類だけを出す）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// STEP の読み込みで、注意として知らせること（種類ごと。知らせには、0 でない・あるものだけを出す）
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct StepImportIssues {
     /// 読めずに外した要素（面・シェル・立体）の数
     pub(crate) skipped_elements: usize,
@@ -146,26 +146,35 @@ pub(crate) struct StepImportIssues {
     pub(crate) unplaced_parts: usize,
     /// 扱えない配置（拡大・鏡映）のため、読まなかった部品の数
     pub(crate) skipped_parts: usize,
+    /// モデルの許容誤差より大きい、ファイルの許容誤差（ファイルの値とモデルの値。mm）
+    pub(crate) coarse_tolerance: Option<(f64, f64)>,
 }
 
 impl StepImportIssues {
-    /// 知らせる数が 1 つもないか
+    /// 知らせることが 1 つもないか
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
-    /// 0 でない種類だけを並べた文
+    /// 0 でない・あるものだけを並べた文
     fn text(&self, locale: UiLocale) -> String {
         let kinds = [
             ("notice.step_issue.skipped_elements", self.skipped_elements),
             ("notice.step_issue.unplaced_parts", self.unplaced_parts),
             ("notice.step_issue.skipped_parts", self.skipped_parts),
         ];
-        let items: Vec<String> = kinds
+        let mut items: Vec<String> = kinds
             .into_iter()
             .filter(|(_, count)| *count > 0)
             .map(|(key, count)| resolve_help_text(locale, key, &[("count", count.to_string())]))
             .collect();
+        if let Some((file, model)) = self.coarse_tolerance {
+            items.push(resolve_help_text(
+                locale,
+                "notice.step_issue.coarse_tolerance",
+                &[("file", file.to_string()), ("model", model.to_string())],
+            ));
+        }
         items.join(&resolve_help_text(
             locale,
             "notice.step_issue.separator",
@@ -703,6 +712,7 @@ mod tests {
                         skipped_elements: 1,
                         unplaced_parts: 2,
                         skipped_parts: 3,
+                        coarse_tolerance: Some((0.005, 0.001)),
                     },
                 },
                 Notice::ShapeImportFailed {
@@ -791,11 +801,31 @@ mod tests {
             skipped_elements: 6,
             unplaced_parts: 2,
             skipped_parts: 1,
+            coarse_tolerance: None,
         })
         .text(UiLocale::Ja);
         assert!(
             all.contains("読めなかった要素 6 個、配置を読めず、配置なしで置いた部品 2 個、拡大・鏡映の配置のため読まなかった部品 1 個"),
             "{all}"
+        );
+
+        // ファイルの許容誤差がモデルより大きいときは、両方の値を出して注意にする
+        let coarse = notice(StepImportIssues {
+            coarse_tolerance: Some((0.005, 0.001)),
+            ..StepImportIssues::default()
+        });
+        assert_eq!(coarse.level(), NoticeLevel::Warning);
+        let japanese = coarse.text(UiLocale::Ja);
+        assert!(
+            japanese.contains("ファイルの許容誤差 0.005 mm がモデルの許容誤差 0.001 mm より大きく"),
+            "{japanese}"
+        );
+        let english = coarse.text(UiLocale::En);
+        assert!(
+            english.contains(
+                "the file tolerance 0.005 mm is larger than the model tolerance 0.001 mm"
+            ),
+            "{english}"
         );
 
         // 何も起きなければ、注意にせず、数も出さない
