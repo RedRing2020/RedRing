@@ -35,7 +35,7 @@ fn closed_volume(mesh: &ShellMesh) -> f64 {
     for face in &mesh.faces {
         let face = face.as_ref().unwrap();
         for &triangle in &face.triangles {
-            let [a, b, c] = triangle.map(|corner| face.vertices[corner]);
+            let [a, b, c] = triangle.map(|corner| face.vertices[corner as usize] as usize);
             for (from, to) in [(a, b), (b, c), (c, a)] {
                 *directed.entry((from, to)).or_default() += 1;
             }
@@ -43,7 +43,11 @@ fn closed_volume(mesh: &ShellMesh) -> f64 {
             let normal = Vector3D::from_points(p, q).cross(Vector3D::from_points(p, r));
             for corner in triangle {
                 assert!(
-                    normal.dot(face.normals[corner]) > 0.0,
+                    normal.dot(Vector3D::new(
+                        f64::from(face.normals[corner as usize].x()),
+                        f64::from(face.normals[corner as usize].y()),
+                        f64::from(face.normals[corner as usize].z()),
+                    )) > 0.0,
                     "{triangle:?} faces against its vertex normals"
                 );
             }
@@ -146,7 +150,8 @@ fn assert_within_tolerance(
     for position in 0..mesh.faces.len() {
         let face = mesh.face_within_tolerance(position).unwrap();
         for triangle in &face.triangles {
-            let [a, b, c] = triangle.map(|corner| mesh.points[face.vertices[corner]]);
+            let [a, b, c] =
+                triangle.map(|corner| mesh.points[face.vertices[corner as usize] as usize]);
             for i in 0..=6 {
                 for j in 0..=6 - i {
                     let (s, t) = (i as f64 / 6.0, j as f64 / 6.0);

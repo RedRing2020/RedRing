@@ -408,7 +408,7 @@ impl ProductShell {
             }
             for triangle in &face.triangles {
                 triangles.push(triangle.map(|corner| {
-                    let point = face.vertices[corner];
+                    let point = face.vertices[corner as usize] as usize;
                     *vertex_of[point].get_or_insert_with(|| {
                         vertices.push(self.placement.apply_point(mesh.points[point]));
                         vertices.len() - 1
@@ -534,9 +534,25 @@ impl FaceSetEntity3DProperties<f64> for ProductShellEntity {
         let vertices = face
             .vertices
             .iter()
-            .map(|&index| mesh.points[index])
+            .map(|&index| mesh.points[index as usize])
             .collect();
-        TriangleMesh3D::with_normals(vertices, face.triangles.clone(), face.normals.clone())
+        let triangles = face
+            .triangles
+            .iter()
+            .map(|triangle| triangle.map(|corner| corner as usize))
+            .collect();
+        let normals = face
+            .normals
+            .iter()
+            .map(|normal| {
+                Vector3D::new(
+                    f64::from(normal.x()),
+                    f64::from(normal.y()),
+                    f64::from(normal.z()),
+                )
+            })
+            .collect();
+        TriangleMesh3D::with_normals(vertices, triangles, normals)
             .expect("the triangles of a face index its vertices, with one normal each")
             .transform_similarity(&shell.placement)
             .map_err(|_| ProductShapeError::ShellFace(ShellFaceError::Placement))

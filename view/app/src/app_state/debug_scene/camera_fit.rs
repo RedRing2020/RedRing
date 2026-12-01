@@ -13,10 +13,12 @@ pub(in crate::app_state) struct CameraFit {
 }
 
 impl AppState {
-    pub(in crate::app_state) fn build_camera_fit(positions: &[[f32; 3]]) -> Option<CameraFit> {
-        if positions.is_empty() {
-            return None;
-        }
+    /// 頂点の位置 `positions` の全体が見えるカメラの合わせ方（頂点がなければ `None`）
+    pub(in crate::app_state) fn build_camera_fit<'a>(
+        positions: impl IntoIterator<Item = &'a [f32; 3]>,
+    ) -> Option<CameraFit> {
+        let mut positions = positions.into_iter().peekable();
+        positions.peek()?;
 
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
