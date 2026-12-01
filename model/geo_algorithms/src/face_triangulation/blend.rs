@@ -68,20 +68,37 @@ impl<'a, S: TriangulationSurface> Blended<'a, S> {
         }
         let cell_of = |value: f64| (value / BLEND_RANGE).floor() as i64;
         let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-        // 浮きのない辺（極の線・切れ目など）も、そばの浮きを 0 に寄せるので、升目に入れる
+        // 浮きのない辺（極の線・切れ目など）も、そばの浮きを 0 に寄せるので、升目に入れる。辺に沿って升目の一辺ごとに
+        // 置いた点の升目と、そのまわり 2 つまでの升目に入れる（辺を囲む長方形の升目の全体に入れると、長い斜めの辺で
+        // 升目の数が大きくなりすぎるため）
         for (index, segment) in segments.iter().enumerate() {
-            let low = (
-                cell_of(segment.start.0.min(segment.end.0) - BLEND_RANGE),
-                cell_of(segment.start.1.min(segment.end.1) - BLEND_RANGE),
+            let along = (
+                segment.end.0 - segment.start.0,
+                segment.end.1 - segment.start.1,
             );
-            let high = (
-                cell_of(segment.start.0.max(segment.end.0) + BLEND_RANGE),
-                cell_of(segment.start.1.max(segment.end.1) + BLEND_RANGE),
-            );
-            for i in low.0..=high.0 {
-                for j in low.1..=high.1 {
-                    cells.entry((i, j)).or_default().push(index);
+            let length = (along.0 * along.0 + along.1 * along.1).sqrt();
+            let count = (length / BLEND_RANGE).ceil() as usize;
+            let mut covered = Vec::new();
+            for step in 0..=count {
+                let t = if count == 0 {
+                    0.0
+                } else {
+                    step as f64 / count as f64
+                };
+                let cell = (
+                    cell_of(segment.start.0 + along.0 * t),
+                    cell_of(segment.start.1 + along.1 * t),
+                );
+                for i in cell.0 - 2..=cell.0 + 2 {
+                    for j in cell.1 - 2..=cell.1 + 2 {
+                        covered.push((i, j));
+                    }
                 }
+            }
+            covered.sort_unstable();
+            covered.dedup();
+            for cell in covered {
+                cells.entry(cell).or_default().push(index);
             }
         }
         let lifted = segments
