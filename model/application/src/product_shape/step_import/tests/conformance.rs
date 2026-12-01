@@ -53,7 +53,7 @@ pub(super) fn measure(bytes: &[u8]) -> Measured {
     for position in 0..mesh.faces.len() {
         let face = mesh.face_within_tolerance(position).unwrap();
         for triangle in &face.triangles {
-            let [p, q, r] = triangle.map(|corner| offset(face.vertices[corner]));
+            let [p, q, r] = triangle.map(|corner| offset(face.vertices[corner as usize] as usize));
             let normal = cross(sub(q, p), sub(r, p));
             area += dot(normal, normal).sqrt() / 2.0;
             volume += dot(p, cross(q, r)) / 6.0;

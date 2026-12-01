@@ -121,10 +121,14 @@ impl AppState {
         self.imported_operation = None;
         self.debug_snapshot.clear();
         let meshes = self.document.visible_meshes();
-        let positions: Vec<[f32; 3]> = meshes
-            .iter()
-            .flat_map(|mesh| mesh.vertices.iter().map(|vertex| vertex.position))
-            .collect();
+        // 頂点の位置を写さずに、メッシュから直に範囲を求める
+        let fit = fit_camera.then(|| {
+            Self::build_camera_fit(
+                meshes
+                    .iter()
+                    .flat_map(|mesh| mesh.vertices.iter().map(|vertex| &vertex.position)),
+            )
+        });
         let items = meshes
             .into_iter()
             .enumerate()
@@ -144,8 +148,8 @@ impl AppState {
         ));
         let meshes = mesh_stage.set_mesh_list(&self.graphic.device, items);
         self.report_not_drawn(meshes, crate::help_ui::Notice::ShapesNotDrawn);
-        if fit_camera {
-            match Self::build_camera_fit(&positions) {
+        if let Some(fit) = fit {
+            match fit {
                 Some(fit) => self.apply_camera_fit(fit),
                 // 表示する形状がなければ、前の形状に合わせ直さない
                 None => self.camera_fit = None,

@@ -95,12 +95,12 @@ impl ShellMesh {
 /// 面の三角形
 #[derive(Debug)]
 pub(crate) struct FaceMesh {
-    /// 面の頂点の、B-rep の全体の点の番号
-    pub(crate) vertices: Vec<usize>,
-    /// 頂点の法線（面の外向き。`vertices` と同じ順）
-    pub(crate) normals: Vec<Vector3D<f64>>,
-    /// 三角形（`vertices` の位置。面の外向きの法線の側から見て反時計回り）
-    pub(crate) triangles: Vec<[usize; 3]>,
+    /// 面の頂点の、B-rep の全体の点の番号（数が多いので u32 で持つ）
+    pub(crate) vertices: Vec<u32>,
+    /// 頂点の法線（面の外向き。`vertices` と同じ順。向きだけなので f32 で持つ）
+    pub(crate) normals: Vec<Vector3D<f32>>,
+    /// 三角形（`vertices` の位置。面の外向きの法線の側から見て反時計回り。数が多いので u32 で持つ）
+    pub(crate) triangles: Vec<[u32; 3]>,
     /// 内側に点を足すのを、上限で終えた理由（頂点の数の上限か、繰り返しの回数の上限。足し終えていれば `None`）。
     /// 上限で終えた面の三角形は、面の全体を覆い、隣の面と境界の点をそろえているが、許容弦誤差と法線の角の上限を
     /// 守っていない所がある
@@ -365,6 +365,11 @@ fn prepare_face<'a>(
     })
 }
 
+/// 点・頂点の番号を u32 にする（B-rep の点の数が u32 を超えるほどの三角形は、メモリに収まらない）
+fn narrow(index: usize) -> u32 {
+    u32::try_from(index).expect("a B-rep has fewer points than u32::MAX")
+}
+
 impl Prepared<'_> {
     /// 範囲を三角形に分け、面の向きに合わせて三角形の回りと頂点の法線をそろえる（足した点は `points` に加える）
     fn triangulate(
@@ -388,7 +393,9 @@ impl Prepared<'_> {
             .map(|point| (point.vertex, point.uv))
             .collect();
         let oriented = |normal: Vector3D<f64>| if same_sense { normal } else { -normal };
-        let mut local: HashMap<FaceVertex, usize> = HashMap::new();
+        let mut local: HashMap<FaceVertex, u32> = HashMap::new();
+        // 法線は、法線が決まらない頂点を三角形の法線で決め直してから f32 にする
+        let mut normals: Vec<Vector3D<f64>> = Vec::new();
         let mut uvs = Vec::new();
         let mut mesh = FaceMesh {
             vertices: Vec::new(),
@@ -413,11 +420,10 @@ impl Prepared<'_> {
                     if normal.is_none() {
                         undetermined.push(mesh.vertices.len());
                     }
-                    mesh.vertices.push(index);
-                    mesh.normals
-                        .push(normal.map_or(Vector3D::new(0.0, 0.0, 0.0), oriented));
+                    mesh.vertices.push(narrow(index));
+                    normals.push(normal.map_or(Vector3D::new(0.0, 0.0, 0.0), oriented));
                     uvs.push(uv);
-                    mesh.vertices.len() - 1
+                    narrow(mesh.vertices.len() - 1)
                 })
             });
             mesh.triangles.push(if same_sense {
@@ -432,17 +438,18 @@ impl Prepared<'_> {
             let around: Vec<[usize; 3]> = mesh
                 .triangles
                 .iter()
-                .filter(|triangle| triangle.contains(&vertex))
-                .copied()
+                .filter(|triangle| triangle.contains(&narrow(vertex)))
+                .map(|triangle| triangle.map(|corner| corner as usize))
                 .collect();
             let sum = around
                 .iter()
                 .fold(Vector3D::new(0.0, 0.0, 0.0), |sum, &[a, b, c]| {
-                    let [a, b, c] = [a, b, c].map(|corner| points.points[mesh.vertices[corner]]);
+                    let [a, b, c] =
+                        [a, b, c].map(|corner| points.points[mesh.vertices[corner] as usize]);
                     sum + Vector3D::from_points(a, b).cross(Vector3D::from_points(a, c))
                 });
             let length = sum.length();
-            mesh.normals[vertex] = if length.is_finite() && length > 0.0 {
+            normals[vertex] = if length.is_finite() && length > 0.0 {
                 sum * (1.0 / length)
             } else {
                 around
@@ -456,6 +463,10 @@ impl Prepared<'_> {
                     .map_or(Vector3D::new(0.0, 0.0, 1.0), oriented)
             };
         }
+        mesh.normals = normals
+            .into_iter()
+            .map(|normal| Vector3D::new(normal.x() as f32, normal.y() as f32, normal.z() as f32))
+            .collect();
         Ok(mesh)
     }
 }
