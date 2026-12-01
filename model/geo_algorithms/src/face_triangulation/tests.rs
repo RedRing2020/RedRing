@@ -1340,3 +1340,71 @@ fn a_grid_whose_inner_points_fit_the_point_limit_is_not_made_coarse() {
     assert_eq!(result.added.len(), 59);
     check_cover(&loops, &result);
 }
+
+#[test]
+fn inside_points_near_an_offset_boundary_follow_the_boundary() {
+    // トーラスの上の四角い面の境界の点を、曲面から法線の向きに 0.004 だけ離し、許容弦誤差 0.001 で分ける。境界の
+    // そばの内側の点は、境界の浮きの側へ寄り（曲面から許容弦誤差より離れる）、どの内側の点も、境界の浮きより
+    // 曲面から離れない。三角形は、元の曲面から、境界の浮きと許容弦誤差の和より離れない
+    let (offset, tolerance) = (0.004, 0.001);
+    let torus = Torus {
+        major: 10.0,
+        minor: 3.0,
+    };
+    let loops = [rectangle(0, (0.0, 0.5), (1.0, 1.5), 200, false)
+        .into_iter()
+        .map(|point| {
+            let (u, v) = (point.uv.x(), point.uv.y());
+            let on_surface = torus.point_at(u, v).unwrap();
+            let normal = torus.normal_at(u, v).unwrap();
+            let unit = normal * (1.0 / normal.length());
+            LoopPoint {
+                point: Point3D::new(
+                    on_surface.x() + unit.x() * offset,
+                    on_surface.y() + unit.y() * offset,
+                    on_surface.z() + unit.z() * offset,
+                ),
+                ..point
+            }
+        })
+        .collect::<Vec<_>>()];
+    let settings = settings(tolerance);
+    let result = FaceRegion::new(&loops, &torus, &settings)
+        .unwrap()
+        .triangulate(&torus, &settings)
+        .unwrap();
+    assert_eq!(result.stopped_by, None);
+    assert!(result.boundary_deviation_accepted);
+    assert!(
+        result
+            .added
+            .iter()
+            .any(|added| torus.distance(added.point) > tolerance)
+    );
+    for added in &result.added {
+        assert!(torus.distance(added.point) <= offset * (1.0 + 1.0e-9));
+    }
+    let point = |vertex: FaceVertex| match vertex {
+        FaceVertex::Boundary(index) => loops[0][index].point,
+        FaceVertex::Added(index) => result.added[index].point,
+    };
+    let allowed = offset + tolerance;
+    for triangle in &result.triangles {
+        let [a, b, c] = triangle.map(point);
+        for i in 0..=6 {
+            for j in 0..=6 - i {
+                let (s, t) = (i as f64 / 6.0, j as f64 / 6.0);
+                let sample = Point3D::new(
+                    a.x() * (1.0 - s - t) + b.x() * s + c.x() * t,
+                    a.y() * (1.0 - s - t) + b.y() * s + c.y() * t,
+                    a.z() * (1.0 - s - t) + b.z() * s + c.z() * t,
+                );
+                let distance = torus.distance(sample);
+                assert!(
+                    distance <= allowed * (1.0 + 1.0e-6),
+                    "{distance} in {triangle:?}"
+                );
+            }
+        }
+    }
+}

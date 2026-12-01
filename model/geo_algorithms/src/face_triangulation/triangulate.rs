@@ -17,10 +17,10 @@
 //! ので、点を足し続けないため）。同じ理由で、制約の辺の離れだけで法線のなす角が上限を超えうる三角形は、法線の角
 //! では分けない（`forced_by_constraint`）。
 //!
-//! 境界の点は、ループの点の 3 次元の点（隣の面と同じ点）を三角形の頂点にし、曲面の (u, v) の点から離れていてよい。
-//! 境界の点を角に持つ三角形は、角の境界の点の曲面からの離れ（法線の向きの成分）の最大に許容弦誤差を足した値まで、
-//! 離れを許す（境界から来た離れ。境界の点は動かせないので、内側に点を足してもその程度より小さくできないため）。
-//! 許容弦誤差を超える離れを、境界の点か制約の辺の離れのために受け入れた三角形があれば、結果に印を付ける
+//! 境界の点は、ループの点の 3 次元の点（隣の面と同じ点）を三角形の頂点にし、曲面の (u, v) の点から離れていてよい
+//! （境界の浮き）。内側の点は、境界の浮きを境界のそばの内側へなめらかに広げた形（`blend`）の上に置き、離れも
+//! その形から測る。境界のそばの三角形は、浮いた境界になめらかにつながる形に、許容弦誤差で沿う。元の曲面から
+//! 許容弦誤差を超えて離れる三角形を、境界の浮きか制約の辺の離れのために受け入れたら、結果に印を付ける
 //! （`FaceTriangulation::boundary_deviation_accepted`）。
 //!
 //! 3 次元の幅（最も長い辺に、向かいの頂点から下ろした高さ）が、許される離れ（許容弦誤差か、境界から来た離れ）より
@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet};
 use spade::handles::{FixedFaceHandle, FixedVertexHandle, InnerTag};
 use spade::{ConstrainedDelaunayTriangulation, Point2, PositionInTriangulation, Triangulation};
 
+use super::blend::Blended;
 use super::{
     AddedPoint, FaceRegion, FaceTriangulation, FaceTriangulationError, FaceTriangulationSettings,
     FaceVertex, MAX_TRIANGLE_NORMAL_ANGLE_DEGREES, TriangulationSurface,
@@ -67,6 +68,9 @@ impl FaceRegion {
         settings: &FaceTriangulationSettings,
     ) -> Result<FaceTriangulation, FaceTriangulationError> {
         settings.check()?;
+        let base = surface;
+        let blended = Blended::new(surface, self)?;
+        let surface = &blended;
         let scale = self.scale;
         let steps = super::checked_steps(surface, settings)?;
         let mut mesh = Mesh {
@@ -101,6 +105,11 @@ impl FaceRegion {
                 handles.push(handle);
             }
             polygons.push(handles);
+        }
+        for vertex in &mut mesh.vertices {
+            if matches!(vertex.vertex, FaceVertex::Boundary(_)) {
+                vertex.lift = deviation(base, vertex.uv, vertex.point)?.length();
+            }
         }
         for handles in &polygons {
             for (index, &from) in handles.iter().enumerate() {
@@ -188,6 +197,8 @@ struct Vertex {
     distance: f64,
     /// 点を端に持つ制約の辺の、中点の離れの最大（制約の辺の端でない点は 0）
     sag: f64,
+    /// 境界の点の浮き（元の曲面の (u, v) の点からの離れ。法線の向きの成分。内側の点は 0）
+    lift: f64,
 }
 
 struct Mesh {
@@ -257,6 +268,7 @@ impl Mesh {
             offset,
             distance: point.distance_to(on_surface),
             sag: 0.0,
+            lift: 0.0,
         });
         Ok(handle)
     }
@@ -394,9 +406,12 @@ impl Mesh {
 
     /// 許容弦誤差か法線のなす角の上限を超える三角形に足す点の (u, v)（境界の点を角に持つ三角形は、角の境界の点の
     /// 離れの最大に許容弦誤差を足した値まで離れを許す。幅が許される離れより小さい三角形は、法線の角では見ない）
-    fn points_to_add(
+    ///
+    /// 離れは、境界の浮きを広げた形 `surface` から測る。許容弦誤差を超える離れを受け入れた三角形かどうかは、元の
+    /// 曲面から測る（[`Mesh::deviation_from_base`]）。
+    fn points_to_add<S: TriangulationSurface>(
         &mut self,
-        surface: &impl TriangulationSurface,
+        surface: &Blended<'_, S>,
         chord_tolerance: f64,
     ) -> Result<Vec<Point2D<f64>>, FaceTriangulationError> {
         let min_cosine = MAX_TRIANGLE_NORMAL_ANGLE_DEGREES.to_radians().cos();
@@ -434,7 +449,8 @@ impl Mesh {
                 corners.iter().map(|corner| corner.point.y()).sum::<f64>() / 3.0,
                 corners.iter().map(|corner| corner.point.z()).sum::<f64>() / 3.0,
             );
-            let centroid_deviation = deviation(surface, centroid, linear)?.length();
+            let centroid_vector = deviation(surface, centroid, linear)?;
+            let centroid_deviation = centroid_vector.length();
             // 境界の点は動かせないので、角の境界の点の離れに許容弦誤差を足した値より厳しくは求めない。制約の辺も
             // 分けられないので、三角形の辺か角に接する制約の辺の中点の離れより厳しくは求めない。どちらも、その点・
             // 辺に接する三角形の、ほかの辺と内側の離れは、どこに点を足してもその程度より小さくできないため
@@ -491,9 +507,10 @@ impl Mesh {
             let largest = centroid_deviation.max(quadratic_maximum(&deviations));
             let deviated = largest > allowed;
             if !tilted && !deviated {
-                // 許容弦誤差を超える離れ（角の境界の点そのものの離れを含む）を、境界の点か制約の辺の離れのために
-                // 受け入れた
-                if largest.max(offset) > chord_tolerance {
+                // 元の曲面から許容弦誤差を超えて離れる三角形を、境界の浮きか制約の辺の離れのために受け入れた
+                if self.deviation_from_base(surface, handles, centroid_vector, &deviations)
+                    > chord_tolerance
+                {
                     self.boundary_deviation_accepted.insert(key);
                 }
                 self.accepted.insert(key);
@@ -515,7 +532,9 @@ impl Mesh {
                     .boundary_band(surface, uv, handles, chord_tolerance)?
                     .is_some_and(|band| largest <= band)
                 {
-                    if largest.max(offset) > chord_tolerance {
+                    if self.deviation_from_base(surface, handles, centroid_vector, &deviations)
+                        > chord_tolerance
+                    {
                         self.boundary_deviation_accepted.insert(key);
                     }
                     self.accepted.insert(key);
@@ -527,6 +546,43 @@ impl Mesh {
             }
         }
         Ok(points)
+    }
+
+    /// 角が `handles`（spade の頂点の番号）の三角形の、元の曲面からの離れ（重心と辺の中点で測った離れと、それを
+    /// 2 次式で補った三角形の中の最大と、角の境界の点の浮きの最大）
+    ///
+    /// 広げた形 `surface` から測った、重心の離れ `centroid` と辺の中点の離れ `deviations`（角の番号の組 (0, 1)・
+    /// (1, 2)・(2, 0) の順）から、その点で広げた浮きの、その点の法線の向きの成分を引いて求める（[`lowered`]）。
+    fn deviation_from_base<S: TriangulationSurface>(
+        &self,
+        surface: &Blended<'_, S>,
+        handles: [usize; 3],
+        centroid: Vector3D<f64>,
+        deviations: &[Vector3D<f64>; 3],
+    ) -> f64 {
+        let corners = handles.map(|index| &self.vertices[index]);
+        let lift = corners
+            .iter()
+            .fold(0.0_f64, |lift, corner| lift.max(corner.lift));
+        if !surface.lifted() {
+            return centroid
+                .length()
+                .max(quadratic_maximum(deviations))
+                .max(lift);
+        }
+        let centroid_uv = Point2D::new(
+            corners.iter().map(|corner| corner.uv.x()).sum::<f64>() / 3.0,
+            corners.iter().map(|corner| corner.uv.y()).sum::<f64>() / 3.0,
+        );
+        let mut from_base = [Vector3D::new(0.0, 0.0, 0.0); 3];
+        for corner in 0..3 {
+            let middle = corners[corner].uv.midpoint(corners[(corner + 1) % 3].uv);
+            from_base[corner] = lowered(surface, middle, deviations[corner]);
+        }
+        lowered(surface, centroid_uv, centroid)
+            .length()
+            .max(quadratic_maximum(&from_base))
+            .max(lift)
     }
 
     /// (u, v) の点 `uv` の曲面の点が入る、近くの境界の辺（制約の辺）の帯の幅の最大（どの帯にも入らなければ `None`）
@@ -570,7 +626,7 @@ impl Mesh {
                 let [from, to] = edge
                     .vertices()
                     .map(|vertex| &self.vertices[vertex.fix().index()]);
-                let band = chord_tolerance + from.sag.max(to.sag) + from.offset.max(to.offset);
+                let band = chord_tolerance + from.sag.max(to.sag) + from.lift.max(to.lift);
                 if distance_to_segment(point, from.point, to.point) <= band {
                     widest = Some(widest.map_or(band, |widest: f64| widest.max(band)));
                 }
@@ -723,12 +779,39 @@ fn quadratic_maximum(deviations: &[Vector3D<f64>; 3]) -> f64 {
     maximum
 }
 
+/// 広げた形から測った (u, v) の点 `uv` の離れ `deviation`（法線の向きの成分）から、その点で広げた浮きの、その点の
+/// 法線の向きの成分を引いた離れ（元の曲面から測った離れ）
+///
+/// 離れが 0 でなければ、その向きを法線の向きとする（曲面を評価し直さない）。0 なら、曲面の法線を求める。法線が
+/// 定まらなければ、浮きをそのまま引く。
+fn lowered<S: TriangulationSurface>(
+    surface: &Blended<'_, S>,
+    uv: Point2D<f64>,
+    deviation: Vector3D<f64>,
+) -> Vector3D<f64> {
+    let lift = surface.lift(uv.x(), uv.y());
+    let length = deviation.length();
+    let normal = if length > 0.0 {
+        Some(deviation * (1.0 / length))
+    } else {
+        surface
+            .normal_at(uv.x(), uv.y())
+            .map(|normal| (normal, normal.length()))
+            .filter(|(_, length)| length.is_finite() && *length > 0.0)
+            .map(|(normal, length)| normal * (1.0 / length))
+    };
+    match normal {
+        Some(unit) => deviation - unit * lift.dot(unit),
+        None => deviation - lift,
+    }
+}
+
 /// 三角形の点 `linear` と、同じ (u, v) の曲面の点の離れ（曲面の法線の向きの成分。法線が定まらなければ、点どうしの
 /// 差）
 ///
 /// 曲面の上の向きのずれは、(u, v) の付け方のゆがみ（極の近くなど）で、三角形が曲面から離れていなくても大きくなるので
 /// 測らない。
-fn deviation(
+pub(super) fn deviation(
     surface: &impl TriangulationSurface,
     uv: Point2D<f64>,
     linear: Point3D<f64>,
