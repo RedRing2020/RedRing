@@ -552,7 +552,7 @@ impl Mesh {
     /// 2 次式で補った三角形の中の最大と、角の境界の点の浮きの最大）
     ///
     /// 広げた形 `surface` から測った、重心の離れ `centroid` と辺の中点の離れ `deviations`（角の番号の組 (0, 1)・
-    /// (1, 2)・(2, 0) の順）から、その点で広げた浮き（法線の向き）を引いて求める。
+    /// (1, 2)・(2, 0) の順）から、その点で広げた浮きの、その点の法線の向きの成分を引いて求める（[`lowered`]）。
     fn deviation_from_base<S: TriangulationSurface>(
         &self,
         surface: &Blended<'_, S>,
@@ -577,9 +577,9 @@ impl Mesh {
         let mut from_base = [Vector3D::new(0.0, 0.0, 0.0); 3];
         for corner in 0..3 {
             let middle = corners[corner].uv.midpoint(corners[(corner + 1) % 3].uv);
-            from_base[corner] = deviations[corner] - surface.lift(middle.x(), middle.y());
+            from_base[corner] = lowered(surface, middle, deviations[corner]);
         }
-        (centroid - surface.lift(centroid_uv.x(), centroid_uv.y()))
+        lowered(surface, centroid_uv, centroid)
             .length()
             .max(quadratic_maximum(&from_base))
             .max(lift)
@@ -777,6 +777,33 @@ fn quadratic_maximum(deviations: &[Vector3D<f64>; 3]) -> f64 {
         }
     }
     maximum
+}
+
+/// 広げた形から測った (u, v) の点 `uv` の離れ `deviation`（法線の向きの成分）から、その点で広げた浮きの、その点の
+/// 法線の向きの成分を引いた離れ（元の曲面から測った離れ）
+///
+/// 離れが 0 でなければ、その向きを法線の向きとする（曲面を評価し直さない）。0 なら、曲面の法線を求める。法線が
+/// 定まらなければ、浮きをそのまま引く。
+fn lowered<S: TriangulationSurface>(
+    surface: &Blended<'_, S>,
+    uv: Point2D<f64>,
+    deviation: Vector3D<f64>,
+) -> Vector3D<f64> {
+    let lift = surface.lift(uv.x(), uv.y());
+    let length = deviation.length();
+    let normal = if length > 0.0 {
+        Some(deviation * (1.0 / length))
+    } else {
+        surface
+            .normal_at(uv.x(), uv.y())
+            .map(|normal| (normal, normal.length()))
+            .filter(|(_, length)| length.is_finite() && *length > 0.0)
+            .map(|(normal, length)| normal * (1.0 / length))
+    };
+    match normal {
+        Some(unit) => deviation - unit * lift.dot(unit),
+        None => deviation - lift,
+    }
 }
 
 /// 三角形の点 `linear` と、同じ (u, v) の曲面の点の離れ（曲面の法線の向きの成分。法線が定まらなければ、点どうしの

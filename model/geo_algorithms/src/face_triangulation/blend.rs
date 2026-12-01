@@ -66,12 +66,16 @@ impl<'a, S: TriangulationSurface> Blended<'a, S> {
                 });
             }
         }
+        let lifted = segments
+            .iter()
+            .any(|segment| segment.start_lift.length() > 0.0);
         let cell_of = |value: f64| (value / BLEND_RANGE).floor() as i64;
         let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
         // 浮きのない辺（極の線・切れ目など）も、そばの浮きを 0 に寄せるので、升目に入れる。辺に沿って升目の一辺ごとに
         // 置いた点の升目と、そのまわり 2 つまでの升目に入れる（辺を囲む長方形の升目の全体に入れると、長い斜めの辺で
         // 升目の数が大きくなりすぎるため）
-        for (index, segment) in segments.iter().enumerate() {
+        // 浮きがなければ、広げる浮きはどこでも 0 なので、升目を作らない
+        for (index, segment) in segments.iter().enumerate().filter(|_| lifted) {
             let along = (
                 segment.end.0 - segment.start.0,
                 segment.end.1 - segment.start.1,
@@ -101,9 +105,6 @@ impl<'a, S: TriangulationSurface> Blended<'a, S> {
                 cells.entry(cell).or_default().push(index);
             }
         }
-        let lifted = segments
-            .iter()
-            .any(|segment| segment.start_lift.length() > 0.0);
         Ok(Self {
             surface,
             scale,
