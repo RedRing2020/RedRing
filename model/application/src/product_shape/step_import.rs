@@ -111,7 +111,8 @@ pub struct StepImportReport {
 /// モデルの許容誤差より大きい、ファイルの許容誤差（mm）
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoarseTolerance {
-    /// ファイルの許容誤差（読めた形状の表現の文脈の許容誤差の最大）
+    /// ファイルの許容誤差（読めた立体・シェルを要素に持つ表現の文脈の許容誤差の最大。頂点・稜線の許容誤差の初めの
+    /// 値を決める文脈）
     pub file: f64,
     /// モデルの許容誤差
     pub model: f64,
@@ -317,8 +318,9 @@ fn report_and_log(
     report
 }
 
-/// 読めた形状の表現の文脈の許容誤差のうち、モデルの許容誤差 `model_tolerance` より大きいものの最大（なければ
-/// `None`。警告をログに出す）
+/// 読めた立体・シェルを要素に持つ表現の文脈（頂点・稜線の許容誤差の初めの値を決める文脈）の許容誤差のうち、
+/// モデルの許容誤差 `model_tolerance` より大きいものの最大（なければ `None`。警告をログに出す）。配置だけの表現など、
+/// 頂点・稜線の許容誤差を決めない表現の文脈は見ない
 fn coarse_tolerance(
     records: &Records,
     topologies: &Topologies,
