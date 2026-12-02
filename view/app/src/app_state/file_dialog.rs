@@ -85,9 +85,10 @@ impl AppState {
         self.file_dialog = None;
         let paths = picked.unwrap_or_default();
         match purpose {
+            // 開く処理は、別のスレッドで表示用の三角形を作るコマンドとして積む
             FileDialogPurpose::OpenModel => {
                 if let Some(path) = paths.first() {
-                    self.open_model_file(path);
+                    self.request_file_action(FileAction::OpenPicked(path.clone()));
                 }
             }
             FileDialogPurpose::SaveModelAs { then } => {

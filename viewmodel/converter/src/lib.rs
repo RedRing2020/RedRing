@@ -12,6 +12,7 @@
 pub mod cam_sim_visualization_converter;
 pub mod cutting_animation;
 pub mod cutting_simulation_session;
+pub mod display_mesh_preparation;
 pub mod document_command;
 pub mod entity_converter;
 pub mod failure_message_catalog;

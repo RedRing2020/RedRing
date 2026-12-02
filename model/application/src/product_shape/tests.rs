@@ -815,3 +815,50 @@ fn faces_whose_boundary_is_off_the_surface_are_used_and_reported() {
         .unwrap();
     assert!(deviated.is_empty());
 }
+
+#[test]
+fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
+    let mut store = ProductShapeStore::new();
+    let cube = Arc::new(test_fixtures::cube_brep());
+    store
+        .add_shell(Arc::clone(&cube), SimilarityTransform3D::identity(), None)
+        .unwrap();
+    let offset = Vector3D::new(100.0, 0.0, 0.0);
+    store
+        .add_shell(cube, SimilarityTransform3D::translation(offset), None)
+        .unwrap();
+    let hidden = store
+        .add_shell(
+            Arc::new(test_fixtures::sphere_brep()),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    store.set_visible(hidden, false).unwrap();
+    let tolerance = 0.05;
+
+    let work = store.display_mesh_work(tolerance);
+    // 同じ部品の 2 つの配置は 1 回だけ作り、表示していないシェルは作らない
+    assert_eq!(work.brep_count(), 1);
+    assert_eq!(work.finished_fraction(), 0.0);
+    assert!(work.triangulate_next());
+    assert!(!work.triangulate_next());
+    assert_eq!(work.finished_fraction(), 1.0);
+
+    let [first, second, sphere] = store.shells() else {
+        panic!("three shells are held");
+    };
+    for shell in [first, second] {
+        assert!(shell.shell().mesh_ready(tolerance));
+    }
+    assert!(!sphere.shell().mesh_ready(tolerance));
+}
+
+#[test]
+fn display_mesh_work_without_shells_is_finished() {
+    let work = ProductShapeStore::new().display_mesh_work(0.05);
+
+    assert_eq!(work.brep_count(), 0);
+    assert_eq!(work.finished_fraction(), 1.0);
+    assert!(!work.triangulate_next());
+}

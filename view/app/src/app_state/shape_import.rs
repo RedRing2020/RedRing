@@ -108,7 +108,7 @@ impl AppState {
         }
     }
 
-    /// コマンド `command` が別のスレッドの形状の読み込みなら、取り消しを頼む
+    /// コマンド `command` が別のスレッドの形状の読み込みか、開いているモデルファイルなら、取り消しを頼む
     pub(super) fn cancel_command(&self, command: CommandId) {
         if self
             .shape_import
@@ -117,6 +117,7 @@ impl AppState {
         {
             self.cancel_shape_import();
         }
+        self.cancel_model_open_command(command);
     }
 
     /// 画面の下の行に出す、形状の読み込みの進み具合（読み込んでいなければ `None`）

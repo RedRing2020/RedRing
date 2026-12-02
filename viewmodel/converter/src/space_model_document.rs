@@ -29,6 +29,7 @@ use application::tool_library::align_sequence_tools;
 
 use crate::cam_sim_visualization_converter::create_toolpath_wireframe_vertices;
 use crate::cutting_simulation_session::CuttingToolKind;
+use crate::display_mesh_preparation::DisplayMeshPreparation;
 use crate::mesh_converter::WireframeVertex;
 use crate::product_shape_converter::{
     ProductShapeDisplaySettings, ProductShapeMesh, ProductShapeMeshes, ProductShapeMeshesBuilder,
@@ -226,6 +227,16 @@ impl SpaceModelDocument {
     /// 表示用の三角形まで作る。文書は変えない。読めた形状は、[`Self::add_step_shapes`] で加える）
     pub fn start_step_reading(&self, path: &Path) -> StepReading {
         StepReading::start(path.to_path_buf(), self.model_tolerance(), self.display)
+    }
+
+    /// 表示中のシェルの表示用の三角形（表示の設定の許容弦誤差）の作成を、別のスレッドで始める（作った三角形は、
+    /// シェルの置き場に残り、[`Self::visible_meshes`] がそれを使う。文書は変えない）
+    pub fn start_display_mesh_preparation(&self) -> DisplayMeshPreparation {
+        DisplayMeshPreparation::start(
+            self.model
+                .shapes
+                .display_mesh_work(self.display.chord_tolerance),
+        )
     }
 
     /// 読んだ STEP の形状 `shapes`（アセンブリの出現ごとのシェル）を、今の空間モデルに加え、その面を編集の対象の

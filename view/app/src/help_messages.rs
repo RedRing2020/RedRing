@@ -118,6 +118,7 @@ const HELP_TEMPLATE_JA: &[(&str, &str)] = &[
         "形状の読み込みを取り消しました: {file}",
     ),
     ("progress.shape_import", "形状を読み込み中: {file}"),
+    ("progress.model_open", "開いています: {file}"),
     ("progress.cancel", "取り消し"),
     ("progress.cancelling", "取り消し中"),
     ("notice.model_created", "新しい空間モデルにしました"),
@@ -139,6 +140,10 @@ const HELP_TEMPLATE_JA: &[(&str, &str)] = &[
     ),
     ("notice.model_opened", "開きました: {file}"),
     ("notice.model_open_failed", "開けません: {file}（{reason}）"),
+    (
+        "notice.model_open_cancelled",
+        "開くのを取り消しました: {file}",
+    ),
     ("notice.model_saved", "保存しました: {file}"),
     (
         "notice.model_save_failed",
@@ -329,6 +334,7 @@ const HELP_TEMPLATE_EN: &[(&str, &str)] = &[
         "Cancelled loading the shape: {file}",
     ),
     ("progress.shape_import", "Loading the shape: {file}"),
+    ("progress.model_open", "Opening: {file}"),
     ("progress.cancel", "Cancel"),
     ("progress.cancelling", "Cancelling"),
     ("notice.model_created", "Started a new space model"),
@@ -350,6 +356,7 @@ const HELP_TEMPLATE_EN: &[(&str, &str)] = &[
     ),
     ("notice.model_opened", "Opened: {file}"),
     ("notice.model_open_failed", "Cannot open: {file} ({reason})"),
+    ("notice.model_open_cancelled", "Cancelled opening: {file}"),
     ("notice.model_saved", "Saved: {file}"),
     ("notice.model_save_failed", "Cannot save: {file} ({reason})"),
     (
