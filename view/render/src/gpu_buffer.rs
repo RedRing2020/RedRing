@@ -3,7 +3,9 @@
 //! バッファー 1 つの大きさには上限（`wgpu::Limits::max_buffer_size`）があるため、大きなデータは上限に収まるように
 //! 分けて置く。GPU のメモリが足りないなどで置けないときは、アプリを止めずに誤りを返す。
 
-use crate::vertex_3d::MeshVertex;
+use std::borrow::Cow;
+
+use crate::vertex_3d::{MeshVertex, PackedMeshVertex};
 
 /// 頂点・頂点番号を GPU に置けない（GPU のメモリが足りないなど）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,16 +72,24 @@ pub(crate) fn checked_buffer(
     }
 }
 
-/// バッファー 1 つの大きさの上限 `max_buffer_size`（バイト）に収まる、メッシュの頂点の数と頂点番号の数（頂点番号は
-/// 三角形を途中で分けないよう 3 の倍数。少なくとも 1 つの三角形）
-pub(crate) fn mesh_counts_per_buffer(max_buffer_size: u64) -> (usize, usize) {
+/// u16 の頂点番号で指せる頂点の数
+pub(crate) const U16_INDEXED_VERTICES: usize = 1 << 16;
+
+/// バッファー 1 つの大きさの上限 `max_buffer_size`（バイト）に収まる、メッシュの頂点（1 つ `vertex_size` バイト）の
+/// 数と頂点番号（1 つ `index_size` バイト）の数（頂点番号は三角形を途中で分けないよう 3 の倍数。少なくとも 1 つの
+/// 三角形）
+pub(crate) fn mesh_counts_per_buffer(
+    max_buffer_size: u64,
+    vertex_size: usize,
+    index_size: usize,
+) -> (usize, usize) {
     // 描くときの数は u32 で渡す
     let count = |size: usize| {
         let count = (max_buffer_size / size as u64).min(u64::from(u32::MAX));
         usize::try_from(count).unwrap_or(usize::MAX)
     };
-    let vertices = count(std::mem::size_of::<MeshVertex>()).max(3);
-    let indices = (count(std::mem::size_of::<u32>()) / 3 * 3).max(3);
+    let vertices = count(vertex_size).max(3);
+    let indices = (count(index_size) / 3 * 3).max(3);
     (vertices, indices)
 }
 
@@ -173,6 +183,7 @@ pub(crate) struct IndexedPart {
     /// 頂点のバッファー（塊の間で共有することがある）
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
+    pub index_format: wgpu::IndexFormat,
     pub index_count: u32,
 }
 
@@ -180,12 +191,13 @@ impl IndexedPart {
     /// 頂点番号で三角形を描く（パイプラインと uniform は設定済み）
     pub fn draw<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
         render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        render_pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        render_pass.set_index_buffer(self.index_buffer.slice(..), self.index_format);
         render_pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
 }
 
-/// 三角形のメッシュを、バッファー 1 つの大きさの上限に収まる塊に分けて GPU に置く（`label` はバッファーの名前）
+/// 三角形のメッシュを、バッファー 1 つの大きさの上限に収まる塊に分けて GPU に置く（`label` はバッファーの名前。
+/// 頂点は位置と法線の f32、頂点番号は u32）
 ///
 /// # Errors
 ///
@@ -196,6 +208,66 @@ pub(crate) fn indexed_parts(
     vertices: &[MeshVertex],
     indices: &[u32],
 ) -> Result<Vec<IndexedPart>, GpuDataError> {
+    let counts = mesh_counts_per_buffer(
+        device.limits().max_buffer_size,
+        std::mem::size_of::<MeshVertex>(),
+        std::mem::size_of::<u32>(),
+    );
+    place_parts(
+        device,
+        label,
+        vertices,
+        indices,
+        counts,
+        |vertices: &[MeshVertex]| Cow::Borrowed(vertices),
+        |indices: &[u32]| Cow::Borrowed(indices),
+        wgpu::IndexFormat::Uint32,
+    )
+}
+
+/// 三角形のメッシュを、頂点が u16 の頂点番号で指せる数以下で、バッファー 1 つの大きさの上限に収まる塊に分けて GPU
+/// に置く（`label` はバッファーの名前。頂点は法線を詰めた形（[`PackedMeshVertex`]）、頂点番号は u16）
+///
+/// # Errors
+///
+/// GPU のメモリが足りないなどで置けない場合（残りの塊は作らない）。
+pub(crate) fn compact_indexed_parts(
+    device: &wgpu::Device,
+    label: &str,
+    vertices: &[MeshVertex],
+    indices: &[u32],
+) -> Result<Vec<IndexedPart>, GpuDataError> {
+    let (max_vertices, max_indices) = mesh_counts_per_buffer(
+        device.limits().max_buffer_size,
+        std::mem::size_of::<PackedMeshVertex>(),
+        std::mem::size_of::<u16>(),
+    );
+    place_parts(
+        device,
+        label,
+        vertices,
+        indices,
+        (max_vertices.min(U16_INDEXED_VERTICES), max_indices),
+        |vertices| Cow::Owned(vertices.iter().map(PackedMeshVertex::pack).collect()),
+        // 塊の頂点の数は u16 の頂点番号で指せる数以下なので、塊の頂点番号は u16 に収まる
+        |indices| Cow::Owned(indices.iter().map(|&index| index as u16).collect()),
+        wgpu::IndexFormat::Uint16,
+    )
+}
+
+/// 三角形のメッシュを、頂点の数・頂点番号の数が `counts` 以下の塊に分け、頂点を `vertex_data`、頂点番号を
+/// `index_data` で GPU の形にして置く（形を変えないときは、元の配列をそのまま渡す。頂点番号の形は `index_format`）
+#[expect(clippy::too_many_arguments)]
+fn place_parts<V: bytemuck::Pod, I: bytemuck::Pod>(
+    device: &wgpu::Device,
+    label: &str,
+    vertices: &[MeshVertex],
+    indices: &[u32],
+    counts: (usize, usize),
+    vertex_data: impl for<'a> Fn(&'a [MeshVertex]) -> Cow<'a, [V]>,
+    index_data: impl for<'a> Fn(&'a [u32]) -> Cow<'a, [I]>,
+    index_format: wgpu::IndexFormat,
+) -> Result<Vec<IndexedPart>, GpuDataError> {
     let error = |reason| GpuDataError {
         what: "mesh triangles",
         count: indices.len() / 3,
@@ -204,38 +276,37 @@ pub(crate) fn indexed_parts(
     let place = |usage, contents: &[u8]| checked_buffer(device, label, usage, contents);
     let mut shared: Option<wgpu::Buffer> = None;
     let mut parts = Vec::new();
-    for_each_mesh_part(
-        vertices,
-        indices,
-        mesh_counts_per_buffer(device.limits().max_buffer_size),
-        |part_vertices, part_indices| {
-            let vertex_buffer = match part_vertices {
-                PartVertices::Shared => match &shared {
-                    Some(buffer) => buffer.clone(),
-                    None => {
-                        let buffer =
-                            place(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(vertices))?;
-                        shared = Some(buffer.clone());
-                        buffer
-                    }
-                },
-                PartVertices::Own(own) => {
-                    place(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(own))?
+    for_each_mesh_part(vertices, indices, counts, |part_vertices, part_indices| {
+        let vertex_buffer = match part_vertices {
+            PartVertices::Shared => match &shared {
+                Some(buffer) => buffer.clone(),
+                None => {
+                    let buffer = place(
+                        wgpu::BufferUsages::VERTEX,
+                        bytemuck::cast_slice(&vertex_data(vertices)),
+                    )?;
+                    shared = Some(buffer.clone());
+                    buffer
                 }
-            };
-            let index_buffer = place(
-                wgpu::BufferUsages::INDEX,
-                bytemuck::cast_slice(part_indices),
-            )?;
-            parts.push(IndexedPart {
-                vertex_buffer,
-                index_buffer,
-                // 塊の頂点番号の数は u32 に収まる（`mesh_counts_per_buffer`）
-                index_count: part_indices.len() as u32,
-            });
-            Ok(())
-        },
-    )
+            },
+            PartVertices::Own(own) => place(
+                wgpu::BufferUsages::VERTEX,
+                bytemuck::cast_slice(&vertex_data(own)),
+            )?,
+        };
+        let index_buffer = place(
+            wgpu::BufferUsages::INDEX,
+            bytemuck::cast_slice(&index_data(part_indices)),
+        )?;
+        parts.push(IndexedPart {
+            vertex_buffer,
+            index_buffer,
+            index_format,
+            // 塊の頂点番号の数は u32 に収まる（`mesh_counts_per_buffer`）
+            index_count: part_indices.len() as u32,
+        });
+        Ok(())
+    })
     .map_err(error)?;
     Ok(parts)
 }
@@ -291,10 +362,18 @@ mod tests {
     #[test]
     fn mesh_counts_fit_in_a_buffer_without_splitting_a_triangle() {
         // 既定の上限 256 MiB に、24 バイトの頂点が 11184810 個、4 バイトの頂点番号が 67108863 個（3 の倍数）入る
-        assert_eq!(mesh_counts_per_buffer(256 << 20), (11_184_810, 67_108_863));
+        assert_eq!(
+            mesh_counts_per_buffer(256 << 20, 24, 4),
+            (11_184_810, 67_108_863)
+        );
+        // 16 バイトの頂点と 2 バイトの頂点番号
+        assert_eq!(
+            mesh_counts_per_buffer(256 << 20, 16, 2),
+            (16_777_216, 134_217_726)
+        );
         // 三角形 1 つが入らないほど小さくても、少なくとも 1 つずつ置く
-        assert_eq!(mesh_counts_per_buffer(0), (3, 3));
-        let (vertices, indices) = mesh_counts_per_buffer(u64::MAX);
+        assert_eq!(mesh_counts_per_buffer(0, 24, 4), (3, 3));
+        let (vertices, indices) = mesh_counts_per_buffer(u64::MAX, 2, 2);
         assert!(vertices <= u32::MAX as usize && indices <= u32::MAX as usize);
         assert_eq!(indices % 3, 0);
     }
