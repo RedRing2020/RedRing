@@ -6,6 +6,12 @@ struct VertexInput {
     @location(1) normal: vec3<f32>,
 }
 
+// 法線を詰めた頂点（法線は八面体に写した 2 成分。-1〜1）
+struct PackedVertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec2<f32>,
+}
+
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
@@ -46,14 +52,26 @@ fn transform_vertex(input: VertexInput, model: mat4x4<f32>) -> VertexOutput {
     return out;
 }
 
+// 八面体に写した法線 `packed` を、3 成分の単位ベクトルに戻す
+fn unpack_normal(packed: vec2<f32>) -> vec3<f32> {
+    let z = 1.0 - abs(packed.x) - abs(packed.y);
+    // 下の半分（z < 0）は、四隅に折り返した分を戻す
+    let t = max(-z, 0.0);
+    let xy = packed + select(vec2<f32>(t), vec2<f32>(-t), packed >= vec2<f32>(0.0));
+    return normalize(vec3<f32>(xy, z));
+}
+
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
     return transform_vertex(input, uniforms.model);
 }
 
-// 配置の変換を当ててから、モデル行列を適用する（同じ三角形を、配置を変えて描く）
+// 法線を詰めた頂点に、配置の変換を当ててから、モデル行列を適用する（同じ三角形を、配置を変えて描く）
 @vertex
-fn vs_placed(input: VertexInput, placement: PlacementInput) -> VertexOutput {
+fn vs_placed(packed: PackedVertexInput, placement: PlacementInput) -> VertexOutput {
+    var input: VertexInput;
+    input.position = packed.position;
+    input.normal = unpack_normal(packed.normal);
     let placement_matrix = mat4x4<f32>(
         placement.column0,
         placement.column1,

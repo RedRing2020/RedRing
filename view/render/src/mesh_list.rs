@@ -7,15 +7,18 @@
 //!
 //! メッシュは、配置の変換で三角形を描く。同じ部品の配置は、GPU に置いた部品の三角形（頂点と頂点番号）を共有し、
 //! メッシュごとには配置の変換（4×4 の行列）だけを持つ。
+//!
+//! GPU には、法線を詰めた頂点（16 バイト）と u16 の頂点番号で置く（頂点が u16 で指せる数を超えるメッシュは、
+//! 塊に分ける）。
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::gpu_buffer::{GpuDataError, IndexedPart, checked_buffer, indexed_parts};
+use crate::gpu_buffer::{GpuDataError, IndexedPart, checked_buffer, compact_indexed_parts};
 use crate::mesh::MeshUniforms;
 use crate::shader;
-use crate::vertex_3d::MeshVertex;
+use crate::vertex_3d::{MeshVertex, PackedMeshVertex};
 use viewmodel_graphics::build_view_projection_matrix;
 use wgpu::util::DeviceExt;
 
@@ -208,7 +211,7 @@ impl MeshListResources {
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_placed"),
-                    buffers: &[Some(MeshVertex::desc()), Some(placement_layout())],
+                    buffers: &[Some(PackedMeshVertex::desc()), Some(placement_layout())],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -528,7 +531,8 @@ fn place_part(
     if vertices.is_empty() || indices.is_empty() {
         return Ok(None);
     }
-    indexed_parts(device, "Mesh List Buffer", vertices, indices).map(|part| Some(Arc::new(part)))
+    compact_indexed_parts(device, "Mesh List Buffer", vertices, indices)
+        .map(|part| Some(Arc::new(part)))
 }
 
 #[cfg(test)]
