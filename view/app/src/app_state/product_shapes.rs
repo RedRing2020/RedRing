@@ -2,10 +2,40 @@
 
 use super::AppState;
 use super::cutting_simulation::line_vertices;
-use render::mesh_list::MeshListItem;
+use render::mesh_list::{MeshListPart, PlacedMeshListItem};
 use render::vertex_3d::convert_vertex_data_to_mesh_vertices;
 use stage::MeshStage;
 use std::path::Path;
+use viewmodel::product_shape_converter::ProductShapeMeshes;
+
+/// 製品形状の描画用の三角形を、メッシュステージに置く部品の三角形と、キー（エンティティの順の番号）と配置のメッシュに
+/// する
+pub(super) fn product_mesh_list(
+    meshes: ProductShapeMeshes,
+) -> (Vec<MeshListPart>, Vec<(u64, PlacedMeshListItem)>) {
+    let parts = meshes
+        .parts
+        .into_iter()
+        .map(|part| MeshListPart {
+            vertices: convert_vertex_data_to_mesh_vertices(&part.vertices),
+            indices: part.indices,
+        })
+        .collect();
+    let placements = meshes
+        .placements
+        .into_iter()
+        .enumerate()
+        .map(|(index, placement)| {
+            let item = PlacedMeshListItem {
+                part: placement.part,
+                placement: placement.placement,
+                color: placement.color,
+            };
+            (index as u64, item)
+        })
+        .collect();
+    (parts, placements)
+}
 
 impl AppState {
     /// STL ファイルを製品形状として取り込み、表示中の製品形状を表示する
@@ -122,31 +152,14 @@ impl AppState {
         self.debug_snapshot.clear();
         let meshes = self.document.visible_meshes();
         // 頂点の位置を写さずに、メッシュから直に範囲を求める
-        let fit = fit_camera.then(|| {
-            Self::build_camera_fit(
-                meshes
-                    .iter()
-                    .flat_map(|mesh| mesh.vertices.iter().map(|vertex| &vertex.position)),
-            )
-        });
-        let items = meshes
-            .into_iter()
-            .enumerate()
-            .map(|(index, mesh)| {
-                let item = MeshListItem {
-                    vertices: convert_vertex_data_to_mesh_vertices(&mesh.vertices),
-                    indices: mesh.indices,
-                    color: mesh.color,
-                };
-                (index as u64, item)
-            })
-            .collect();
+        let fit = fit_camera.then(|| Self::build_camera_fit(meshes.positions()));
+        let (parts, placements) = product_mesh_list(meshes);
 
         let mut mesh_stage = Box::new(MeshStage::new(
             &self.graphic.device,
             self.graphic.config.format,
         ));
-        let meshes = mesh_stage.set_mesh_list(&self.graphic.device, items);
+        let meshes = mesh_stage.add_placed_mesh_list(&self.graphic.device, parts, placements);
         self.report_not_drawn(meshes, crate::help_ui::Notice::ShapesNotDrawn);
         if let Some(fit) = fit {
             match fit {

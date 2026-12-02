@@ -8,7 +8,7 @@ use render::{
     gpu_buffer::GpuDataError,
     line::LineResources,
     mesh::MeshResources,
-    mesh_list::{MeshListItem, MeshListResources},
+    mesh_list::{MeshListItem, MeshListPart, MeshListResources, PlacedMeshListItem},
     vertex_3d::MeshVertex,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -166,6 +166,21 @@ impl MeshStage {
         items: Vec<(u64, MeshListItem)>,
     ) -> Result<(), GpuDataError> {
         self.mesh_list(device).set_meshes(device, items)
+    }
+
+    /// 重ねて描くメッシュに、部品の三角形 `parts`（GPU に 1 つずつ置き、同じ部品のメッシュで共有する）と、キーと、部品を配置の変換で描くメッシュ `meshes` を加える（同じキーのメッシュは差し替える）
+    ///
+    /// # Errors
+    ///
+    /// GPU のメモリが足りないなどで、置けない部品がある場合（その部品のメッシュは描かない）。
+    pub fn add_placed_mesh_list(
+        &mut self,
+        device: &Device,
+        parts: Vec<MeshListPart>,
+        meshes: Vec<(u64, PlacedMeshListItem)>,
+    ) -> Result<(), GpuDataError> {
+        self.mesh_list(device)
+            .add_placed_meshes(device, parts, meshes)
     }
 
     /// 重ねて描くメッシュのうち、キー `key` のメッシュを差し替える（三角形がなければ削除する）

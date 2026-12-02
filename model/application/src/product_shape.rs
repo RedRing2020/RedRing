@@ -486,38 +486,25 @@ impl ProductShellEntity {
     fn shell(&self) -> &ProductShell {
         self.0.geometry()
     }
-}
 
-impl EntityIdentity for ProductShellEntity {
-    type Id = EntityId;
-
-    fn entity_id(&self) -> EntityId {
-        self.0.id()
-    }
-}
-
-impl EntityDisplayProperties for ProductShellEntity {
-    fn entity_visible(&self) -> bool {
-        self.0.entity_visible()
+    /// 配置（部品の座標から、空間モデルの座標への相似変換）
+    pub fn placement(&self) -> &SimilarityTransform3D<f64> {
+        &self.shell().placement
     }
 
-    fn entity_color(&self) -> [f32; 4] {
-        self.0.entity_color()
-    }
-}
-
-impl FaceSetEntity3DProperties<f64> for ProductShellEntity {
-    type FaceId = FaceId;
-    type DisplayMesh = TriangleMesh3D<f64>;
-    type DisplayMeshError = ProductShapeError;
-
-    fn face_ids(&self) -> Vec<FaceId> {
-        self.shell().face_ids.clone()
+    /// `other` と同じ部品の配置か（B-rep の三角形の置き場を共有し、部品の座標の三角形が同じ。面は、面の ID の
+    /// 並びの同じ位置どうしが同じ面になる）
+    pub fn shares_part_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shell().meshes, &other.shell().meshes)
     }
 
-    /// 面 `face_id` の三角形を、配置を当てて返す（B-rep の全体を一度に分けた三角形の、その面の分）。内側に点を
-    /// 足すのを上限で終えた面は、そこまでの三角形を返す（表示では、面を欠かさない）
-    fn face_display_mesh(
+    /// 面 `face_id` の三角形を、配置を当てずに部品の座標で返す（B-rep の全体を一度に分けた三角形の、その面の分）。
+    /// 内側に点を足すのを上限で終えた面は、そこまでの三角形を返す（表示では、面を欠かさない）
+    ///
+    /// # Errors
+    ///
+    /// 面がシェルにない場合・面を三角形にできない場合。
+    pub fn face_part_mesh(
         &self,
         face_id: FaceId,
         chord_tolerance: f64,
@@ -552,9 +539,46 @@ impl FaceSetEntity3DProperties<f64> for ProductShellEntity {
                 )
             })
             .collect();
-        TriangleMesh3D::with_normals(vertices, triangles, normals)
-            .expect("the triangles of a face index its vertices, with one normal each")
-            .transform_similarity(&shell.placement)
+        Ok(TriangleMesh3D::with_normals(vertices, triangles, normals)
+            .expect("the triangles of a face index its vertices, with one normal each"))
+    }
+}
+
+impl EntityIdentity for ProductShellEntity {
+    type Id = EntityId;
+
+    fn entity_id(&self) -> EntityId {
+        self.0.id()
+    }
+}
+
+impl EntityDisplayProperties for ProductShellEntity {
+    fn entity_visible(&self) -> bool {
+        self.0.entity_visible()
+    }
+
+    fn entity_color(&self) -> [f32; 4] {
+        self.0.entity_color()
+    }
+}
+
+impl FaceSetEntity3DProperties<f64> for ProductShellEntity {
+    type FaceId = FaceId;
+    type DisplayMesh = TriangleMesh3D<f64>;
+    type DisplayMeshError = ProductShapeError;
+
+    fn face_ids(&self) -> Vec<FaceId> {
+        self.shell().face_ids.clone()
+    }
+
+    /// 面 `face_id` の三角形を、配置を当てて返す（[`ProductShellEntity::face_part_mesh`] に配置を当てたもの）
+    fn face_display_mesh(
+        &self,
+        face_id: FaceId,
+        chord_tolerance: f64,
+    ) -> Result<TriangleMesh3D<f64>, ProductShapeError> {
+        self.face_part_mesh(face_id, chord_tolerance)?
+            .transform_similarity(&self.shell().placement)
             .map_err(|_| ProductShapeError::ShellFace(ShellFaceError::Placement))
     }
 }

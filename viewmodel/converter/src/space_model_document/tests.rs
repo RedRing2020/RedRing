@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use application::product_shape::ProductFaceGeometry;
-use geo_algorithms::{Point3D, TriangleMesh3D};
+use application::product_shape::{ProductFaceGeometry, SimilarityTransform3D};
+use geo_algorithms::{Point3D, TriangleMesh3D, Vector3D};
 use geo_contracts::TriangleMesh3DConstructor;
 
 use super::*;
@@ -64,8 +64,8 @@ fn imported_shapes_are_displayed_and_are_a_change() {
     let document = document_with_pyramid();
     assert!(document.is_modified());
     let meshes = document.visible_meshes();
-    assert_eq!(meshes.len(), 1);
-    assert_eq!(meshes[0].indices.len(), 12);
+    assert_eq!(meshes.placements.len(), 1);
+    assert_eq!(meshes.parts[meshes.placements[0].part].indices.len(), 12);
 }
 
 #[test]
@@ -392,8 +392,57 @@ fn imported_step_shapes_are_displayed_and_added_to_the_target() {
     };
     assert_eq!(document.target_face_count(), shell.face_ids().len());
     let meshes = document.visible_meshes();
-    assert_eq!(meshes.len(), 1);
-    assert!(!meshes[0].indices.is_empty());
+    assert_eq!(meshes.placements.len(), 1);
+    assert!(!meshes.parts[meshes.placements[0].part].indices.is_empty());
+}
+
+#[test]
+fn placements_of_the_same_part_share_its_triangles() {
+    let mut document = SpaceModelDocument::new(NAMES);
+    document.import_step(&step_fixture("block.step")).unwrap();
+    let [record] = &document.shapes().shell_records()[..] else {
+        panic!("one shell is read");
+    };
+    // 同じ B-rep の表を、2 つの配置で置く
+    let mut store = ProductShapeStore::new();
+    let offset = SimilarityTransform3D::translation(Vector3D::new(10.0, 0.0, 0.0));
+    for placement in [SimilarityTransform3D::identity(), offset] {
+        store
+            .add_shell(std::sync::Arc::clone(&record.brep), placement, None)
+            .unwrap();
+    }
+    let mut builder = ProductShapeMeshesBuilder::default();
+    for shell in store.shells() {
+        builder.add_shell(shell, 0.05).unwrap();
+    }
+    let meshes = builder.finish();
+
+    assert_eq!(meshes.parts.len(), 1);
+    let parts: Vec<usize> = meshes
+        .placements
+        .iter()
+        .map(|placement| placement.part)
+        .collect();
+    assert_eq!(parts, [0, 0]);
+    assert_eq!(meshes.placements[1].placement[3], [10.0, 0.0, 0.0, 1.0]);
+    // 配置を当てた位置は、配置ごとに三角形を作ったときと同じ
+    let expected: Vec<[f32; 3]> = store
+        .shells()
+        .iter()
+        .flat_map(|shell| face_set_entity_to_mesh(shell, 0.05).unwrap().vertices)
+        .map(|vertex| vertex.position)
+        .collect();
+    let placed: Vec<[f32; 3]> = meshes.positions().collect();
+    assert_eq!(placed.len(), expected.len());
+    for (placed, expected) in placed.iter().zip(&expected) {
+        assert!(
+            placed
+                .iter()
+                .zip(expected)
+                .all(|(placed, expected)| (placed - expected).abs() < 1e-5),
+            "{placed:?} {expected:?}"
+        );
+    }
 }
 
 #[test]

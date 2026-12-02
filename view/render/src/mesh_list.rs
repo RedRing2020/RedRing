@@ -4,11 +4,15 @@
 //! メッシュは色を混ぜて、深度を書かずに後から描く。ワイヤーフレームの表示では、すべてのメッシュの三角形の辺を描く。
 //!
 //! 行列と色の uniform は色ごとに 1 つ持ち、同じ色のメッシュで共有する（カメラが動いたときの書き込みを色の数だけにする）。
+//!
+//! メッシュは、配置の変換で三角形を描く。同じ部品の配置は、GPU に置いた部品の三角形（頂点と頂点番号）を共有し、
+//! メッシュごとには配置の変換（4×4 の行列）だけを持つ。
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-use crate::gpu_buffer::{GpuDataError, IndexedPart, indexed_parts};
+use crate::gpu_buffer::{GpuDataError, IndexedPart, checked_buffer, indexed_parts};
 use crate::mesh::MeshUniforms;
 use crate::shader;
 use crate::vertex_3d::MeshVertex;
@@ -22,9 +26,73 @@ pub struct MeshListItem {
     pub color: [f32; 4],
 }
 
-/// GPU に置いた 1 つのメッシュ（バッファー 1 つの大きさの上限に収まるように分けた塊）
+/// 部品の座標の三角形（頂点と頂点番号。GPU に 1 つだけ置き、同じ部品のメッシュで共有する）
+pub struct MeshListPart {
+    pub vertices: Vec<MeshVertex>,
+    pub indices: Vec<u32>,
+}
+
+/// 部品の三角形を、配置の変換で描くメッシュ
+pub struct PlacedMeshListItem {
+    /// 部品（`add_placed_meshes` に渡した部品の位置）
+    pub part: usize,
+    /// 部品の座標から描く座標への変換（4×4 の行列の列の並び。相似変換）
+    pub placement: [[f32; 4]; 4],
+    pub color: [f32; 4],
+}
+
+/// 恒等変換の行列（列の並び）
+const IDENTITY_PLACEMENT: [[f32; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// 配置の変換の頂点の入力（メッシュごとに 1 つ。4×4 の行列の列）
+fn placement_layout<'a>() -> wgpu::VertexBufferLayout<'a> {
+    const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+        2 => Float32x4,
+        3 => Float32x4,
+        4 => Float32x4,
+        5 => Float32x4,
+    ];
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<[[f32; 4]; 4]>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: ATTRIBUTES,
+    }
+}
+
+/// 配置の変換 `placement` を置いたバッファー
+///
+/// # Errors
+///
+/// GPU のメモリが足りないなどで置けない場合。
+fn placement_buffer(
+    device: &wgpu::Device,
+    placement: [[f32; 4]; 4],
+) -> Result<wgpu::Buffer, GpuDataError> {
+    checked_buffer(
+        device,
+        "Mesh List Placement Buffer",
+        wgpu::BufferUsages::VERTEX,
+        bytemuck::cast_slice(&[placement]),
+    )
+    .map_err(|reason| GpuDataError {
+        what: "mesh placement",
+        count: 1,
+        reason,
+    })
+}
+
+/// GPU に置いた部品の三角形（バッファー 1 つの大きさの上限に収まるように分けた塊。同じ部品のメッシュで共有する）
+type GpuPart = Arc<Vec<IndexedPart>>;
+
+/// GPU に置いた 1 つのメッシュ
 struct GpuMesh {
-    parts: Vec<IndexedPart>,
+    part: GpuPart,
+    placement: Arc<wgpu::Buffer>,
     color: [f32; 4],
 }
 
@@ -102,6 +170,8 @@ pub struct MeshListResources {
     bind_group_layout: wgpu::BindGroupLayout,
     meshes: BTreeMap<u64, GpuMesh>,
     colors: SharedByColor<ColorUniform>,
+    /// 配置のないメッシュが共有する、恒等変換の配置
+    identity_placement: Arc<wgpu::Buffer>,
     /// 最後に設定したビュー・プロジェクション行列（後から加えたメッシュにも使う）
     view_proj: [[f32; 4]; 4],
     wireframe: bool,
@@ -137,8 +207,8 @@ impl MeshListResources {
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[Some(MeshVertex::desc())],
+                    entry_point: Some("vs_placed"),
+                    buffers: &[Some(MeshVertex::desc()), Some(placement_layout())],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -206,6 +276,14 @@ impl MeshListResources {
             bind_group_layout,
             meshes: BTreeMap::new(),
             colors: SharedByColor::default(),
+            // パイプラインと同じく、描画の準備の 1 つとして作る
+            identity_placement: Arc::new(device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("Mesh List Identity Placement Buffer"),
+                    contents: bytemuck::cast_slice(&[IDENTITY_PLACEMENT]),
+                    usage: wgpu::BufferUsages::VERTEX,
+                },
+            )),
             view_proj: MeshUniforms::default().view_proj,
             wireframe: false,
         }
@@ -243,34 +321,87 @@ impl MeshListResources {
         key: u64,
         item: MeshListItem,
     ) -> Result<(), GpuDataError> {
-        // 前のメッシュを先に放す（新しいメッシュを置くメモリに使えるように）。色は、新しい色を数えてから減らす
-        // （同じ色への差し替えでは uniform を作り直さない）
+        // 前のメッシュを先に放す（新しいメッシュを置くメモリに使えるように）
         let previous = self.meshes.remove(&key).map(|mesh| mesh.color);
-        let placed = if item.vertices.is_empty() || item.indices.is_empty() {
-            Ok(())
-        } else {
-            match indexed_parts(device, "Mesh List Buffer", &item.vertices, &item.indices) {
-                Ok(parts) => {
-                    let (view_proj, layout) = (self.view_proj, &self.bind_group_layout);
-                    self.colors.acquire(item.color, || {
-                        color_uniform(device, layout, view_proj, item.color)
-                    });
-                    self.meshes.insert(
-                        key,
-                        GpuMesh {
-                            parts,
-                            color: item.color,
-                        },
-                    );
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            }
+        let (part, placed) = match place_part(device, &item.vertices, &item.indices) {
+            Ok(part) => (part, Ok(())),
+            Err(error) => (None, Err(error)),
         };
+        let identity = part.map(|part| (part, Arc::clone(&self.identity_placement)));
+        self.replace_mesh(device, key, previous, identity, item.color);
+        placed
+    }
+
+    /// 部品の三角形 `parts` を GPU に 1 つずつ置き、キーと、部品を配置の変換で描くメッシュ
+    /// `meshes` を加える（同じキーのメッシュは差し替える。三角形のない部品のメッシュは描かない）
+    ///
+    /// # Errors
+    ///
+    /// GPU のメモリが足りないなどで置けない部品や配置の変換がある場合（その部品・配置のメッシュは描かず、ほかの
+    /// メッシュは置く。最初の誤りを返す）。
+    pub fn add_placed_meshes(
+        &mut self,
+        device: &wgpu::Device,
+        parts: Vec<MeshListPart>,
+        meshes: Vec<(u64, PlacedMeshListItem)>,
+    ) -> Result<(), GpuDataError> {
+        let mut result = Ok(());
+        let mut placed_parts: Vec<Option<GpuPart>> = Vec::with_capacity(parts.len());
+        // 部品を 1 つずつ置き、置いた部品の頂点と頂点番号はすぐに放す
+        for part in parts {
+            match place_part(device, &part.vertices, &part.indices) {
+                Ok(part) => placed_parts.push(part),
+                Err(error) => {
+                    // 最初の誤りを残す
+                    result = result.and(Err(error));
+                    placed_parts.push(None);
+                }
+            }
+        }
+        for (key, item) in meshes {
+            let previous = self.meshes.remove(&key).map(|mesh| mesh.color);
+            let Some(part) = placed_parts.get(item.part).cloned().flatten() else {
+                self.replace_mesh(device, key, previous, None, item.color);
+                continue;
+            };
+            let placed = placement_buffer(device, item.placement)
+                .map(|placement| (part, Arc::new(placement)));
+            if let Err(error) = &placed {
+                // 最初の誤りを残す
+                result = result.and(Err(error.clone()));
+            }
+            self.replace_mesh(device, key, previous, placed.ok(), item.color);
+        }
+        result
+    }
+
+    /// キー `key` に、部品の三角形と配置の変換の組 `placed` を色 `color` で描くメッシュを置く（`placed` が
+    /// なければ置かない）。前のメッシュの色 `previous` は、新しい色を数えてから減らす（同じ色への差し替えでは
+    /// uniform を作り直さない）
+    fn replace_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        key: u64,
+        previous: Option<[f32; 4]>,
+        placed: Option<(GpuPart, Arc<wgpu::Buffer>)>,
+        color: [f32; 4],
+    ) {
+        if let Some((part, placement)) = placed {
+            let (view_proj, layout) = (self.view_proj, &self.bind_group_layout);
+            self.colors
+                .acquire(color, || color_uniform(device, layout, view_proj, color));
+            self.meshes.insert(
+                key,
+                GpuMesh {
+                    part,
+                    placement,
+                    color,
+                },
+            );
+        }
         if let Some(previous) = previous {
             self.colors.release(previous);
         }
-        placed
     }
 
     /// キーが `keys` の範囲のメッシュの色を `color` にする（頂点と頂点番号のバッファは作り直さない）
@@ -378,9 +509,26 @@ fn draw<'a>(
         .get(mesh.color)
         .expect("every mesh's color has a uniform");
     render_pass.set_bind_group(0, &uniform.bind_group, &[]);
-    for part in &mesh.parts {
+    render_pass.set_vertex_buffer(1, mesh.placement.slice(..));
+    for part in mesh.part.iter() {
         part.draw(render_pass);
     }
+}
+
+/// 部品の三角形（頂点 `vertices` と頂点番号 `indices`）を GPU に置く（三角形がなければ `None`）
+///
+/// # Errors
+///
+/// GPU のメモリが足りないなどで置けない場合。
+fn place_part(
+    device: &wgpu::Device,
+    vertices: &[MeshVertex],
+    indices: &[u32],
+) -> Result<Option<GpuPart>, GpuDataError> {
+    if vertices.is_empty() || indices.is_empty() {
+        return Ok(None);
+    }
+    indexed_parts(device, "Mesh List Buffer", vertices, indices).map(|part| Some(Arc::new(part)))
 }
 
 #[cfg(test)]
