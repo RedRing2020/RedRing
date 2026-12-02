@@ -1,6 +1,6 @@
 name: Development CI
 
-# 文書だけの変更では、ビルド・試験を回さない（マニュアルのビルドは manual_ci.yml）
+# 文書と CodeRabbit の設定だけの変更では、ビルド・試験を回さない（マニュアルのビルドは manual_ci.yml）
 on:
   push:
     branches: [develop]
@@ -11,6 +11,7 @@ on:
       - "dev/**"
       - "book.toml"
       - "LICENSE*"
+      - ".coderabbit.yaml"
   pull_request:
     branches: [develop]
     paths-ignore:
@@ -20,6 +21,7 @@ on:
       - "dev/**"
       - "book.toml"
       - "LICENSE*"
+      - ".coderabbit.yaml"
 
 # 読み取りだけ（書き込みの権限は持たない）
 permissions:
