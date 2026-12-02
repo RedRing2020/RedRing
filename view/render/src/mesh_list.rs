@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::gpu_buffer::{GpuDataError, IndexedPart, indexed_parts};
+use crate::gpu_buffer::{GpuDataError, IndexedPart, checked_buffer, indexed_parts};
 use crate::mesh::MeshUniforms;
 use crate::shader;
 use crate::vertex_3d::MeshVertex;
@@ -65,11 +65,24 @@ fn placement_layout<'a>() -> wgpu::VertexBufferLayout<'a> {
 }
 
 /// 配置の変換 `placement` を置いたバッファー
-fn placement_buffer(device: &wgpu::Device, placement: [[f32; 4]; 4]) -> wgpu::Buffer {
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Mesh List Placement Buffer"),
-        contents: bytemuck::cast_slice(&[placement]),
-        usage: wgpu::BufferUsages::VERTEX,
+///
+/// # Errors
+///
+/// GPU のメモリが足りないなどで置けない場合。
+fn placement_buffer(
+    device: &wgpu::Device,
+    placement: [[f32; 4]; 4],
+) -> Result<wgpu::Buffer, GpuDataError> {
+    checked_buffer(
+        device,
+        "Mesh List Placement Buffer",
+        wgpu::BufferUsages::VERTEX,
+        bytemuck::cast_slice(&[placement]),
+    )
+    .map_err(|reason| GpuDataError {
+        what: "mesh placement",
+        count: 1,
+        reason,
     })
 }
 
@@ -263,7 +276,14 @@ impl MeshListResources {
             bind_group_layout,
             meshes: BTreeMap::new(),
             colors: SharedByColor::default(),
-            identity_placement: Arc::new(placement_buffer(device, IDENTITY_PLACEMENT)),
+            // パイプラインと同じく、描画の準備の 1 つとして作る
+            identity_placement: Arc::new(device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("Mesh List Identity Placement Buffer"),
+                    contents: bytemuck::cast_slice(&[IDENTITY_PLACEMENT]),
+                    usage: wgpu::BufferUsages::VERTEX,
+                },
+            )),
             view_proj: MeshUniforms::default().view_proj,
             wireframe: false,
         }
@@ -307,8 +327,8 @@ impl MeshListResources {
             Ok(part) => (part, Ok(())),
             Err(error) => (None, Err(error)),
         };
-        let identity = Arc::clone(&self.identity_placement);
-        self.replace_mesh(device, key, previous, part, identity, item.color);
+        let identity = part.map(|part| (part, Arc::clone(&self.identity_placement)));
+        self.replace_mesh(device, key, previous, identity, item.color);
         placed
     }
 
@@ -317,8 +337,8 @@ impl MeshListResources {
     ///
     /// # Errors
     ///
-    /// GPU のメモリが足りないなどで置けない部品がある場合（その部品のメッシュは描かず、ほかのメッシュは置く。最初の
-    /// 誤りを返す）。
+    /// GPU のメモリが足りないなどで置けない部品や配置の変換がある場合（その部品・配置のメッシュは描かず、ほかの
+    /// メッシュは置く。最初の誤りを返す）。
     pub fn add_placed_meshes(
         &mut self,
         device: &wgpu::Device,
@@ -340,14 +360,22 @@ impl MeshListResources {
         }
         for (key, item) in meshes {
             let previous = self.meshes.remove(&key).map(|mesh| mesh.color);
-            let part = placed_parts.get(item.part).cloned().flatten();
-            let placement = Arc::new(placement_buffer(device, item.placement));
-            self.replace_mesh(device, key, previous, part, placement, item.color);
+            let Some(part) = placed_parts.get(item.part).cloned().flatten() else {
+                self.replace_mesh(device, key, previous, None, item.color);
+                continue;
+            };
+            let placed = placement_buffer(device, item.placement)
+                .map(|placement| (part, Arc::new(placement)));
+            if let Err(error) = &placed {
+                // 最初の誤りを残す
+                result = result.and(Err(error.clone()));
+            }
+            self.replace_mesh(device, key, previous, placed.ok(), item.color);
         }
         result
     }
 
-    /// キー `key` に、部品の三角形 `part` を配置の変換 `placement` と色 `color` で描くメッシュを置く（`part` が
+    /// キー `key` に、部品の三角形と配置の変換の組 `placed` を色 `color` で描くメッシュを置く（`placed` が
     /// なければ置かない）。前のメッシュの色 `previous` は、新しい色を数えてから減らす（同じ色への差し替えでは
     /// uniform を作り直さない）
     fn replace_mesh(
@@ -355,11 +383,10 @@ impl MeshListResources {
         device: &wgpu::Device,
         key: u64,
         previous: Option<[f32; 4]>,
-        part: Option<GpuPart>,
-        placement: Arc<wgpu::Buffer>,
+        placed: Option<(GpuPart, Arc<wgpu::Buffer>)>,
         color: [f32; 4],
     ) {
-        if let Some(part) = part {
+        if let Some((part, placement)) = placed {
             let (view_proj, layout) = (self.view_proj, &self.bind_group_layout);
             self.colors
                 .acquire(color, || color_uniform(device, layout, view_proj, color));
