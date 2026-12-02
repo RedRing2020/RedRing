@@ -179,13 +179,18 @@ fn triangulate_brep_within(
             prepared[positions[&face]] = prepare_face(brep, face, &edges, &points, &settings);
         }
     }
-    let faces = prepared
-        .into_iter()
-        .map(|face| face.and_then(|face| face.triangulate(brep, &settings, &mut points)))
-        .collect();
+    // 面の数で確保する（前の段の配列から作ると、その大きな領域を使い回して容量が余る）
+    let mut meshes = Vec::with_capacity(prepared.len());
+    for face in prepared {
+        meshes.push(face.and_then(|face| face.triangulate(brep, &settings, &mut points)));
+    }
+    // 面の内側に足す点の数は、面を三角形に分けるまで分からないので、点は足しながら伸ばし、作り終えた後に縮める
+    // （すべての面の分割の結果を同時に持って数えると、メモリの山が上がる）
+    let mut points = points.points;
+    points.shrink_to_fit();
     ShellMesh {
-        points: points.points,
-        faces,
+        points,
+        faces: meshes,
     }
 }
 
@@ -393,12 +398,14 @@ impl Prepared<'_> {
             .map(|point| (point.vertex, point.uv))
             .collect();
         let oriented = |normal: Vector3D<f64>| if same_sense { normal } else { -normal };
-        let mut local: HashMap<FaceVertex, u32> = HashMap::new();
+        // 面の頂点の数の上限（境界の点と足した点の数）で確保する
+        let vertex_count = boundary_uv.len() + triangulation.added.len();
+        let mut local: HashMap<FaceVertex, u32> = HashMap::with_capacity(vertex_count);
         // 法線は、法線が決まらない頂点を三角形の法線で決め直してから f32 にする
-        let mut normals: Vec<Vector3D<f64>> = Vec::new();
-        let mut uvs = Vec::new();
+        let mut normals: Vec<Vector3D<f64>> = Vec::with_capacity(vertex_count);
+        let mut uvs = Vec::with_capacity(vertex_count);
         let mut mesh = FaceMesh {
-            vertices: Vec::new(),
+            vertices: Vec::with_capacity(vertex_count),
             normals: Vec::new(),
             triangles: Vec::with_capacity(triangulation.triangles.len()),
             stopped_by: triangulation.stopped_by,
