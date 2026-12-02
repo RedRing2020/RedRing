@@ -193,14 +193,15 @@ impl StockModel {
     ///
     /// # Errors
     ///
-    /// 工具がフラット・ボールエンドミルでない場合は `SimulationError::UnsupportedToolType` を返す。
+    /// 工具がフラット・ボールエンドミルでない場合は `SimulationError::UnsupportedToolType`、弦の許容誤差が有限でない・
+    /// 下限より小さい場合は `SimulationError::InvalidArcChordTolerance` を返す。
     pub fn from_toolpath(
         stock: Aabb3D<f64>,
         toolpath: &ToolPath<f64>,
         tool: &Tool<f64>,
         arc_chord_tolerance: f64,
     ) -> Result<Self, SimulationError> {
-        let segments = collect_toolpath_line_segments(toolpath, arc_chord_tolerance);
+        let segments = collect_toolpath_line_segments(toolpath, arc_chord_tolerance)?;
         Self::from_segments(stock, &segments, tool)
     }
 

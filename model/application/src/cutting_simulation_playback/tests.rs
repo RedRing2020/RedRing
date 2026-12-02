@@ -223,12 +223,22 @@ fn the_playback_splits_arcs_with_the_tolerance_of_the_simulation() {
     let playback = open(fine).unwrap();
     assert_eq!(
         playback.segments,
-        collect_toolpath_line_segments(&toolpath, fine)
+        collect_toolpath_line_segments(&toolpath, fine).unwrap()
     );
-    assert!(playback.segments.len() > collect_toolpath_line_segments(&toolpath, coarse).len());
+    assert!(
+        playback.segments.len()
+            > collect_toolpath_line_segments(&toolpath, coarse)
+                .unwrap()
+                .len()
+    );
     // 粗い値で分けると、成果物の時点の区間がツールパスの区間より多く、再生できない
     assert!(matches!(
         open(coarse),
+        Err(CuttingSimulationPlaybackError::Replay(_))
+    ));
+    // 下限より小さい値は、分ける前に断る
+    assert!(matches!(
+        open(1e-15),
         Err(CuttingSimulationPlaybackError::Replay(_))
     ));
 }
