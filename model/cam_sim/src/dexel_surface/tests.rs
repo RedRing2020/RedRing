@@ -57,7 +57,7 @@ fn artifact_with_tool(
     tool: &Tool<f64>,
 ) -> (CuttingSimulationArtifact, StockModel) {
     let path = toolpath(points, kind);
-    let segments = collect_toolpath_line_segments(&path, 0.01);
+    let segments = collect_toolpath_line_segments(&path, 0.01).unwrap();
     let model = StockModel::from_segments(stock(), &segments, tool).unwrap();
     let applied: Vec<usize> = (0..=model.primitives().len()).collect();
     let dexels = TriDexelModel::from_stock_model(&model, 0.25, &applied);

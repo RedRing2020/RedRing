@@ -14,6 +14,7 @@ mod config;
 mod engine;
 mod segments;
 
+pub(crate) use segments::is_valid_arc_chord_tolerance;
 pub use segments::{
     collect_toolpath_line_segments, collect_toolpath_line_segments_with_arc_options,
 };
@@ -170,7 +171,8 @@ impl CuttingSimulator {
     ///
     /// # Errors
     ///
-    /// 経路が空の場合・工具がフラット・ボールエンドミルでない場合・記録の間隔が不正な場合。
+    /// 経路が空の場合・工具がフラット・ボールエンドミルでない場合・記録の間隔が不正な場合・弦の許容誤差が有限でない・
+    /// 下限より小さい場合。
     pub fn simulate(
         &mut self,
         toolpath: &ToolPath<f64>,
@@ -203,7 +205,7 @@ impl CuttingSimulator {
         start: StockDexels,
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), SimulationError> {
-        let segments = collect_toolpath_line_segments(toolpath, arc_chord_tolerance);
+        let segments = collect_toolpath_line_segments(toolpath, arc_chord_tolerance)?;
         if segments.is_empty() {
             return Err(SimulationError::EmptyToolpath);
         }

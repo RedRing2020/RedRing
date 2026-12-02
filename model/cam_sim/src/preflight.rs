@@ -10,8 +10,9 @@ use cam_core::{Tool, ToolPath};
 use geo_algorithms::Aabb3D;
 
 use crate::SnapshotInterval;
-use crate::constants::MAX_DEXEL_LINES;
+use crate::constants::{MAX_DEXEL_LINES, MIN_ARC_CHORD_TOLERANCE};
 use crate::simulation_input::CuttingSimulationInput;
+use crate::simulator::is_valid_arc_chord_tolerance;
 use crate::stock_model::SweptToolShape;
 use crate::tri_dexel::{dexel_line_count, dexel_spacing};
 
@@ -22,7 +23,7 @@ pub(crate) enum PreflightFailure {
     NotReady(Vec<NotReadyReason>),
     /// 入力の値が契約に違反している
     InvalidInput(CuttingSimulationInputError),
-    /// ツールパスの円弧の弦の許容誤差が正の有限値でない
+    /// ツールパスの円弧の弦の許容誤差が有限でない・下限より小さい
     InvalidArcChordTolerance,
 }
 
@@ -131,7 +132,7 @@ pub(crate) fn preflight_cutting_simulation(
     {
         return Err(PreflightFailure::InvalidInput(error));
     }
-    if !(input.arc_chord_tolerance.is_finite() && input.arc_chord_tolerance > 0.0) {
+    if !is_valid_arc_chord_tolerance(input.arc_chord_tolerance) {
         return Err(PreflightFailure::InvalidArcChordTolerance);
     }
     let tool = &input.tool;
@@ -210,7 +211,7 @@ impl Display for PreflightFailure {
             Self::InvalidInput(reason) => write!(f, "invalid cutting simulation input: {reason}"),
             Self::InvalidArcChordTolerance => write!(
                 f,
-                "invalid cutting simulation input: arc chord tolerance must be finite and greater than zero"
+                "invalid cutting simulation input: arc chord tolerance must be finite and at least {MIN_ARC_CHORD_TOLERANCE}"
             ),
         }
     }
@@ -487,9 +488,9 @@ mod tests {
     }
 
     #[test]
-    fn arc_chord_tolerances_that_are_not_positive_and_finite_are_invalid_input() {
+    fn arc_chord_tolerances_that_are_not_finite_or_below_the_lower_bound_are_invalid_input() {
         let path = toolpath("EM2", cutting());
-        for arc_chord_tolerance in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+        for arc_chord_tolerance in [0.0, -0.1, 0.0009, 1e-20, f64::NAN, f64::INFINITY] {
             let value = CuttingSimulationInput {
                 arc_chord_tolerance,
                 ..input(1.0)
@@ -499,5 +500,10 @@ mod tests {
                 Err(PreflightFailure::InvalidArcChordTolerance)
             );
         }
+        let lower_bound = CuttingSimulationInput {
+            arc_chord_tolerance: MIN_ARC_CHORD_TOLERANCE,
+            ..input(1.0)
+        };
+        assert_eq!(preflight_cutting_simulation(&path, &lower_bound), Ok(()));
     }
 }

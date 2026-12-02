@@ -94,7 +94,8 @@ impl CuttingSimulationPlayback {
         if artifact.snapshots.is_empty() {
             return Err(CuttingSimulationPlaybackError::NoSnapshot);
         }
-        let segments = collect_toolpath_line_segments(&toolpath, arc_chord_tolerance);
+        let segments = collect_toolpath_line_segments(&toolpath, arc_chord_tolerance)
+            .map_err(|error| CuttingSimulationPlaybackError::Replay(error.to_string()))?;
         let snapshots = artifact.snapshots.clone();
         let stock_top = artifact.grids[2].initial.1;
         let stock = StockPlayback::new(artifact, &toolpath, tool, precision, arc_chord_tolerance)?;
