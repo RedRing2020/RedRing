@@ -9,8 +9,10 @@
 //! `u64`）、加工範囲（有無と長方形の `f64`×4）、形状。単位・座標系はヘッダに持つ。
 //!
 //! 切削シミュレーションの入力の中身: 素材の直方体（最小・最大の点の `f64`×6）、工具、素材の精度 `f64`、スナップショットの
-//! 記録の間隔（種類 `u8` と値）、ツールパス生成のトレランス `f64`、製品形状、格子を決める工具の半径 `f64`。格子を決める
-//! 工具の半径は後から末尾に足したもので、ない入力（前の版で書いたもの）は工具の半径とする。
+//! 記録の間隔（種類 `u8` と値）、ツールパス生成のトレランス `f64`、製品形状、格子を決める工具の半径 `f64`、ツールパスの
+//! 円弧を直線の区間の列にする弦の許容誤差 `f64`。格子を決める工具の半径と円弧の弦の許容誤差は、この順に後から末尾に
+//! 足したもので、ない入力（前の版で書いたもの）は、格子を決める工具の半径を工具の半径、円弧の弦の許容誤差を
+//! `PREVIOUS_ARC_CHORD_TOLERANCE` とする。
 //!
 //! 工具: 種類 `u8`（1: フラット、2: ラジアス、3: ボール）、ID（文字列）、直径・角の半径 `f64`、工具長（有無と `f64`）。
 //! 形状: 種類 `u8`（1: 三角形メッシュ、2: NURBS 曲面の集まり）。三角形メッシュは `geo_io::binary_geometry` の三角形メッシュ
@@ -43,6 +45,9 @@ use crate::{CuttingSimulationInput, SnapshotInterval};
 
 /// 読み込める中身の版（共通のヘッダの minor）
 const SUPPORTED_MINORS: &[u16] = &[FORMAT_VERSION_MINOR_V1];
+
+/// 円弧の弦の許容誤差を持たない入力（前の版で書いたもの）で、ツールパスの円弧を分けていた弦の許容誤差
+const PREVIOUS_ARC_CHORD_TOLERANCE: f64 = 0.1;
 
 const GEOMETRY_TRIANGLE_MESH: u8 = 1;
 const GEOMETRY_NURBS_SURFACE_SET: u8 = 2;
@@ -191,6 +196,7 @@ pub fn write_cutting_simulation_input_v1<W: Write>(
     write_f64(&mut payload, input.tolerance);
     write_geometry(&mut payload, &input.product)?;
     write_f64(&mut payload, input.grid_tool_radius);
+    write_f64(&mut payload, input.arc_chord_tolerance);
 
     let header = ArtifactHeaderV1::new(ArtifactKind::CuttingSimulationInput, payload.len() as u64);
     header.write_to(writer)?;
@@ -230,6 +236,11 @@ pub fn read_cutting_simulation_input_v1<R: Read>(
     } else {
         read_f64(&mut cursor)?
     };
+    let arc_chord_tolerance = if cursor.is_empty() {
+        PREVIOUS_ARC_CHORD_TOLERANCE
+    } else {
+        read_f64(&mut cursor)?
+    };
     ensure_consumed(cursor)?;
     Ok(CuttingSimulationInput {
         stock,
@@ -239,6 +250,7 @@ pub fn read_cutting_simulation_input_v1<R: Read>(
         snapshot_interval,
         product,
         tolerance,
+        arc_chord_tolerance,
     })
 }
 

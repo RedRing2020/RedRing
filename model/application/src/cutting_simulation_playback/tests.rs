@@ -10,9 +10,11 @@ use geo_algorithms::{Aabb3D, Point3D, TriangleMesh3D};
 use geo_contracts::TriangleMesh3DConstructor;
 
 use super::*;
-use crate::toolpath::{ContourLevelPath, CuttingDirection, PathSegment, SegmentType};
+use crate::toolpath::{ArcDirection, ContourLevelPath, CuttingDirection, PathSegment, SegmentType};
 
 const PRECISION: f64 = 0.01;
+/// ツールパスの円弧を直線の区間の列にする弦の許容誤差
+const ARC_CHORD_TOLERANCE: f64 = 0.1;
 
 fn tool() -> Tool<f64> {
     Tool::ball_end_mill("BEM2".to_string(), 2.0, 10.0)
@@ -50,44 +52,59 @@ fn artifacts() -> &'static (Vec<u8>, Vec<u8>) {
             )],
             vec![],
         );
-        let mut payload = Vec::new();
-        write_toolpath_payload_v1(&mut payload, &toolpath).unwrap();
-        let mut toolpath_artifact = Vec::new();
-        ArtifactHeaderV1::new(ArtifactKind::ToolPath, payload.len() as u64)
-            .write_to(&mut toolpath_artifact)
-            .unwrap();
-        toolpath_artifact.extend_from_slice(&payload);
-
-        let stock = Aabb3D::new(Point3D::new(0.0, 0.0, 0.0), Point3D::new(30.0, 4.0, 2.0));
-        let mut simulator = CuttingSimulator::new(stock, SnapshotInterval::default());
-        simulator.simulate(&toolpath, &tool(), PRECISION).unwrap();
-        // 製品形状は高さ 1.6 の平面（y = 3 の線は 0.4 深く削り込む）
-        let product = TriangleMesh3D::new(
-            vec![
-                Point3D::new(-5.0, -5.0, 1.6),
-                Point3D::new(35.0, -5.0, 1.6),
-                Point3D::new(35.0, 9.0, 1.6),
-                Point3D::new(-5.0, 9.0, 1.6),
-            ],
-            vec![[0, 1, 2], [0, 2, 3]],
-        )
-        .unwrap();
-        simulator.compare_with_product(&ProductSurface::new(&product).unwrap(), 0.001);
-        let mut simulation_artifact = Vec::new();
-        write_cutting_simulation_artifact_v1(
-            &mut simulation_artifact,
-            &simulator.artifact().unwrap(),
-            LengthUnit::Millimeter,
-            CoordinateFrame::WorldRightHandedZUp,
-        )
-        .unwrap();
-        (toolpath_artifact, simulation_artifact)
+        artifacts_of(&toolpath, ARC_CHORD_TOLERANCE)
     })
+}
+
+/// ツールパス `toolpath` を、円弧の弦の許容誤差 `arc_chord_tolerance` で切削シミュレーションした成果物と、ツールパスの
+/// 成果物
+fn artifacts_of(toolpath: &ToolPath<f64>, arc_chord_tolerance: f64) -> (Vec<u8>, Vec<u8>) {
+    let mut payload = Vec::new();
+    write_toolpath_payload_v1(&mut payload, toolpath).unwrap();
+    let mut toolpath_artifact = Vec::new();
+    ArtifactHeaderV1::new(ArtifactKind::ToolPath, payload.len() as u64)
+        .write_to(&mut toolpath_artifact)
+        .unwrap();
+    toolpath_artifact.extend_from_slice(&payload);
+
+    let stock = Aabb3D::new(Point3D::new(0.0, 0.0, 0.0), Point3D::new(30.0, 4.0, 2.0));
+    let mut simulator = CuttingSimulator::new(stock, SnapshotInterval::default());
+    simulator
+        .simulate(toolpath, &tool(), PRECISION, arc_chord_tolerance)
+        .unwrap();
+    // 製品形状は高さ 1.6 の平面
+    let product = TriangleMesh3D::new(
+        vec![
+            Point3D::new(-5.0, -5.0, 1.6),
+            Point3D::new(35.0, -5.0, 1.6),
+            Point3D::new(35.0, 9.0, 1.6),
+            Point3D::new(-5.0, 9.0, 1.6),
+        ],
+        vec![[0, 1, 2], [0, 2, 3]],
+    )
+    .unwrap();
+    simulator.compare_with_product(&ProductSurface::new(&product).unwrap(), 0.001);
+    let mut simulation_artifact = Vec::new();
+    write_cutting_simulation_artifact_v1(
+        &mut simulation_artifact,
+        &simulator.artifact().unwrap(),
+        LengthUnit::Millimeter,
+        CoordinateFrame::WorldRightHandedZUp,
+    )
+    .unwrap();
+    (toolpath_artifact, simulation_artifact)
 }
 
 fn playback() -> CuttingSimulationPlayback {
     let (toolpath, simulation) = artifacts();
-    CuttingSimulationPlayback::from_artifacts(toolpath, simulation, &tool(), PRECISION).unwrap()
+    CuttingSimulationPlayback::from_artifacts(
+        toolpath,
+        simulation,
+        &tool(),
+        PRECISION,
+        ARC_CHORD_TOLERANCE,
+    )
+    .unwrap()
 }
 
 /// ブロックごとの素材の面の頂点の位置
@@ -172,15 +189,72 @@ fn frames_out_of_range_move_to_the_last_frame() {
 }
 
 #[test]
+fn the_playback_splits_arcs_with_the_tolerance_of_the_simulation() {
+    // 素材の上面を、半径 1.5 の半円で削る
+    let toolpath = ToolPath::new(
+        "BEM2".to_string(),
+        CuttingDirection::Down,
+        vec![],
+        vec![ContourLevelPath::new(
+            0,
+            1.6,
+            vec![PathSegment::new_arc(
+                Point3D::new(16.5, 2.0, 1.6),
+                Point3D::new(13.5, 2.0, 1.6),
+                Point3D::new(15.0, 2.0, 1.6),
+                ArcDirection::CounterClockwise,
+                SegmentType::Cutting { feed_rate: 1200.0 },
+            )],
+        )],
+        vec![],
+    );
+    let (fine, coarse) = (0.001, 0.1);
+    let (toolpath_artifact, simulation_artifact) = artifacts_of(&toolpath, fine);
+    let open = |arc_chord_tolerance| {
+        CuttingSimulationPlayback::from_artifacts(
+            &toolpath_artifact,
+            &simulation_artifact,
+            &tool(),
+            PRECISION,
+            arc_chord_tolerance,
+        )
+    };
+    // 切削シミュレーションと同じ値で、同じ直線の区間に分けて再生する
+    let playback = open(fine).unwrap();
+    assert_eq!(
+        playback.segments,
+        collect_toolpath_line_segments(&toolpath, fine)
+    );
+    assert!(playback.segments.len() > collect_toolpath_line_segments(&toolpath, coarse).len());
+    // 粗い値で分けると、成果物の時点の区間がツールパスの区間より多く、再生できない
+    assert!(matches!(
+        open(coarse),
+        Err(CuttingSimulationPlaybackError::Replay(_))
+    ));
+}
+
+#[test]
 fn broken_artifacts_are_rejected() {
     let (toolpath, simulation) = artifacts();
     let truncated = &simulation[..simulation.len() - 1];
     assert!(matches!(
-        CuttingSimulationPlayback::from_artifacts(toolpath, truncated, &tool(), PRECISION),
+        CuttingSimulationPlayback::from_artifacts(
+            toolpath,
+            truncated,
+            &tool(),
+            PRECISION,
+            ARC_CHORD_TOLERANCE
+        ),
         Err(CuttingSimulationPlaybackError::Artifact(_))
     ));
     assert!(matches!(
-        CuttingSimulationPlayback::from_artifacts(simulation, simulation, &tool(), PRECISION),
+        CuttingSimulationPlayback::from_artifacts(
+            simulation,
+            simulation,
+            &tool(),
+            PRECISION,
+            ARC_CHORD_TOLERANCE
+        ),
         Err(CuttingSimulationPlaybackError::Artifact(_))
     ));
 }

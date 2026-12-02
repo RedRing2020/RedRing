@@ -176,7 +176,9 @@ pub fn run_cutting_simulation<R: Read>(
     if let Err(failure) = preflight_cutting_simulation(&toolpath, input) {
         let code = match failure {
             PreflightFailure::NotReady(_) => "preflight-not-ready",
-            PreflightFailure::InvalidInput(_) => "preflight-invalid-input",
+            PreflightFailure::InvalidInput(_) | PreflightFailure::InvalidArcChordTolerance => {
+                "preflight-invalid-input"
+            }
         };
         return Err(JobRunFailure::new(code, failure.to_string()));
     }
@@ -189,7 +191,14 @@ pub fn run_cutting_simulation<R: Read>(
 
     let mut simulator = CuttingSimulator::new(input.stock, input.snapshot_interval.clone());
     simulator
-        .simulate_reporting(&toolpath, &input.tool, spacing, start, progress)
+        .simulate_reporting(
+            &toolpath,
+            &input.tool,
+            input.arc_chord_tolerance,
+            spacing,
+            start,
+            progress,
+        )
         .map_err(|error| {
             JobRunFailure::new(
                 "sim-failure",

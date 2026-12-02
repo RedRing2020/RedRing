@@ -53,6 +53,9 @@ impl Default for ToolPathColorScheme {
     }
 }
 
+/// 表示用の円弧 polyline 近似の弦誤差上限の既定値（mm）
+const DISPLAY_ARC_CHORD_TOLERANCE_MM: f64 = 0.1;
+
 /// 表示用の曲線離散化設定
 #[derive(Debug, Clone, Copy)]
 pub struct DisplayCurveDiscretizationSettings {
@@ -71,7 +74,7 @@ pub struct DisplayCurveDiscretizationSettings {
 
 impl Default for DisplayCurveDiscretizationSettings {
     fn default() -> Self {
-        let options = CircularArcPolylineOptions::default();
+        let options = CircularArcPolylineOptions::new(DISPLAY_ARC_CHORD_TOLERANCE_MM);
         Self {
             chord_tolerance_mm: options.chord_tolerance_mm(),
             max_angle_step_rad: options.max_angle_step_rad().unwrap_or(std::f64::consts::PI),
@@ -105,8 +108,7 @@ impl DisplayCurveDiscretizationSettings {
     }
 
     pub fn to_circular_arc_polyline_options(&self) -> CircularArcPolylineOptions {
-        CircularArcPolylineOptions::simulation_default()
-            .with_chord_tolerance_mm(self.chord_tolerance_mm)
+        CircularArcPolylineOptions::new(self.chord_tolerance_mm)
             .with_max_angle_step_rad(self.max_angle_step_rad)
             .with_min_divisions(self.min_divisions)
             .with_max_divisions(self.max_divisions)

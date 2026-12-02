@@ -22,6 +22,8 @@ pub(crate) enum PreflightFailure {
     NotReady(Vec<NotReadyReason>),
     /// 入力の値が契約に違反している
     InvalidInput(CuttingSimulationInputError),
+    /// ツールパスの円弧の弦の許容誤差が正の有限値でない
+    InvalidArcChordTolerance,
 }
 
 /// 必須の条件のうち、満たされていないもの
@@ -129,6 +131,9 @@ pub(crate) fn preflight_cutting_simulation(
     {
         return Err(PreflightFailure::InvalidInput(error));
     }
+    if !(input.arc_chord_tolerance.is_finite() && input.arc_chord_tolerance > 0.0) {
+        return Err(PreflightFailure::InvalidArcChordTolerance);
+    }
     let tool = &input.tool;
 
     let mut reasons = Vec::new();
@@ -203,6 +208,10 @@ impl Display for PreflightFailure {
                 Ok(())
             }
             Self::InvalidInput(reason) => write!(f, "invalid cutting simulation input: {reason}"),
+            Self::InvalidArcChordTolerance => write!(
+                f,
+                "invalid cutting simulation input: arc chord tolerance must be finite and greater than zero"
+            ),
         }
     }
 }
@@ -259,6 +268,7 @@ impl Display for CuttingSimulationInputError {
 
 #[cfg(test)]
 mod tests {
+    use crate::ARC_CHORD_TOLERANCE;
     use cam_algorithms::SolverGeometry;
     use cam_core::{ContourLevelPath, CuttingDirection, PathSegment, SegmentType, Tool, ToolPath};
     use geo_algorithms::{Aabb3D, Point3D, TriangleMesh3D, TriangleMesh3DConstructor};
@@ -308,6 +318,7 @@ mod tests {
                 .unwrap(),
             ),
             tolerance: 0.001,
+            arc_chord_tolerance: ARC_CHORD_TOLERANCE,
         }
     }
 
@@ -471,6 +482,21 @@ mod tests {
             assert_eq!(
                 preflight_cutting_simulation(&path, &value),
                 Err(PreflightFailure::InvalidInput(reason))
+            );
+        }
+    }
+
+    #[test]
+    fn arc_chord_tolerances_that_are_not_positive_and_finite_are_invalid_input() {
+        let path = toolpath("EM2", cutting());
+        for arc_chord_tolerance in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+            let value = CuttingSimulationInput {
+                arc_chord_tolerance,
+                ..input(1.0)
+            };
+            assert_eq!(
+                preflight_cutting_simulation(&path, &value),
+                Err(PreflightFailure::InvalidArcChordTolerance)
             );
         }
     }

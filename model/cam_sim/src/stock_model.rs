@@ -9,10 +9,7 @@ mod bvh;
 mod tests;
 
 use cam_core::{Tool, ToolPath};
-use geo_algorithms::{
-    Aabb3D, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM, LineSegment3D, LineSegment3DProperties,
-    Point3D,
-};
+use geo_algorithms::{Aabb3D, LineSegment3D, LineSegment3DProperties, Point3D};
 
 use crate::collect_toolpath_line_segments;
 use crate::error::SimulationError;
@@ -192,7 +189,7 @@ pub struct StockModel {
 impl StockModel {
     /// 直方体の素材を、ツールパスの切削の区間に沿って工具で除去した正本を作る
     ///
-    /// 円弧の区間は既定の弦の許容誤差で直線の区間の列にする。ツールパスの座標は工具の先端の位置とする。
+    /// 円弧の区間は弦の許容誤差 `arc_chord_tolerance` で直線の区間の列にする。ツールパスの座標は工具の先端の位置とする。
     ///
     /// # Errors
     ///
@@ -201,9 +198,9 @@ impl StockModel {
         stock: Aabb3D<f64>,
         toolpath: &ToolPath<f64>,
         tool: &Tool<f64>,
+        arc_chord_tolerance: f64,
     ) -> Result<Self, SimulationError> {
-        let segments =
-            collect_toolpath_line_segments(toolpath, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM);
+        let segments = collect_toolpath_line_segments(toolpath, arc_chord_tolerance);
         Self::from_segments(stock, &segments, tool)
     }
 

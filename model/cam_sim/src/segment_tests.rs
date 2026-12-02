@@ -7,6 +7,7 @@ use cam_core::{
 };
 use geo_algorithms::{Aabb3D, Point3D, TriangleMesh3D, TriangleMesh3DConstructor};
 
+use crate::ARC_CHORD_TOLERANCE;
 use crate::simulation_artifact::read_cutting_simulation_artifact_v1;
 use crate::stock_model::StockModel;
 use crate::tri_dexel::{DexelGrid, Scratch, dexel_spacing, grid_layouts};
@@ -52,6 +53,7 @@ fn input(tool: Tool<f64>) -> CuttingSimulationInput {
             .unwrap(),
         ),
         tolerance: 0.01,
+        arc_chord_tolerance: ARC_CHORD_TOLERANCE,
     }
 }
 
@@ -122,7 +124,7 @@ fn cut_in_one_go() -> [DexelGrid; 3] {
     let mut grids = grid_layouts(&stock(), spacing).map(|layout| DexelGrid::from_layout(&layout));
     let mut scratch = Scratch::default();
     for (path, tool) in [(rough_path(), rough_tool()), (finish_path(), finish_tool())] {
-        let model = StockModel::from_toolpath(stock(), &path, &tool).unwrap();
+        let model = StockModel::from_toolpath(stock(), &path, &tool, ARC_CHORD_TOLERANCE).unwrap();
         for primitive in model.primitives() {
             for grid in &mut grids {
                 grid.subtract(primitive, &mut scratch);
@@ -186,8 +188,13 @@ fn replaying_a_segment_starts_and_rewinds_to_the_start_stock() {
     let finish_end = artifact.dexel_states_at_keyframe(last_keyframe);
     assert_eq!(artifact.snapshot_applied[0], 0);
 
-    let mut replay =
-        CuttingSimulationReplay::new(artifact.clone(), &finish_path(), &finish_tool()).unwrap();
+    let mut replay = CuttingSimulationReplay::new(
+        artifact.clone(),
+        &finish_path(),
+        &finish_tool(),
+        ARC_CHORD_TOLERANCE,
+    )
+    .unwrap();
     assert_eq!(replay.states(), rough_end);
     replay.seek(artifact.snapshots.len() - 1).count();
     assert_eq!(replay.states(), finish_end);

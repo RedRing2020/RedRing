@@ -1,9 +1,6 @@
 use crate::{LineSegment3D, Point3D, Scalar};
 use geo_contracts::LineSegment3DConstructor;
 
-/// 円弧を polyline 近似する際のデフォルト弦誤差上限（mm）。
-pub const DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM: f64 = 0.1;
-
 /// 汎用用途での円弧 1 セグメントあたりの最大角度ステップ。
 pub const DEFAULT_CIRCULAR_ARC_MAX_ANGLE_STEP_RAD: f64 = std::f64::consts::PI / 12.0;
 
@@ -39,17 +36,6 @@ impl CircularArcPolylineOptions {
             max_angle_step_rad: Some(DEFAULT_CIRCULAR_ARC_MAX_ANGLE_STEP_RAD),
             min_divisions: MIN_CIRCULAR_ARC_DIVISIONS,
             max_divisions: Some(DEFAULT_MAX_CIRCULAR_ARC_DIVISIONS),
-        }
-    }
-
-    /// chord tolerance のみを分割基準とし、
-    /// 追加の角度制約や上限分割を持ち込まない既定値。
-    pub const fn simulation_default() -> Self {
-        Self {
-            chord_tolerance_mm: DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM,
-            max_angle_step_rad: None,
-            min_divisions: MIN_CIRCULAR_ARC_DIVISIONS,
-            max_divisions: None,
         }
     }
 
@@ -97,12 +83,6 @@ impl CircularArcPolylineOptions {
     pub const fn without_max_divisions(mut self) -> Self {
         self.max_divisions = None;
         self
-    }
-}
-
-impl Default for CircularArcPolylineOptions {
-    fn default() -> Self {
-        Self::new(DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM)
     }
 }
 
@@ -210,9 +190,8 @@ pub fn circular_arc_to_polyline<T: Scalar>(
 #[cfg(test)]
 mod tests {
     use super::{
-        CircularArcDirection, CircularArcPolylineOptions, DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM,
-        DEFAULT_CIRCULAR_ARC_MAX_ANGLE_STEP_RAD, DEFAULT_MAX_CIRCULAR_ARC_DIVISIONS,
-        circular_arc_to_polyline,
+        CircularArcDirection, CircularArcPolylineOptions, DEFAULT_CIRCULAR_ARC_MAX_ANGLE_STEP_RAD,
+        DEFAULT_MAX_CIRCULAR_ARC_DIVISIONS, circular_arc_to_polyline,
     };
     use crate::Point3D;
     use geo_contracts::LineSegment3DSupportLine;
@@ -228,7 +207,7 @@ mod tests {
             end,
             center,
             CircularArcDirection::CounterClockwise,
-            CircularArcPolylineOptions::default(),
+            CircularArcPolylineOptions::new(0.1),
         );
 
         assert!(!segments.is_empty());
@@ -237,30 +216,16 @@ mod tests {
     }
 
     #[test]
-    fn circular_arc_polyline_options_default_uses_current_tolerance() {
+    fn circular_arc_polyline_options_new_uses_the_given_tolerance_and_general_limits() {
+        let options = CircularArcPolylineOptions::new(0.05);
+        assert_eq!(options.chord_tolerance_mm(), 0.05);
         assert_eq!(
-            CircularArcPolylineOptions::default().chord_tolerance_mm(),
-            DEFAULT_CIRCULAR_ARC_CHORD_TOLERANCE_MM,
-        );
-        assert_eq!(
-            CircularArcPolylineOptions::default().max_angle_step_rad(),
+            options.max_angle_step_rad(),
             Some(DEFAULT_CIRCULAR_ARC_MAX_ANGLE_STEP_RAD),
         );
         assert_eq!(
-            CircularArcPolylineOptions::default().max_divisions(),
+            options.max_divisions(),
             Some(DEFAULT_MAX_CIRCULAR_ARC_DIVISIONS),
-        );
-    }
-
-    #[test]
-    fn circular_arc_polyline_options_simulation_default_disables_angle_and_cap() {
-        assert_eq!(
-            CircularArcPolylineOptions::simulation_default().max_angle_step_rad(),
-            None,
-        );
-        assert_eq!(
-            CircularArcPolylineOptions::simulation_default().max_divisions(),
-            None,
         );
     }
 
@@ -275,8 +240,8 @@ mod tests {
             end,
             center,
             CircularArcDirection::CounterClockwise,
-            CircularArcPolylineOptions::simulation_default()
-                .with_chord_tolerance_mm(0.001)
+            CircularArcPolylineOptions::new(0.001)
+                .without_max_angle_step()
                 .with_max_divisions(12),
         );
 
@@ -294,7 +259,7 @@ mod tests {
             end,
             center,
             CircularArcDirection::CounterClockwise,
-            CircularArcPolylineOptions::simulation_default()
+            CircularArcPolylineOptions::new(0.1)
                 .with_max_angle_step_rad(std::f64::consts::FRAC_PI_4)
                 .without_max_divisions(),
         );

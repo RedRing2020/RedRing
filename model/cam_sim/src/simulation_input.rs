@@ -37,6 +37,8 @@ pub struct CuttingSimulationInput {
     pub product: SolverGeometry,
     /// ツールパス生成のトレランス（製品形状の曲面を三角形に分ける弦の許容誤差と、削り込み・削り残しの判定の許容値）
     pub tolerance: f64,
+    /// ツールパスの円弧を直線の区間の列にする弦の許容誤差（再生でも同じ値で分ける）
+    pub arc_chord_tolerance: f64,
 }
 
 /// 製品形状を囲む境界ボックス `bounds` の各面の外側に余裕 `margins` を足して、素材（直方体）を作る

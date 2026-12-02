@@ -7,6 +7,7 @@ use geo_algorithms::{Aabb3D, Point3D};
 
 use super::ray_interval::{AxisLine, swept_primitive_intervals};
 use super::*;
+use crate::ARC_CHORD_TOLERANCE;
 use crate::stock_model::{SweptToolPrimitive, SweptToolShape};
 
 const FEED: SegmentType<f64> = SegmentType::Cutting { feed_rate: 100.0 };
@@ -128,7 +129,13 @@ fn sample_model() -> (StockModel, Tool<f64>, Vec<Point3D<f64>>) {
         Point3D::new(-10.0, -10.0, -6.0),
         Point3D::new(10.0, 10.0, 0.0),
     );
-    let model = StockModel::from_toolpath(stock, &toolpath("BEM3", &points), &tool).unwrap();
+    let model = StockModel::from_toolpath(
+        stock,
+        &toolpath("BEM3", &points),
+        &tool,
+        ARC_CHORD_TOLERANCE,
+    )
+    .unwrap();
     (model, tool, points)
 }
 
@@ -202,10 +209,21 @@ fn restored_states_match_models_built_up_to_each_time() {
     assert_eq!(dexels.keyframe_changes().keyframe(1).len(), 0);
     for (state, &applied) in states.iter().zip(&applied) {
         let partial = if applied == 0 {
-            StockModel::from_toolpath(model.stock(), &toolpath("BEM3", &[]), &tool).unwrap()
+            StockModel::from_toolpath(
+                model.stock(),
+                &toolpath("BEM3", &[]),
+                &tool,
+                ARC_CHORD_TOLERANCE,
+            )
+            .unwrap()
         } else {
-            StockModel::from_toolpath(model.stock(), &toolpath("BEM3", &points[..=applied]), &tool)
-                .unwrap()
+            StockModel::from_toolpath(
+                model.stock(),
+                &toolpath("BEM3", &points[..=applied]),
+                &tool,
+                ARC_CHORD_TOLERANCE,
+            )
+            .unwrap()
         };
         let expected =
             TriDexelModel::from_stock_model(&partial, 0.5, &[partial.primitives().len()]);
@@ -270,7 +288,7 @@ fn remaining_volume_of_a_flat_slot() {
         "EM4",
         &[Point3D::new(0.0, 0.0, -2.0), Point3D::new(10.0, 0.0, -2.0)],
     );
-    let model = StockModel::from_toolpath(stock, &path, &tool).unwrap();
+    let model = StockModel::from_toolpath(stock, &path, &tool, ARC_CHORD_TOLERANCE).unwrap();
     let dexels = TriDexelModel::from_stock_model(&model, 0.05, &[0, 1]);
 
     let initial = 20.0 * 10.0 * 5.0;
@@ -449,7 +467,13 @@ fn ball_end_mill_cut_normals_point_to_the_sphere_center_path() {
     let tool = Tool::ball_end_mill("BEM3".to_string(), 6.0, 8.0);
     let points = [Point3D::new(2.0, 5.0, -2.0), Point3D::new(18.0, 5.0, -2.0)];
     let stock = Aabb3D::new(Point3D::new(0.0, 0.0, -4.0), Point3D::new(20.0, 10.0, 0.0));
-    let model = StockModel::from_toolpath(stock, &toolpath("BEM3", &points), &tool).unwrap();
+    let model = StockModel::from_toolpath(
+        stock,
+        &toolpath("BEM3", &points),
+        &tool,
+        ARC_CHORD_TOLERANCE,
+    )
+    .unwrap();
     let dexels = TriDexelModel::from_stock_model(&model, 0.5, &[model.primitives().len()]);
     let grid = &dexels.grids[2];
     let (center_start, center_end) = ([2.0, 5.0, 1.0], [18.0, 5.0, 1.0]);
@@ -489,7 +513,13 @@ fn flat_end_mill_floor_and_wall_normals_are_axis_aligned() {
     let tool = Tool::flat_end_mill("FEM4".to_string(), 4.0, 8.0);
     let points = [Point3D::new(-5.0, 5.0, -2.0), Point3D::new(25.0, 5.0, -2.0)];
     let stock = Aabb3D::new(Point3D::new(0.0, 0.0, -4.0), Point3D::new(20.0, 10.0, 0.0));
-    let model = StockModel::from_toolpath(stock, &toolpath("FEM4", &points), &tool).unwrap();
+    let model = StockModel::from_toolpath(
+        stock,
+        &toolpath("FEM4", &points),
+        &tool,
+        ARC_CHORD_TOLERANCE,
+    )
+    .unwrap();
     let dexels = TriDexelModel::from_stock_model(&model, 0.5, &[model.primitives().len()]);
     // Z の向きのデクセル: 溝の底の上端の法線は +Z
     let z_grid = &dexels.grids[2];

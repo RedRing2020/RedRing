@@ -402,6 +402,7 @@ mod tests {
                         .unwrap(),
                     ),
                     tolerance: 0.001,
+                    arc_chord_tolerance: 0.1,
                 },
             )
             .unwrap();
@@ -595,6 +596,7 @@ mod tests {
                     snapshot_interval: SnapshotInterval::default(),
                     product: SolverGeometry::TriangleMesh(pyramid.clone()),
                     tolerance: 0.01,
+                    arc_chord_tolerance: 0.1,
                 },
             )
             .unwrap();

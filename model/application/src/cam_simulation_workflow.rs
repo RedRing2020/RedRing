@@ -1760,6 +1760,9 @@ fn condition_errors(request: &CamSimulationWorkflowRequest) -> Vec<CamConditionE
     errors
 }
 
+/// ツールパスの円弧を直線の区間の列にする弦の許容誤差（mm。切削シミュレーションの入力で渡し、再生も同じ値で分ける）
+const TOOLPATH_ARC_CHORD_TOLERANCE: f64 = 0.1;
+
 /// 切削シミュレーションの入力（工具・製品形状・トレランスはツールパス生成の入力と同じ）
 fn simulation_input(request: &CamSimulationWorkflowRequest) -> CuttingSimulationInput {
     CuttingSimulationInput {
@@ -1770,5 +1773,6 @@ fn simulation_input(request: &CamSimulationWorkflowRequest) -> CuttingSimulation
         snapshot_interval: request.snapshot_interval.clone(),
         product: request.solver_input.geometry.clone(),
         tolerance: request.solver_input.chord_tolerance,
+        arc_chord_tolerance: TOOLPATH_ARC_CHORD_TOLERANCE,
     }
 }

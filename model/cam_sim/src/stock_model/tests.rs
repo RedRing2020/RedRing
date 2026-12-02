@@ -4,6 +4,7 @@ use cam_core::{ContourLevelPath, CuttingDirection, PathSegment, SegmentType, Too
 use geo_algorithms::{Aabb3D, Point3D};
 
 use super::*;
+use crate::ARC_CHORD_TOLERANCE;
 
 const FEED: SegmentType<f64> = SegmentType::Cutting { feed_rate: 100.0 };
 
@@ -44,7 +45,7 @@ fn horizontal_cut(tool: &Tool<f64>) -> StockModel {
             FEED,
         )],
     );
-    StockModel::from_toolpath(stock(), &path, tool).unwrap()
+    StockModel::from_toolpath(stock(), &path, tool, ARC_CHORD_TOLERANCE).unwrap()
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn plunge_removes_the_tool_body_over_the_whole_depth() {
             FEED,
         )],
     );
-    let model = StockModel::from_toolpath(stock(), &path, &tool).unwrap();
+    let model = StockModel::from_toolpath(stock(), &path, &tool, ARC_CHORD_TOLERANCE).unwrap();
     assert!(!model.contains_material(Point3D::new(0.0, 0.0, 1.0)));
     assert!(!model.contains_material(Point3D::new(1.5, 0.0, 14.5)));
     assert!(model.contains_material(Point3D::new(0.0, 0.0, 15.5)));
@@ -206,7 +207,7 @@ fn stock_bounds_and_non_cutting_segments() {
             SegmentType::Rapid,
         )],
     );
-    let model = StockModel::from_toolpath(stock(), &path, &tool).unwrap();
+    let model = StockModel::from_toolpath(stock(), &path, &tool, ARC_CHORD_TOLERANCE).unwrap();
     // 早送りでは除去しない（素材への食い込みは別の確認で扱う）
     assert!(model.contains_material(Point3D::new(5.0, 0.0, 1.0)));
     // 素材の外は材料ではない（境界は素材に含める）
@@ -226,7 +227,7 @@ fn radius_end_mill_is_not_supported_yet() {
         )],
     );
     assert!(matches!(
-        StockModel::from_toolpath(stock(), &path, &tool),
+        StockModel::from_toolpath(stock(), &path, &tool, ARC_CHORD_TOLERANCE),
         Err(SimulationError::UnsupportedToolType)
     ));
 }
@@ -244,7 +245,13 @@ fn hierarchy_finds_the_same_primitives_as_a_linear_scan_with_few_candidates() {
             segments.push((Point3D::new(x, y, z), Point3D::new(x + 0.2, y, z), FEED));
         }
     }
-    let model = StockModel::from_toolpath(stock(), &toolpath("BEM1", &segments), &tool).unwrap();
+    let model = StockModel::from_toolpath(
+        stock(),
+        &toolpath("BEM1", &segments),
+        &tool,
+        ARC_CHORD_TOLERANCE,
+    )
+    .unwrap();
     assert_eq!(model.primitives.len(), 10_000);
 
     let mut most_candidates = 0;

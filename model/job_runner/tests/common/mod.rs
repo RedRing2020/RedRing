@@ -95,6 +95,7 @@ pub fn sim_input() -> CuttingSimulationInput {
         snapshot_interval: SnapshotInterval::ByToolAndGrid,
         product: pyramid(),
         tolerance: 0.01,
+        arc_chord_tolerance: 0.1,
     }
 }
 
