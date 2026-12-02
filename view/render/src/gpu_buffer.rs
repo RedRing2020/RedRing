@@ -3,6 +3,8 @@
 //! バッファー 1 つの大きさには上限（`wgpu::Limits::max_buffer_size`）があるため、大きなデータは上限に収まるように
 //! 分けて置く。GPU のメモリが足りないなどで置けないときは、アプリを止めずに誤りを返す。
 
+use std::borrow::Cow;
+
 use crate::vertex_3d::{MeshVertex, PackedMeshVertex};
 
 /// 頂点・頂点番号を GPU に置けない（GPU のメモリが足りないなど）
@@ -217,8 +219,8 @@ pub(crate) fn indexed_parts(
         vertices,
         indices,
         counts,
-        |vertices| vertices.to_vec(),
-        |indices| indices.to_vec(),
+        |vertices: &[MeshVertex]| Cow::Borrowed(vertices),
+        |indices: &[u32]| Cow::Borrowed(indices),
         wgpu::IndexFormat::Uint32,
     )
 }
@@ -246,25 +248,15 @@ pub(crate) fn compact_indexed_parts(
         vertices,
         indices,
         (max_vertices.min(U16_INDEXED_VERTICES), max_indices),
-        |vertices| {
-            vertices
-                .iter()
-                .map(PackedMeshVertex::pack)
-                .collect::<Vec<_>>()
-        },
+        |vertices| Cow::Owned(vertices.iter().map(PackedMeshVertex::pack).collect()),
         // 塊の頂点の数は u16 の頂点番号で指せる数以下なので、塊の頂点番号は u16 に収まる
-        |indices| {
-            indices
-                .iter()
-                .map(|&index| index as u16)
-                .collect::<Vec<_>>()
-        },
+        |indices| Cow::Owned(indices.iter().map(|&index| index as u16).collect()),
         wgpu::IndexFormat::Uint16,
     )
 }
 
 /// 三角形のメッシュを、頂点の数・頂点番号の数が `counts` 以下の塊に分け、頂点を `vertex_data`、頂点番号を
-/// `index_data` で GPU の形にして置く（頂点番号の形は `index_format`）
+/// `index_data` で GPU の形にして置く（形を変えないときは、元の配列をそのまま渡す。頂点番号の形は `index_format`）
 #[expect(clippy::too_many_arguments)]
 fn place_parts<V: bytemuck::Pod, I: bytemuck::Pod>(
     device: &wgpu::Device,
@@ -272,8 +264,8 @@ fn place_parts<V: bytemuck::Pod, I: bytemuck::Pod>(
     vertices: &[MeshVertex],
     indices: &[u32],
     counts: (usize, usize),
-    vertex_data: impl Fn(&[MeshVertex]) -> Vec<V>,
-    index_data: impl Fn(&[u32]) -> Vec<I>,
+    vertex_data: impl for<'a> Fn(&'a [MeshVertex]) -> Cow<'a, [V]>,
+    index_data: impl for<'a> Fn(&'a [u32]) -> Cow<'a, [I]>,
     index_format: wgpu::IndexFormat,
 ) -> Result<Vec<IndexedPart>, GpuDataError> {
     let error = |reason| GpuDataError {
