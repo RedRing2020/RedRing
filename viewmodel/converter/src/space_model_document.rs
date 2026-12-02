@@ -31,7 +31,8 @@ use crate::cam_sim_visualization_converter::create_toolpath_wireframe_vertices;
 use crate::cutting_simulation_session::CuttingToolKind;
 use crate::mesh_converter::WireframeVertex;
 use crate::product_shape_converter::{
-    ProductShapeDisplaySettings, ProductShapeMesh, face_set_entity_to_mesh,
+    ProductShapeDisplaySettings, ProductShapeMesh, ProductShapeMeshes, ProductShapeMeshesBuilder,
+    face_set_entity_to_mesh,
 };
 use crate::step_reading::{StepReading, StepShapes};
 use crate::tool_library_session::ToolLibrarySession;
@@ -294,21 +295,30 @@ impl SpaceModelDocument {
         });
     }
 
-    /// 表示中のエンティティ（面単体の後にシェル）の描画用のメッシュ（表示用の三角形を作れないエンティティは除き、
-    /// 警告を出す）
-    pub fn visible_meshes(&self) -> Vec<ProductShapeMesh> {
+    /// 表示中のエンティティ（面単体の後にシェル）の描画用の三角形（同じ部品の配置は、部品の三角形を共有する。
+    /// 表示用の三角形を作れないエンティティは除き、警告を出す）
+    pub fn visible_meshes(&self) -> ProductShapeMeshes {
         let shapes = &self.model.shapes;
-        let faces = shapes
+        let mut builder = ProductShapeMeshesBuilder::default();
+        for entity in shapes
             .entities()
             .iter()
             .filter(|entity| entity.entity_visible())
-            .filter_map(|entity| self.display_mesh(entity, entity.id()));
-        let shells = shapes
+        {
+            if let Some(mesh) = self.display_mesh(entity, entity.id()) {
+                builder.add_unplaced(mesh);
+            }
+        }
+        for shell in shapes
             .shells()
             .iter()
             .filter(|shell| shell.entity_visible())
-            .filter_map(|shell| self.display_mesh(shell, shell.id()));
-        faces.chain(shells).collect()
+        {
+            if let Err(error) = builder.add_shell(shell, self.display.chord_tolerance) {
+                tracing::warn!(entity_id = %shell.id(), "product shape is not displayed: {error}");
+            }
+        }
+        builder.finish()
     }
 
     /// エンティティ `entity_id` の描画用のメッシュ（作れなければ警告を出して `None`）

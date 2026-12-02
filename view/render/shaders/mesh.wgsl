@@ -21,21 +21,46 @@ struct Uniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: Uniforms;
 
-@vertex
-fn vs_main(input: VertexInput) -> VertexOutput {
+// メッシュごとの配置の変換（4×4 の行列の列。相似変換）
+struct PlacementInput {
+    @location(2) column0: vec4<f32>,
+    @location(3) column1: vec4<f32>,
+    @location(4) column2: vec4<f32>,
+    @location(5) column3: vec4<f32>,
+}
+
+// 頂点を、モデル行列 `model` でワールド座標に変換する
+fn transform_vertex(input: VertexInput, model: mat4x4<f32>) -> VertexOutput {
     var out: VertexOutput;
 
     // モデル行列を適用してワールド座標に変換
-    let world_position = uniforms.model * vec4<f32>(input.position, 1.0);
+    let world_position = model * vec4<f32>(input.position, 1.0);
     out.world_position = world_position.xyz;
 
     // ビュー・プロジェクション行列を適用
     out.clip_position = uniforms.view_proj * world_position;
 
-    // 法線をワールド座標に変換（回転のみ適用）
-    out.world_normal = (uniforms.model * vec4<f32>(input.normal, 0.0)).xyz;
+    // 法線をワールド座標に変換（回転と一様な拡大のみ。長さはフラグメントで正規化する）
+    out.world_normal = (model * vec4<f32>(input.normal, 0.0)).xyz;
 
     return out;
+}
+
+@vertex
+fn vs_main(input: VertexInput) -> VertexOutput {
+    return transform_vertex(input, uniforms.model);
+}
+
+// 配置の変換を当ててから、モデル行列を適用する（同じ三角形を、配置を変えて描く）
+@vertex
+fn vs_placed(input: VertexInput, placement: PlacementInput) -> VertexOutput {
+    let placement_matrix = mat4x4<f32>(
+        placement.column0,
+        placement.column1,
+        placement.column2,
+        placement.column3,
+    );
+    return transform_vertex(input, uniforms.model * placement_matrix);
 }
 
 @fragment

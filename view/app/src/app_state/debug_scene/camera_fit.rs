@@ -14,8 +14,8 @@ pub(in crate::app_state) struct CameraFit {
 
 impl AppState {
     /// 頂点の位置 `positions` の全体が見えるカメラの合わせ方（頂点がなければ `None`）
-    pub(in crate::app_state) fn build_camera_fit<'a>(
-        positions: impl IntoIterator<Item = &'a [f32; 3]>,
+    pub(in crate::app_state) fn build_camera_fit(
+        positions: impl IntoIterator<Item = [f32; 3]>,
     ) -> Option<CameraFit> {
         let mut positions = positions.into_iter().peekable();
         positions.peek()?;

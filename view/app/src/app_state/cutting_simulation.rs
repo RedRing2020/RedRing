@@ -2,6 +2,7 @@
 
 use std::ops::RangeInclusive;
 
+use super::product_shapes::product_mesh_list;
 use super::{AppState, SnapshotShadedColorSettings};
 use crate::machining_conditions_messages::resolve_machining_conditions_text;
 use crate::machining_conditions_ui::OperationStatus;
@@ -535,7 +536,7 @@ impl AppState {
         // 取り込み直しても見ていた向き・拡大を保つ。カメラは STL の読み込みで製品形状に合わせているため、表示中の
         // 製品形状がない場合だけ合わせる
         if self.document.shapes().visible_face_ids().is_empty()
-            && let Some(fit) = Self::build_camera_fit(&positions)
+            && let Some(fit) = Self::build_camera_fit(positions)
         {
             self.apply_camera_fit(fit);
         }
@@ -627,30 +628,18 @@ impl AppState {
             .iter()
             .flat_map(|block| block.vertices.iter().map(|vertex| vertex.position))
             .collect();
-        let mut items: Vec<(u64, MeshListItem)> = self
-            .document
-            .visible_meshes()
-            .into_iter()
-            .enumerate()
-            .map(|(index, mesh)| {
-                let item = MeshListItem {
-                    vertices: convert_vertex_data_to_mesh_vertices(&mesh.vertices),
-                    indices: mesh.indices,
-                    color: mesh.color,
-                };
-                (index as u64, item)
-            })
-            .collect();
+        let (parts, placements) = product_mesh_list(self.document.visible_meshes());
         let colors = self.cutting_animation_colors;
-        items.extend(
-            stock_blocks
-                .into_iter()
-                .flat_map(|block| stock_block_items(block, &colors)),
-        );
+        let items: Vec<(u64, MeshListItem)> = stock_blocks
+            .into_iter()
+            .flat_map(|block| stock_block_items(block, &colors))
+            .collect();
 
         let device = &self.graphic.device;
         let mut mesh_stage = Box::new(MeshStage::new(device, self.graphic.config.format));
-        let meshes = mesh_stage.set_mesh_list(device, items);
+        let meshes = mesh_stage
+            .set_mesh_list(device, items)
+            .and(mesh_stage.add_placed_mesh_list(device, parts, placements));
         mesh_stage.set_overlay_toolpath_visible(self.toolpath_lines_visible);
         mesh_stage.set_overlay_tool_visible(self.tool_lines_visible);
         let lines = mesh_stage
