@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# CodeRabbit のレビューは、このリポジトリでは開発者ごとにおよそ 1 時間に 1 回に限られるため、
+# CodeRabbit のレビューは、このリポジトリではおよそ 1 時間に 1 回で制限にかかるため、
 # push のたびの自動の再レビューを止め、必要なときだけ `@coderabbitai full review` で頼む。
 # 運用の手順は dev/GIT_PR_WORKFLOW_OPERATION.md に書く。
 language: "ja-JP"
