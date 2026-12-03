@@ -201,6 +201,39 @@ fn a_nurbs_curve_keeps_the_chord_tolerance_and_the_angle() {
 }
 
 #[test]
+fn a_knot_just_inside_the_end_of_the_range_does_not_gather_points() {
+    // 区間の始め（-3.4e-17）が、丸め誤差でノット 0 のわずかに外に出た 3 次の曲線
+    let start = -3.4e-17;
+    let curve = <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+        3,
+        vec![start, start, start, start, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+        &[
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 2.0, 0.0),
+            Point3D::new(3.0, 2.0, 0.0),
+            Point3D::new(4.0, 0.0, 0.0),
+            Point3D::new(5.0, 1.0, 0.0),
+        ],
+        None,
+    )
+    .unwrap();
+    for tolerance in [0.001, 0.05] {
+        let settings = settings(tolerance);
+        let points = curve.discretize((start, 1.0), &settings).unwrap();
+        // 曲線の始めの、同じ所に重なる点を作らない
+        for pair in points.windows(2) {
+            assert!(
+                pair[0].point.distance_to(pair[1].point) > 1e-9,
+                "points gather at {:?}",
+                pair[0].point
+            );
+        }
+        assert_within(&points, &settings, |t| curve.point_at_parameter(t).unwrap());
+    }
+}
+
+#[test]
 fn wrong_settings_and_ranges_are_refused() {
     let circle = <Circle3D<f64> as Circle3DConstructor<f64>>::new(
         Point3D::new(0.0, 0.0, 0.0),
