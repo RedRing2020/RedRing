@@ -536,6 +536,134 @@ fn crossing_edges_are_reported() {
     );
 }
 
+/// 平面の三角形の (u, v) の面積の和（境界の点は `loops` の (u, v)、足した点は結果の (u, v)）
+fn plane_area(loops: &[Vec<LoopPoint>], result: &FaceTriangulation) -> f64 {
+    let boundary: HashMap<usize, Point2D<f64>> = loops
+        .iter()
+        .flatten()
+        .map(|point| (point.vertex, point.uv))
+        .collect();
+    let uv = |vertex: FaceVertex| match vertex {
+        FaceVertex::Boundary(index) => boundary[&index],
+        FaceVertex::Added(index) => result.added[index].uv,
+    };
+    result
+        .triangles
+        .iter()
+        .map(|&triangle| {
+            let [a, b, c] = triangle.map(uv);
+            ((b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x())) / 2.0
+        })
+        .sum()
+}
+
+#[test]
+fn a_thin_crossing_where_two_edges_meet_at_a_vertex_is_removed() {
+    // 2 つの稜線が、(10, 0) の頂点に細い先で集まり、先の手前で 0.006 だけ交わる
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (5.0, -0.25),
+            (9.0, 0.003),
+            (10.0, 0.0),
+            (9.0, -0.003),
+            (5.0, 0.25),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, 0.01);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    // 交わる点より先（頂点と、その手前の 2 点）は、三角形の頂点にならない
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    for vertex in [2, 3, 4] {
+        assert!(!used.contains(&FaceVertex::Boundary(vertex)));
+    }
+    assert!(
+        used.iter()
+            .any(|vertex| matches!(vertex, FaceVertex::Added(_)))
+    );
+    // 交わる点（x = 5 + 4 × 0.25 / 0.253、v = 0）までの面積
+    let crossing = 5.0 + 4.0 * 0.25 / 0.253;
+    let expected = (2.0 + 0.5) / 2.0 * 5.0 + 0.5 * (crossing - 5.0) / 2.0;
+    let area = plane_area(&loops, &result);
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area}, expected {expected}"
+    );
+}
+
+#[test]
+fn a_face_pinched_by_two_crossing_edges_is_split_in_two() {
+    // 2 つの稜線が、x = 10 の所で接し、0.004 だけ交わる（くびれの左右に、面が分かれる）
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (5.0, -0.5),
+            (10.0, 0.002),
+            (15.0, -0.5),
+            (20.0, -1.0),
+            (20.0, 1.0),
+            (15.0, 0.5),
+            (10.0, -0.002),
+            (5.0, 0.5),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, 0.01);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    for vertex in [2, 7] {
+        assert!(!used.contains(&FaceVertex::Boundary(vertex)));
+    }
+    // くびれの左右の 2 つの部分（交わる点は x = 5 + 5 × 0.5 / 0.502 と、その対称の点。v = 0）の面積で、交わった
+    // 細い部分を含まない
+    let crossing = 5.0 + 5.0 * 0.5 / 0.502;
+    let expected = 2.0 * ((2.0 + 1.0) / 2.0 * 5.0 + (crossing - 5.0) / 2.0);
+    let area = plane_area(&loops, &result);
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area}, expected {expected}"
+    );
+}
+
+#[test]
+fn a_wide_crossing_is_not_removed() {
+    // 2 つの稜線が、x = 10 の所で 1 だけ交わる
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (5.0, -0.5),
+            (10.0, 0.5),
+            (15.0, -0.5),
+            (20.0, -1.0),
+            (20.0, 1.0),
+            (15.0, 0.5),
+            (10.0, -0.5),
+            (5.0, 0.5),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, 0.01);
+    assert!(!region.crossing_edges().is_empty());
+    assert_eq!(
+        region.triangulate(&Plane, &settings).unwrap_err(),
+        FaceTriangulationError::Crossing
+    );
+}
+
 #[test]
 fn unsupported_loops_are_refused() {
     let settings = settings(0.01);

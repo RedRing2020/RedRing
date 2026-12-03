@@ -4,7 +4,8 @@
 //! し、切れ目を入れた範囲を作って、多角形の辺の交わりを確かめる。交われば、その辺を含む稜線を細かく分け直して、
 //! 作り直す（回数の上限まで）。
 //!
-//! 後の段（面ごと）: 範囲を三角形に分け、面の向きに合わせて三角形の回りと頂点の法線をそろえる。頂点と稜線の点は
+//! 後の段（面ごと）: 分け直しても交わる面は、稜線が接する所で交わった細い部分を除き（除けなければ、三角形に
+//! できない面とする）、範囲を三角形に分け、面の向きに合わせて三角形の回りと頂点の法線をそろえる。頂点と稜線の点は
 //! B-rep の全体で通しの番号を持ち、隣り合う面の三角形は、境界で同じ番号を使う。
 //!
 //! 内側に点を足すのを上限（頂点の数・繰り返しの回数）で終えた面は、そこまでの三角形を、終えた理由と一緒に持つ
@@ -378,13 +379,26 @@ fn narrow(index: usize) -> u32 {
 impl Prepared<'_> {
     /// 範囲を三角形に分け、面の向きに合わせて三角形の回りと頂点の法線をそろえる（足した点は `points` に加える）
     fn triangulate(
-        self,
+        mut self,
         brep: &Brep<f64>,
         settings: &FaceTriangulationSettings,
         points: &mut Points,
     ) -> Result<FaceMesh, ShellFaceError> {
         if !self.crossing.is_empty() {
-            return Err(ShellFaceError::Crossing);
+            // 稜線を分け直しても交わる所のうち、稜線が接する所で、稜線の許容誤差と点の間の弦のずれの中で交わった
+            // 細い部分を捨てる
+            let edge_tolerance = brep
+                .face(self.face)
+                .loops()
+                .iter()
+                .flat_map(|&loop_index| brep.face_loop(loop_index).uses())
+                .map(|edge_use| brep.edge(edge_use.edge).tolerance())
+                .fold(0.0_f64, f64::max);
+            self.region
+                .remove_thin_crossings(&self.surface, edge_tolerance + settings.chord_tolerance);
+            if !self.region.crossing_edges().is_empty() {
+                return Err(ShellFaceError::Crossing);
+            }
         }
         let triangulation = self
             .region

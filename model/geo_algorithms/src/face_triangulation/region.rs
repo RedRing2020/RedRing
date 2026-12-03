@@ -155,42 +155,11 @@ impl FaceRegion {
     /// 辺どうしが端の点のほかで交わるか接すれば、交わるとする。三角形分割と同じ座標（格子の間隔で割った (u, v)）と、
     /// 丸め誤差に強い向きの判定で確かめる。呼び出し元は、その辺を含む稜線を分け直して、範囲を作り直す。
     pub fn crossing_edges(&self) -> Vec<[usize; 2]> {
-        let position = |uv: Point2D<f64>| {
-            (
-                super::triangulation_coordinate(uv.x(), self.scale.0),
-                super::triangulation_coordinate(uv.y(), self.scale.1),
-            )
-        };
-        let edges: Vec<Edge> = self
-            .polygons
-            .iter()
-            .flat_map(|polygon| {
-                (0..polygon.len()).map(|index| {
-                    let (from, to) = (polygon[index], polygon[(index + 1) % polygon.len()]);
-                    Edge {
-                        vertices: [from.vertex, to.vertex],
-                        from: position(from.uv),
-                        to: position(to.uv),
-                    }
-                })
-            })
-            .collect();
-        let mut order: Vec<usize> = (0..edges.len()).collect();
-        order.sort_by(|&a, &b| edges[a].min_u().total_cmp(&edges[b].min_u()));
+        let edges = self.edges();
         let mut crossing = vec![false; edges.len()];
-        for (position, &first) in order.iter().enumerate() {
-            for &second in &order[position + 1..] {
-                if edges[second].min_u() > edges[first].max_u() {
-                    break;
-                }
-                if segments_cross(
-                    (edges[first].from, edges[first].to),
-                    (edges[second].from, edges[second].to),
-                ) {
-                    crossing[first] = true;
-                    crossing[second] = true;
-                }
-            }
+        for (first, second) in crossing_pairs(&edges) {
+            crossing[first] = true;
+            crossing[second] = true;
         }
         let mut result: Vec<[usize; 2]> = edges
             .iter()
@@ -205,13 +174,212 @@ impl FaceRegion {
         result.dedup();
         result
     }
+
+    /// 同じ多角形の辺どうしが交わる所で、多角形を交わる点で 2 つに分け、面の外に出た細い部分を捨てる
+    ///
+    /// 面の 2 本の稜線が接する所（細い先で頂点に集まる、途中でくびれる）では、稜線が許容誤差の中でずれ、点の間を
+    /// 直線とみなした多角形が交わる。交わる点で多角形をつなぎ替えると、2 つの部分に分かれる。
+    ///
+    /// - 両方が元の多角形と同じ向きなら、くびれの左右なので、両方を残す（範囲は変わらない）
+    /// - 片方が逆の向きか面積がなければ、面の外に出た部分なので、平均の幅（3 次元の面積の 2 倍を周の長さで割った
+    ///   値）が `max_width` 以下なら捨てる
+    ///
+    /// 交わる点は、足した点として、残す部分に入れる。幅が広い・交わる点が決まらない（辺が平行）交わりと、違う
+    /// 多角形の辺の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てた部分の境界の点は、この面の
+    /// 三角形の頂点にならない（隣の面とは、捨てた部分の幅の程度で離れる）。
+    pub fn remove_thin_crossings(&mut self, surface: &impl TriangulationSurface, max_width: f64) {
+        let mut kept: Vec<[[FaceVertex; 2]; 2]> = Vec::new();
+        let limit = self.polygons.iter().map(Vec::len).sum::<usize>();
+        for _ in 0..limit {
+            let edges = self.edges();
+            let found = crossing_pairs(&edges)
+                .into_iter()
+                .find_map(|(first, second)| {
+                    let (first, second) = (first.min(second), first.max(second));
+                    let pair = [edges[first].vertices, edges[second].vertices];
+                    (edges[first].polygon == edges[second].polygon && !kept.contains(&pair))
+                        .then_some((first, second, pair))
+                });
+            let Some((first, second, pair)) = found else {
+                return;
+            };
+            if !self.split_at_crossing(&edges[first], &edges[second], surface, max_width) {
+                kept.push(pair);
+            }
+        }
+    }
+
+    /// 同じ多角形の辺 `first` と `second`（`first` が前）の交わる点で多角形を分け、くびれの左右なら両方を残し、面の外
+    /// に出た細い部分なら捨てる（分けたか）
+    fn split_at_crossing(
+        &mut self,
+        first: &Edge,
+        second: &Edge,
+        surface: &impl TriangulationSurface,
+        max_width: f64,
+    ) -> bool {
+        let Some(crossing) = intersection((first.from, first.to), (second.from, second.to)) else {
+            return false;
+        };
+        let uv = Point2D::new(crossing.0 / self.scale.0, crossing.1 / self.scale.1);
+        let point = RegionPoint {
+            vertex: FaceVertex::Added(self.added.len()),
+            uv,
+        };
+        let polygon = &self.polygons[first.polygon];
+        // 交わる点から、first の終わりの点から second の始めの点までを通って、交わる点に戻る部分と、残りの部分
+        let inner: Vec<RegionPoint> = std::iter::once(point)
+            .chain(polygon[first.index + 1..=second.index].iter().copied())
+            .collect();
+        let outer: Vec<RegionPoint> = std::iter::once(point)
+            .chain(polygon[second.index + 1..].iter().copied())
+            .chain(polygon[..=first.index].iter().copied())
+            .collect();
+        let area = self.signed_area(polygon);
+        let (inner_area, outer_area) = (self.signed_area(&inner), self.signed_area(&outer));
+        match (inner_area * area, outer_area * area) {
+            // くびれた所で、面が 2 つの部分に分かれる（両方を残す。範囲は変わらない）
+            (inner_sign, outer_sign) if inner_sign > 0.0 && outer_sign > 0.0 => {
+                self.polygons[first.polygon] = outer;
+                self.polygons.push(inner);
+            }
+            (inner_sign, outer_sign) => {
+                // 逆の向きか、面積のない（点が 1 つの線の上に並ぶ）方を捨てる
+                let (removed, rest) = match (inner_sign <= 0.0, outer_sign <= 0.0) {
+                    (true, false) => (inner, outer),
+                    (false, true) => (outer, inner),
+                    _ => return false,
+                };
+                if !self
+                    .mean_width(&removed, surface)
+                    .is_some_and(|width| width <= max_width)
+                {
+                    return false;
+                }
+                self.polygons[first.polygon] = rest;
+            }
+        }
+        self.added.push(uv);
+        true
+    }
+
+    /// 多角形の、三角形分割の座標での符号つきの面積（反時計回りが正）
+    fn signed_area(&self, polygon: &[RegionPoint]) -> f64 {
+        let position = |point: &RegionPoint| self.position(point.uv);
+        (0..polygon.len())
+            .map(|index| {
+                let (a, b) = (
+                    position(&polygon[index]),
+                    position(&polygon[(index + 1) % polygon.len()]),
+                );
+                a.0 * b.1 - a.1 * b.0
+            })
+            .sum::<f64>()
+            / 2.0
+    }
+
+    /// 多角形の 3 次元の平均の幅（面積の 2 倍を周の長さで割った値。面積は、点の 3 次元の多角形の面積ベクトルの長さ）。
+    /// 点を曲面に写せなければ `None`
+    fn mean_width(
+        &self,
+        polygon: &[RegionPoint],
+        surface: &impl TriangulationSurface,
+    ) -> Option<f64> {
+        let points = polygon
+            .iter()
+            .map(|point| match point.vertex {
+                FaceVertex::Boundary(vertex) => self.boundary_points.get(&vertex).copied(),
+                FaceVertex::Added(_) => surface.point_at(point.uv.x(), point.uv.y()),
+            })
+            .collect::<Option<Vec<Point3D<f64>>>>()?;
+        let origin = points[0];
+        let mut area = crate::Vector3D::new(0.0, 0.0, 0.0);
+        let mut perimeter = 0.0;
+        for index in 0..points.len() {
+            let (a, b) = (points[index], points[(index + 1) % points.len()]);
+            area = area + (a - origin).cross(b - origin);
+            perimeter += a.distance_to(b);
+        }
+        let width = if perimeter > 0.0 {
+            area.length() / perimeter
+        } else {
+            0.0
+        };
+        width.is_finite().then_some(width)
+    }
+
+    /// (u, v) の点の、三角形分割の座標
+    fn position(&self, uv: Point2D<f64>) -> (f64, f64) {
+        (
+            super::triangulation_coordinate(uv.x(), self.scale.0),
+            super::triangulation_coordinate(uv.y(), self.scale.1),
+        )
+    }
+
+    /// 多角形の辺（三角形分割の座標）
+    fn edges(&self) -> Vec<Edge> {
+        self.polygons
+            .iter()
+            .enumerate()
+            .flat_map(|(polygon_index, polygon)| {
+                (0..polygon.len()).map(move |index| {
+                    let (from, to) = (polygon[index], polygon[(index + 1) % polygon.len()]);
+                    Edge {
+                        polygon: polygon_index,
+                        index,
+                        vertices: [from.vertex, to.vertex],
+                        from: self.position(from.uv),
+                        to: self.position(to.uv),
+                    }
+                })
+            })
+            .collect()
+    }
+}
+
+/// 交わる辺の組（`edges` の位置）
+fn crossing_pairs(edges: &[Edge]) -> Vec<(usize, usize)> {
+    let mut order: Vec<usize> = (0..edges.len()).collect();
+    order.sort_by(|&a, &b| edges[a].min_u().total_cmp(&edges[b].min_u()));
+    let mut pairs = Vec::new();
+    for (position, &first) in order.iter().enumerate() {
+        for &second in &order[position + 1..] {
+            if edges[second].min_u() > edges[first].max_u() {
+                break;
+            }
+            if segments_cross(
+                (edges[first].from, edges[first].to),
+                (edges[second].from, edges[second].to),
+            ) {
+                pairs.push((first, second));
+            }
+        }
+    }
+    pairs
+}
+
+/// 2 つの線分を延ばした直線の交わる点（平行なら `None`）
+fn intersection(p: Segment, q: Segment) -> Option<(f64, f64)> {
+    let (dp, dq) = (
+        (p.1.0 - p.0.0, p.1.1 - p.0.1),
+        (q.1.0 - q.0.0, q.1.1 - q.0.1),
+    );
+    let denominator = dp.0 * dq.1 - dp.1 * dq.0;
+    if denominator == 0.0 {
+        return None;
+    }
+    let t = ((q.0.0 - p.0.0) * dq.1 - (q.0.1 - p.0.1) * dq.0) / denominator;
+    let point = (p.0.0 + t * dp.0, p.0.1 + t * dp.1);
+    (point.0.is_finite() && point.1.is_finite()).then_some(point)
 }
 
 /// (u, v) の線分（a と b、または u と v の組の 2 点）
 type Segment = ((f64, f64), (f64, f64));
 
-/// 多角形の辺
+/// 多角形の辺（`polygon` 番目の多角形の、`index` 番目の点から次の点まで）
 struct Edge {
+    polygon: usize,
+    index: usize,
     vertices: [FaceVertex; 2],
     from: (f64, f64),
     to: (f64, f64),
