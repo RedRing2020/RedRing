@@ -10,7 +10,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use cam_algorithms::SolverGeometry;
@@ -285,6 +287,48 @@ impl Drop for Building {
     }
 }
 
+/// シェルの三角形を別のスレッドで作る数の上限と、作っている数
+struct ThreadSlots {
+    running: AtomicUsize,
+    limit: fn() -> usize,
+}
+
+/// 別のスレッドでシェルの三角形を作る枠（作るスレッドの数を、使えるスレッドの数から 1 つ引いた数までにする。画面の
+/// スレッドの分を残す。1 つは作る）
+static SHELL_MESH_THREADS: ThreadSlots = ThreadSlots {
+    running: AtomicUsize::new(0),
+    limit: || {
+        std::thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .saturating_sub(1)
+            .max(1)
+    },
+};
+
+impl ThreadSlots {
+    /// 枠が空いていれば 1 つ取る（空いていなければ `None`）
+    fn take(&self) -> Option<ThreadSlot<'_>> {
+        let limit = (self.limit)();
+        self.running
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < limit).then_some(running + 1)
+            })
+            .ok()
+            .map(|_| ThreadSlot { slots: self })
+    }
+}
+
+/// 取った枠（手放すと、枠を返す）
+struct ThreadSlot<'a> {
+    slots: &'a ThreadSlots,
+}
+
+impl Drop for ThreadSlot<'_> {
+    fn drop(&mut self) {
+        self.slots.running.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl fmt::Debug for ShellMeshCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // 三角形の点の並びは大きいので出さない
@@ -340,8 +384,9 @@ impl ProductShell {
     }
 
     /// 許容弦誤差 `chord_tolerance` の B-rep の三角形を、置き場に残しているか（なければ、別のスレッドで作り始める。
-    /// 作っている間は、残していないとする。別のスレッドで作れなかった（panic した・スレッドを作れない）三角形は、
-    /// 別のスレッドでは作り直さずに、残しているとする。使うときに、そのスレッドで作る）
+    /// 作るスレッドの数が上限に達していれば、まだ始めない。作っている間・始めていない間は、残していないとする。
+    /// 別のスレッドで作れなかった（panic した・スレッドを作れない）三角形は、別のスレッドでは作り直さずに、残して
+    /// いるとする。使うときに、そのスレッドで作る）
     fn prepare_mesh(&self, chord_tolerance: f64, entity_id: EntityId) -> bool {
         let key = chord_tolerance.to_bits();
         let mut meshes = self.meshes.lock();
@@ -351,12 +396,17 @@ impl ProductShell {
         if meshes.building.contains(&key) {
             return false;
         }
+        let Some(slot) = SHELL_MESH_THREADS.take() else {
+            return false;
+        };
         let building = Building::start(&self.meshes, &mut meshes, key);
         drop(meshes);
         let (brep, face_ids) = (Arc::clone(&self.brep), self.face_ids.clone());
         let spawned = std::thread::Builder::new()
             .name("shell-mesh".to_string())
             .spawn(move || {
+                // 作り終えたら（panic しても）、枠を返す
+                let _slot = slot;
                 let mesh = building.build(&brep);
                 warn_untriangulated_faces(&mesh, &face_ids, entity_id);
             });
