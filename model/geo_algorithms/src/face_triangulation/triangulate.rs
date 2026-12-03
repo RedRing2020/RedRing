@@ -541,6 +541,20 @@ impl Mesh {
                     continue;
                 }
             }
+            // 足す点が既にある点なら、点を足しても三角形分割は変わらないので、受け入れる（境界の辺のそばで、(u, v) で
+            // 点がほぼ一直線に並び、面積のほとんどない三角形。辺の中点も重心も、その直線の上の既にある点になる）
+            if matches!(
+                self.cdt.locate(self.position(uv)),
+                PositionInTriangulation::OnVertex(_)
+            ) {
+                if self.deviation_from_base(surface, handles, centroid_vector, &deviations)
+                    > chord_tolerance
+                {
+                    self.boundary_deviation_accepted.insert(key);
+                }
+                self.accepted.insert(key);
+                continue;
+            }
             if seen.insert((uv.x().to_bits(), uv.y().to_bits())) {
                 points.push(uv);
             }
