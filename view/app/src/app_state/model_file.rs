@@ -43,12 +43,10 @@ const MODEL_FILE_EXTENSIONS: &[&str] = &["rrm", "RRM"];
 pub(crate) enum FileAction {
     /// 空の空間モデルにする
     New,
-    /// モデルファイルを選んで開く
+    /// モデルファイルを選んで開く（選んだファイルは `OpenPath` として開く）
     Open,
-    /// モデルファイル（ドロップしたファイル）を開く
+    /// モデルファイル（ドロップしたファイル・選んだファイル）を開く（保存していない変更は、開き始めるときに確かめる）
     OpenPath(PathBuf),
-    /// 選ぶ画面で選んだモデルファイルを開く（保存していない変更は、選ぶ前に確かめた）
-    OpenPicked(PathBuf),
     /// 開いたファイルに保存する（まだなければ、名前を付けて保存）
     Save,
     /// ファイルを選んで保存する
@@ -65,14 +63,12 @@ impl FileAction {
     /// 操作のコマンドの種類（実行中のコマンドの最中に来たときの、受け付け方を決める）
     fn command_kind(&self) -> DocumentCommandKind {
         match self {
-            Self::New | Self::Open => DocumentCommandKind::ReplaceModel,
+            Self::New => DocumentCommandKind::ReplaceModel,
             // 開いた後、表示用の三角形を別のスレッドで作る
-            Self::OpenPath(_) | Self::OpenPicked(_) => {
-                DocumentCommandKind::ReplaceModelInBackground
-            }
+            Self::OpenPath(_) => DocumentCommandKind::ReplaceModelInBackground,
             Self::Save | Self::SaveAs => DocumentCommandKind::SaveModel,
-            // ファイルを選ぶ画面を開くだけで、選んだファイルは `LoadPath` として読み込む
-            Self::Load => DocumentCommandKind::NoAccess,
+            // ファイルを選ぶ画面を開くだけで、選んだファイルは `OpenPath`・`LoadPath` として開く・読み込む
+            Self::Open | Self::Load => DocumentCommandKind::NoAccess,
             Self::LoadPath(path) if is_step_file(path) => {
                 DocumentCommandKind::ImportShapeInBackground
             }
@@ -199,7 +195,6 @@ impl AppState {
                     self.commands.finish(id);
                 }
             }
-            FileAction::OpenPicked(path) => self.start_model_open(id, path),
             action => {
                 self.run_file_action(action);
                 self.commands.finish(id);
@@ -219,13 +214,13 @@ impl AppState {
                     self.set_notice(Notice::ModelCreated);
                 }
             }
+            // 保存していない変更は、選んだファイルを開き始めるときに確かめる（確かめた後に、ほかの操作で空間
+            // モデルが変わらないように）
             FileAction::Open => {
-                if self.confirm_discard(&FileAction::Open) {
-                    let picking = self.model_file_dialog().pick_file();
-                    self.open_file_dialog(FileDialogPurpose::OpenModel, one_file(picking));
-                }
+                let picking = self.model_file_dialog().pick_file();
+                self.open_file_dialog(FileDialogPurpose::OpenModel, one_file(picking));
             }
-            FileAction::OpenPath(_) | FileAction::OpenPicked(_) => {
+            FileAction::OpenPath(_) => {
                 unreachable!("a model file is opened by a command that stays running")
             }
             FileAction::Save => {
@@ -452,14 +447,12 @@ mod tests {
     fn file_actions_are_commands_of_the_kind_of_what_they_touch() {
         let kind = |action: FileAction| action.command_kind();
         assert_eq!(kind(FileAction::New), DocumentCommandKind::ReplaceModel);
-        assert_eq!(kind(FileAction::Open), DocumentCommandKind::ReplaceModel);
+        assert_eq!(kind(FileAction::Open), DocumentCommandKind::NoAccess);
         // モデルファイルは、開いた後、表示用の三角形を別のスレッドで作る
-        for open in [FileAction::OpenPath, FileAction::OpenPicked] {
-            assert_eq!(
-                kind(open(PathBuf::from("a.rrm"))),
-                DocumentCommandKind::ReplaceModelInBackground
-            );
-        }
+        assert_eq!(
+            kind(FileAction::OpenPath(PathBuf::from("a.rrm"))),
+            DocumentCommandKind::ReplaceModelInBackground
+        );
         assert_eq!(kind(FileAction::Save), DocumentCommandKind::SaveModel);
         assert_eq!(kind(FileAction::SaveAs), DocumentCommandKind::SaveModel);
         assert_eq!(kind(FileAction::Load), DocumentCommandKind::NoAccess);
