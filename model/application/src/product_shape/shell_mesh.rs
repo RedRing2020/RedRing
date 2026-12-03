@@ -428,6 +428,22 @@ fn fold_over_poles(
             let previous = use_points[index - 1];
             for crossed in [pole, -pole] {
                 let (a, b) = (previous.uv.y() - crossed, from.uv.y() - crossed);
+                // 極にちょうど重なる点と、極を越えた点の間には、重なる点の極の反対側の表し方（u に π を足した点）を
+                // 足す（極を越えた点は、極の反対側に写すため）
+                let on_pole = match (a == 0.0, b == 0.0) {
+                    (true, false) if b * crossed > 0.0 => Some(previous.uv.x()),
+                    (false, true) if a * crossed > 0.0 => Some(from.uv.x()),
+                    _ => None,
+                };
+                if let Some(u) = on_pole {
+                    let (vertex, point) = pole_point(crossed);
+                    result.push(LoopPoint {
+                        vertex,
+                        uv: Point2D::new(u + std::f64::consts::PI, crossed),
+                        point,
+                    });
+                    continue;
+                }
                 if a * b >= 0.0 {
                     continue;
                 }

@@ -667,6 +667,52 @@ fn a_face_pinched_at_a_point_on_an_edge_is_split_at_that_point() {
     assert!((area - 10.0).abs() < 1e-9, "area {area}");
 }
 
+/// u の向きに高く山なりに曲がる曲面（z = 1000 u (1.5 − u)）
+struct TallArch;
+
+impl TriangulationSurface for TallArch {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, 1000.0 * u * (1.5 - u)))
+    }
+    fn normal_at(&self, u: f64, _v: f64) -> Option<Vector3D<f64>> {
+        Some(Vector3D::new(-1000.0 * (1.5 - 2.0 * u), 0.0, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.01), None)
+    }
+}
+
+#[test]
+fn a_reversed_part_wide_on_a_curved_surface_is_not_removed() {
+    // 2 本の辺が (2, 0) で交わる 8 の字。左の部分（u が 0 から 1.5、v が −10 から 10）は逆の向きで、曲面の上では
+    // 山を越えて広い（幅は約 10）が、面積ベクトルの和は、山の両側が打ち消し合い、平らな長方形の面積ほどしかない
+    let mut points = vec![(2.5, 0.5), (1.5, -0.5), (1.5, -10.0)];
+    points.extend(line((1.5, -10.0), (0.0, -10.0), 30).skip(1));
+    points.extend(line((0.0, -10.0), (0.0, 10.0), 1));
+    points.extend(line((0.0, 10.0), (1.5, 10.0), 30));
+    points.extend([
+        (1.5, 10.0),
+        (1.5, 0.5),
+        (2.5, -0.5),
+        (2.5, -10.0),
+        (6.0, -10.0),
+        (6.0, 10.0),
+        (2.5, 10.0),
+    ]);
+    let loops = vec![ring(0, points)];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &TallArch, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&TallArch, 0.5);
+    assert!(!region.crossing_edges().is_empty());
+}
+
 #[test]
 fn a_wide_crossing_is_not_removed() {
     // 2 つの稜線が、x = 10 の所で 1 だけ交わる

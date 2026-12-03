@@ -29,7 +29,8 @@
 //! 三角形は、どこまで分けても法線の向きが合わず、点を足し続けてしまうため。
 //!
 //! 頂点の数か繰り返しの回数の上限に届いたら、そこで点を足すのを終え、そこまでの三角形を、終えた理由と一緒に返す
-//! （`FaceTriangulation::stopped_by`）。どこで終えても、三角形は範囲の全体を覆う（点を 1 つ足すごとに、範囲の
+//! （`FaceTriangulation::stopped_by`）。足す点が既にある点で、点を足しても変わらない三角形が残ったときも、繰り返しの
+//! 上限に届いたときと同じく、足し終えていないとして返す（その三角形は、点を足さずに受け入れる）。どこで終えても、三角形は範囲の全体を覆う（点を 1 つ足すごとに、範囲の
 //! 全体の三角形分割になっているため）。初めの格子の点の数が上限を超えるときは、上限に収まる粗い格子を置いて終える
 //! （その後の細分化には入らない。頂点の数は、すでに上限の近くにあるため）。上限で終えた三角形には、許容弦誤差か
 //! 法線の角の上限を超える三角形（曲面に垂直に立つ三角形を含む）が残りうる。
@@ -83,6 +84,7 @@ impl FaceRegion {
             edge_deviations: HashMap::new(),
             accepted: HashSet::new(),
             boundary_deviation_accepted: HashSet::new(),
+            unrefinable: HashSet::new(),
         };
         for &uv in &self.added {
             mesh.added.push(AddedPoint {
@@ -163,6 +165,7 @@ impl FaceRegion {
             }
         }
         let mut boundary_deviation_accepted = false;
+        let mut unrefinable = false;
         let triangles = inside_faces(&mesh.cdt)
             .into_iter()
             .map(|face| {
@@ -174,10 +177,15 @@ impl FaceRegion {
                 let mut key = handles;
                 key.sort_unstable();
                 boundary_deviation_accepted |= mesh.boundary_deviation_accepted.contains(&key);
+                unrefinable |= mesh.unrefinable.contains(&key);
                 handles.map(|index| mesh.vertices[index].vertex)
             })
             .filter(|[a, b, c]| a != b && b != c && c != a)
             .collect();
+        // 点を足しても変わらないので受け入れた三角形が残れば、許容弦誤差と法線の角の上限を守るまで足し終えていない
+        if stopped_by.is_none() && unrefinable {
+            stopped_by = Some(FaceTriangulationError::NotConverged);
+        }
         Ok(FaceTriangulation {
             added: mesh.added,
             triangles,
@@ -215,6 +223,9 @@ struct Mesh {
     accepted: HashSet<[usize; 3]>,
     /// `accepted` のうち、許容弦誤差を超える離れを、境界の点か制約の辺の離れのために受け入れた三角形
     boundary_deviation_accepted: HashSet<[usize; 3]>,
+    /// `accepted` のうち、許容弦誤差か法線の角の上限を超えるが、足す点が既にある点で、点を足しても変わらないので
+    /// 受け入れた三角形
+    unrefinable: HashSet<[usize; 3]>,
 }
 
 impl Mesh {
@@ -361,6 +372,10 @@ impl Mesh {
         (spacing_u, count_u): (&GridSpacing, usize),
         (spacing_v, count_v): (&GridSpacing, usize),
     ) -> Vec<Point2D<f64>> {
+        // 区間が 1 つ以下の向きには内側の線がなく、内側の点もない（もう一方の向きの線を作らない）
+        if count_u < 2 || count_v < 2 {
+            return Vec::new();
+        }
         let inside: HashSet<FixedFaceHandle<InnerTag>> =
             inside_faces(&self.cdt).into_iter().collect();
         let (lines_u, lines_v) = (spacing_u.lines(count_u), spacing_v.lines(count_v));
@@ -572,17 +587,14 @@ impl Mesh {
                     continue;
                 }
             }
-            // 足す点が既にある点なら、点を足しても三角形分割は変わらないので、受け入れる（境界の辺のそばで、(u, v) で
-            // 点がほぼ一直線に並び、面積のほとんどない三角形。辺の中点も重心も、その直線の上の既にある点になる）
+            // 足す点が既にある点なら、点を足しても三角形分割は変わらないので、点を足さずに受け入れ、足し終えていない
+            // 三角形とする（境界の辺のそばで、(u, v) で点がほぼ一直線に並び、面積のほとんどない三角形。辺の中点も
+            // 重心も、その直線の上の既にある点になる）
             if matches!(
                 self.cdt.locate(self.position(uv)),
                 PositionInTriangulation::OnVertex(_)
             ) {
-                if self.deviation_from_base(surface, handles, centroid_vector, &deviations)
-                    > chord_tolerance
-                {
-                    self.boundary_deviation_accepted.insert(key);
-                }
+                self.unrefinable.insert(key);
                 self.accepted.insert(key);
                 continue;
             }

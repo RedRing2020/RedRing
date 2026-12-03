@@ -358,3 +358,30 @@ fn a_sphere_face_whose_edge_passes_over_the_pole_is_triangulated() {
         "area {area}, expected {expected}"
     );
 }
+
+#[test]
+fn a_point_exactly_on_the_pole_gets_its_other_side_before_the_points_beyond() {
+    // 経線の上で、2 つ目の点が北極にちょうど重なり、3 つ目の点が極を越える
+    let pole = std::f64::consts::FRAC_PI_2;
+    let at = |vertex: usize, v: f64| LoopPoint {
+        vertex,
+        uv: Point2D::new(0.5, v),
+        point: Point3D::new(0.0, 0.0, 0.0),
+    };
+    let points = [at(0, pole - 0.2), at(1, pole), at(2, pole + 0.2)];
+    let folded = fold_over_poles(&points, |_| (9, Point3D::new(0.0, 0.0, 10.0)));
+    let uv: Vec<(usize, f64, f64)> = folded
+        .iter()
+        .map(|point| (point.vertex, point.uv.x(), point.uv.y()))
+        .collect();
+    // 極に重なる点の後に、その極の反対側の表し方の点（極の点）を置き、極を越えた点は反対側に写す
+    assert_eq!(
+        uv,
+        vec![
+            (0, 0.5, pole - 0.2),
+            (1, 0.5, pole),
+            (9, 0.5 + PI, pole),
+            (2, 0.5 + PI, PI - (pole + 0.2)),
+        ]
+    );
+}

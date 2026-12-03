@@ -6,7 +6,7 @@
 //! 向きの刻みで点を置き、左右で同じ頂点にする。v の向きにまわるループ（トーラスの管のまわり）は、u と v を入れ
 //! 替えて同じように扱う。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use analysis::consts::numerical::POLE_PARAMETER_TOLERANCE;
 use geo_contracts::default_parallel_cross_error_tolerance;
@@ -190,7 +190,7 @@ impl FaceRegion {
     /// 多角形の辺の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てた部分の境界の点は、この面の
     /// 三角形の頂点にならない（隣の面とは、捨てた部分の幅の程度で離れる）。
     pub fn remove_thin_crossings(&mut self, surface: &impl TriangulationSurface, max_width: f64) {
-        let mut kept: Vec<[[FaceVertex; 2]; 2]> = Vec::new();
+        let mut kept: HashSet<[[FaceVertex; 2]; 2]> = HashSet::new();
         let limit = self.polygons.iter().map(Vec::len).sum::<usize>();
         for _ in 0..limit {
             let edges = self.edges();
@@ -204,7 +204,7 @@ impl FaceRegion {
                 return;
             };
             if !self.split_at_crossing(&edges[first], &edges[second], surface, max_width) {
-                kept.push(pair);
+                kept.insert(pair);
             }
         }
     }
@@ -298,8 +298,14 @@ impl FaceRegion {
             / 2.0
     }
 
-    /// 多角形の 3 次元の平均の幅（面積の 2 倍を周の長さで割った値。面積は、点の 3 次元の多角形の面積ベクトルの長さ）。
-    /// 点を曲面に写せなければ `None`
+    /// 多角形の 3 次元の平均の幅（面積の 2 倍を周の長さで割った値）。点を曲面に写せない、点の法線が決まらない、
+    /// 法線の向きが最初の点の法線から直角以上に変わる多角形は `None`（幅を小さく見ずには決められない）
+    ///
+    /// 面積は、点の 3 次元の多角形の面積ベクトルの長さを、点の法線と最初の点の法線のなす角の最大 θ の cos で割った
+    /// 値とする。曲がった面の上の多角形では、面積ベクトルの和の、向きの違う部分が打ち消し合う。面積ベクトルの和の
+    /// 長さは、最初の点の法線の向きの成分より短くなく、その成分は、法線が θ 以内で変わる面の面積の cos θ 倍より
+    /// 小さくないので、cos θ で割った値は、面積より小さくならない（法線は点でだけ測る）。点の間の小さな凹凸は、
+    /// 面積ベクトルの和で打ち消し合ったままにする（凹凸を足し合わせると、細い部分の面積を大きく見るため）。
     fn mean_width(
         &self,
         polygon: &[RegionPoint],
@@ -312,6 +318,21 @@ impl FaceRegion {
                 FaceVertex::Added(_) => surface.point_at(point.uv.x(), point.uv.y()),
             })
             .collect::<Option<Vec<Point3D<f64>>>>()?;
+        let normals = polygon
+            .iter()
+            .map(|point| {
+                let normal = surface.normal_at(point.uv.x(), point.uv.y())?;
+                let length = normal.length();
+                (length.is_finite() && length > 0.0).then(|| normal * (1.0 / length))
+            })
+            .collect::<Option<Vec<crate::Vector3D<f64>>>>()?;
+        let cos = normals
+            .iter()
+            .map(|normal| normal.dot(normals[0]))
+            .fold(1.0_f64, f64::min);
+        if cos <= 0.0 {
+            return None;
+        }
         let origin = points[0];
         let mut area = crate::Vector3D::new(0.0, 0.0, 0.0);
         let mut perimeter = 0.0;
@@ -321,7 +342,7 @@ impl FaceRegion {
             perimeter += a.distance_to(b);
         }
         let width = if perimeter > 0.0 {
-            area.length() / perimeter
+            area.length() / cos / perimeter
         } else {
             0.0
         };
@@ -398,12 +419,12 @@ fn intersection(p: Segment, q: Segment) -> Option<(f64, f64)> {
     (point.0.is_finite() && point.1.is_finite()).then_some(point)
 }
 
-/// 閉じた多角形 `points` から、前の点（最初の点は最後の点）と同じ点を除いたもの
+/// 閉じた多角形 `points` から、前の点（最初の点は最後の点）と同じ点（頂点と (u, v) の両方が同じ点）を除いたもの
+///
+/// 極の線の上には、同じ極の頂点が違う u で並ぶので、頂点だけでは同じ点としない。
 fn without_repeats(mut points: Vec<RegionPoint>) -> Vec<RegionPoint> {
-    points.dedup_by(|point, previous| point.vertex == previous.vertex);
-    if points.len() > 1
-        && points.first().map(|point| point.vertex) == points.last().map(|point| point.vertex)
-    {
+    points.dedup();
+    if points.len() > 1 && points.first() == points.last() {
         points.pop();
     }
     points
