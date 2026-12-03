@@ -29,7 +29,7 @@ pub use curve_discretization::{
 
 pub use face_triangulation::{
     AddedPoint, FaceRegion, FaceTriangulation, FaceTriangulationError, FaceTriangulationSettings,
-    FaceVertex, LoopPoint, TriangulationSurface,
+    FaceVertex, LocalSteps, LoopPoint, TriangulationSurface,
 };
 pub use mesh_adjacency::{TriangleMeshAdjacency, TriangleMeshEdge, TriangleMeshOrientation};
 pub use mesh_concatenation::concatenate_triangle_meshes;

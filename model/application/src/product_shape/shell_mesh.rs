@@ -17,8 +17,8 @@ use std::fmt;
 
 use geo_algorithms::{
     Angle, CurveDiscretizationError, CurveDiscretizationSettings, CurvePoint, DiscretizableCurve,
-    FaceRegion, FaceTriangulationError, FaceTriangulationSettings, FaceVertex, LoopPoint, Point2D,
-    Point3D, TriangulationSurface, Vector3D, chord_angle_step,
+    FaceRegion, FaceTriangulationError, FaceTriangulationSettings, FaceVertex, LocalSteps,
+    LoopPoint, Point2D, Point3D, TriangulationSurface, Vector3D, chord_angle_step,
 };
 use geo_contracts::{
     ConicalSurface3DProperties, CylindricalSurface3DProperties, NurbsSurface3DProperties,
@@ -597,6 +597,8 @@ struct FaceSurface<'a> {
 
 /// NURBS 曲面・押し出しの面の面の (u, v) の範囲に格子で点を取って測った、u・v の向きの曲がり（設計書 6.3）
 struct BendMeasure {
+    /// 面の (u, v) の範囲の小さい側の端
+    low: (f64, f64),
     /// 面の (u, v) の範囲の幅
     spans: (f64, f64),
     /// u・v の向きの、測った点ごとの曲がり（曲がっていない点は除く）
@@ -613,6 +615,29 @@ struct Bend {
     length: f64,
     /// 曲がりを測った 3 点の、パラメータの幅
     width: f64,
+    /// 曲がりを測った点の、その向きの格子の位置（1 から `MEASURE_SEGMENTS` − 1）
+    position: usize,
+}
+
+impl Bend {
+    /// 許容弦誤差と角度の上限から決まる、この点の刻み（パラメータの幅。曲がっていないとみなす点は `None`）
+    ///
+    /// 測った 3 点を結ぶ長さが許容弦誤差の 2 倍以下の点は、その 3 点のパラメータの幅より細かい刻みを求めない。
+    /// 長さ `L` の曲線は、その中のどの弦からも `L / 2` より離れないことからの目安（測るのは 3 点を結ぶ折れ線で、
+    /// 3 点の間で曲線が大きく曲がれば、曲線の長さはそれより長い）。許容弦誤差は、三角形分割の細分化で守る。つぶれて
+    /// 1 点になる辺（制御点の列が 1 点に集まる辺）の上の点では、u か v の向きの線の長さがほぼ 0 で、曲がりの半径が
+    /// 丸め誤差で決まる小さな値になり、面の全体の刻みを極端に細かくするため。
+    fn step(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> Option<f64> {
+        let step =
+            chord_angle_step(self.radius, chord_tolerance, max_angle) * self.radius / self.speed;
+        let step = if self.length <= 2.0 * chord_tolerance {
+            step.max(self.width)
+        } else {
+            step
+        };
+        // 半径が許容弦誤差に比べて大きすぎて角の刻みが 0 になる点は、曲がっていない点とみなす
+        (step.is_finite() && step > 0.0).then_some(step)
+    }
 }
 
 /// 面の曲がりを測る格子の、u・v の向きの区間の数
@@ -671,6 +696,7 @@ impl BendMeasure {
                             speed,
                             length,
                             width: 2.0 * step,
+                            position,
                         });
                     }
                 }
@@ -681,40 +707,55 @@ impl BendMeasure {
         let (speed_v, bends_v) = measure(false)?;
         // u か v の向きの長さがない面（線や点につぶれた面）は、測れないとする
         (speed_u > 0.0 && speed_v > 0.0).then_some(Self {
+            low,
             spans,
             bends: (bends_u, bends_v),
         })
     }
 
-    /// 許容弦誤差と角度の上限から決まる u・v の刻み（測った点ごとの角の刻みを、パラメータの幅にした最小。曲がらな
-    /// ければ範囲の幅）
-    ///
-    /// 測った 3 点を結ぶ長さが許容弦誤差の 2 倍以下の点は、その 3 点のパラメータの幅より細かい刻みを求めない。
-    /// 長さ `L` の曲線は、その中のどの弦からも `L / 2` より離れないことからの目安（測るのは 3 点を結ぶ折れ線で、
-    /// 3 点の間で曲線が大きく曲がれば、曲線の長さはそれより長い）。許容弦誤差は、三角形分割の細分化で守る。つぶれて
-    /// 1 点になる辺（制御点の列が 1 点に集まる辺）の上の点では、u か v の向きの線の長さがほぼ 0 で、曲がりの半径が
-    /// 丸め誤差で決まる小さな値になり、面の全体の刻みを極端に細かくするため。
+    /// 許容弦誤差と角度の上限から決まる u・v の刻み（測った点ごとの刻み（[`Bend::step`]）の最小。曲がらなければ
+    /// 範囲の幅）
     fn steps(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> (f64, f64) {
         let step = |bends: &[Bend], span: f64| {
             bends
                 .iter()
-                .map(|bend| {
-                    let step = chord_angle_step(bend.radius, chord_tolerance, max_angle)
-                        * bend.radius
-                        / bend.speed;
-                    if bend.length <= 2.0 * chord_tolerance {
-                        step.max(bend.width)
-                    } else {
-                        step
-                    }
-                })
-                // 半径が許容弦誤差に比べて大きすぎて角の刻みが 0 になる点は、曲がっていない点とみなす
-                .filter(|step| step.is_finite() && *step > 0.0)
+                .filter_map(|bend| bend.step(chord_tolerance, max_angle))
                 .fold(span, f64::min)
         };
         (
             step(&self.bends.0, self.spans.0),
             step(&self.bends.1, self.spans.1),
+        )
+    }
+
+    /// 許容弦誤差と角度の上限から決まる、u・v の向きの場所ごとの刻み（(u か v の値, その値からの刻み) を値の順に）
+    ///
+    /// 測った格子のその向きの位置ごとに、測った点の刻みの最小をとる（曲がらなければ範囲の幅）。隣り合う 2 つの
+    /// 位置の間は、両方の刻みの小さいほうとし、範囲の端から初めの位置まで（最後の位置から端まで）は、その位置の
+    /// 刻みとする。刻みの最小は [`BendMeasure::steps`] と同じになる。
+    fn local_steps(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> LocalSteps {
+        let pieces = |bends: &[Bend], low: f64, span: f64| {
+            let mut at = [span; MEASURE_SEGMENTS + 1];
+            for bend in bends {
+                if let Some(step) = bend.step(chord_tolerance, max_angle) {
+                    at[bend.position] = at[bend.position].min(step);
+                }
+            }
+            let width = span / MEASURE_SEGMENTS as f64;
+            (0..MEASURE_SEGMENTS)
+                .map(|segment| {
+                    // 区間の両端の位置（範囲の端の区間は、内側の端の位置だけ）
+                    let near = segment.max(1)..=(segment + 1).min(MEASURE_SEGMENTS - 1);
+                    (
+                        low + width * segment as f64,
+                        at[near].iter().copied().fold(span, f64::min),
+                    )
+                })
+                .collect()
+        };
+        (
+            pieces(&self.bends.0, self.low.0, self.spans.0),
+            pieces(&self.bends.1, self.low.1, self.spans.1),
         )
     }
 }
@@ -809,6 +850,14 @@ impl TriangulationSurface for FaceSurface<'_> {
                 step(torus.minor_radius()),
             ),
         }
+    }
+
+    fn local_steps(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> LocalSteps {
+        self.measure
+            .as_ref()
+            .map_or((Vec::new(), Vec::new()), |measure| {
+                measure.local_steps(chord_tolerance, max_angle)
+            })
     }
 }
 

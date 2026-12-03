@@ -73,6 +73,7 @@ impl FaceRegion {
         let surface = &blended;
         let scale = self.scale;
         let steps = super::checked_steps(surface, settings)?;
+        let local_steps = super::checked_local_steps(surface, settings)?;
         let mut mesh = Mesh {
             cdt: Cdt::new(),
             vertices: Vec::new(),
@@ -140,7 +141,7 @@ impl FaceRegion {
                 }
             }
         }
-        let (grid, coarse) = mesh.grid_points(steps)?;
+        let (grid, coarse) = mesh.grid_points(steps, &local_steps)?;
         for uv in grid {
             mesh.insert(surface, uv, None)?;
         }
@@ -292,17 +293,20 @@ impl Mesh {
     /// u・v の両方に刻みのある曲面で、範囲の内側に刻みの格子で置く点の (u, v) と、格子を粗くしたか。境界の点と
     /// 制約の辺から、格子の間隔の半分より近い点は置かない（細い三角形を避けるため）
     ///
-    /// 刻みの格子で置く点の数が、頂点の数の上限までの残りを超えるときは、u・v の区間の数を減らし
+    /// 格子は、面の全体を刻み `steps` の間隔にする。その点の数が、頂点の数の上限までの残りを超えるときは、場所ごとの
+    /// 間隔 `local_steps`（u・v の向き。空の向きは `steps`。[`GridSpacing`]）の格子にする（面の一部だけが急に
+    /// 曲がる大きな面で、平らな所まで細かくしない。いつも場所ごとの間隔にしないのは、急に曲がり方の変わる所で、
+    /// 細分化が繰り返しの上限まで点を足し続ける面があるため）。それも超えるときは、u・v の区間の数を減らし
     /// （[`coarse_grid_counts`]）、残りに収まる粗い格子を、範囲の全体に置く（刻みの格子を途中まで置くと、範囲の
     /// 一部にだけ点が並ぶため）。
     fn grid_points(
         &self,
         steps: (Option<f64>, Option<f64>),
+        local_steps: &super::LocalSteps,
     ) -> Result<(Vec<Point2D<f64>>, bool), FaceTriangulationError> {
         let (Some(step_u), Some(step_v)) = steps else {
             return Ok((Vec::new(), false));
         };
-        let steps = (step_u, step_v);
         let (low, high) = self.vertices.iter().fold(
             (
                 (f64::INFINITY, f64::INFINITY),
@@ -315,48 +319,75 @@ impl Mesh {
                 )
             },
         );
-        let count_u = ((high.0 - low.0) / step_u).ceil();
-        let count_v = ((high.1 - low.1) / step_v).ceil();
-        if !(count_u.is_finite() && count_v.is_finite()) {
-            return Err(FaceTriangulationError::TooManyPoints);
-        }
         let room = self.max_points.saturating_sub(self.vertices.len());
-        // 内側の格子の点の数（区間の数から 1 を引いた数の積）が上限を超える格子は、点を並べずに粗くする。超えない
-        // 格子は、境界の近くと範囲の外の点を除いた実際の点の数で、残りに収まるかを見る
-        let candidates = (count_u - 1.0).max(0.0) * (count_v - 1.0).max(0.0);
-        if candidates <= self.max_points as f64 {
-            let points =
-                self.grid_points_at(low, high, steps, (count_u as usize, count_v as usize));
-            if points.len() <= room {
-                return Ok((points, false));
+        let mut counts = (0.0, 0.0);
+        let mut spacings = None;
+        for local in [&(Vec::new(), Vec::new()), local_steps] {
+            if spacings.is_some() && local.0.is_empty() && local.1.is_empty() {
+                break;
             }
+            let spacing_u = GridSpacing::new(low.0, high.0, step_u, &local.0);
+            let spacing_v = GridSpacing::new(low.1, high.1, step_v, &local.1);
+            counts = (spacing_u.count().ceil(), spacing_v.count().ceil());
+            if !(counts.0.is_finite() && counts.1.is_finite()) {
+                return Err(FaceTriangulationError::TooManyPoints);
+            }
+            // 内側の格子の点の数（区間の数から 1 を引いた数の積）が上限を超える格子は、点を並べない。超えない
+            // 格子は、境界の近くと範囲の外の点を除いた実際の点の数で、残りに収まるかを見る
+            let candidates = (counts.0 - 1.0).max(0.0) * (counts.1 - 1.0).max(0.0);
+            if candidates <= self.max_points as f64 {
+                let points = self.grid_points_at(
+                    (&spacing_u, counts.0 as usize),
+                    (&spacing_v, counts.1 as usize),
+                );
+                if points.len() <= room {
+                    return Ok((points, false));
+                }
+            }
+            spacings = Some((spacing_u, spacing_v));
         }
-        let counts = coarse_grid_counts((count_u, count_v), room as f64);
-        Ok((self.grid_points_at(low, high, steps, counts), true))
+        let (spacing_u, spacing_v) = spacings.expect("the grid spacing was tried");
+        let (count_u, count_v) = coarse_grid_counts(counts, room as f64);
+        Ok((
+            self.grid_points_at((&spacing_u, count_u), (&spacing_v, count_v)),
+            true,
+        ))
     }
 
-    /// (u, v) の範囲 `low`〜`high` を、u・v の向きに `counts` の区間に分けた格子の、範囲の内側の点（`steps` は
-    /// 曲面の刻みから決めた間隔）
+    /// u・v の向きの間隔の区間を、それぞれ数 `count_u`・`count_v` に分けた格子（[`GridSpacing::lines`]）の、範囲の
+    /// 内側の点
     fn grid_points_at(
         &self,
-        low: (f64, f64),
-        high: (f64, f64),
-        (step_u, step_v): (f64, f64),
-        (count_u, count_v): (usize, usize),
+        (spacing_u, count_u): (&GridSpacing, usize),
+        (spacing_v, count_v): (&GridSpacing, usize),
     ) -> Vec<Point2D<f64>> {
         let inside: HashSet<FixedFaceHandle<InnerTag>> =
             inside_faces(&self.cdt).into_iter().collect();
-        // 格子の間隔（粗くした格子では、刻みより広い）
-        let spacing_u = step_u.max((high.0 - low.0) / count_u as f64);
-        let spacing_v = step_v.max((high.1 - low.1) / count_v as f64);
-        let clearance = 0.5 * (spacing_u * self.scale.0).min(spacing_v * self.scale.1);
+        let (lines_u, lines_v) = (spacing_u.lines(count_u), spacing_v.lines(count_v));
+        // 線のまわりの格子の間隔（三角形分割の座標）。両隣の線との間の小さいほうと、その場所の間隔の大きいほう
+        // （粗くした格子では、間隔より広い）
+        let widths = |spacing: &GridSpacing, lines: &[f64], scale: f64| -> Vec<f64> {
+            (0..lines.len())
+                .map(|index| {
+                    let gap = match (index.checked_sub(1), lines.get(index + 1)) {
+                        (Some(before), Some(after)) => {
+                            (lines[index] - lines[before]).min(after - lines[index])
+                        }
+                        _ => 0.0,
+                    };
+                    gap.max(spacing.step_at(lines[index])) * scale
+                })
+                .collect()
+        };
+        let (widths_u, widths_v) = (
+            widths(spacing_u, &lines_u, self.scale.0),
+            widths(spacing_v, &lines_v, self.scale.1),
+        );
         let mut points = Vec::new();
-        for i in 1..count_u {
-            for j in 1..count_v {
-                let uv = Point2D::new(
-                    low.0 + (high.0 - low.0) * i as f64 / count_u as f64,
-                    low.1 + (high.1 - low.1) * j as f64 / count_v as f64,
-                );
+        for i in 1..lines_u.len().saturating_sub(1) {
+            for j in 1..lines_v.len().saturating_sub(1) {
+                let uv = Point2D::new(lines_u[i], lines_v[j]);
+                let clearance = 0.5 * widths_u[i].min(widths_v[j]);
                 let position = self.position(uv);
                 // 点が三角形の辺の上にあれば（格子の点は、境界の点と同じ u・v の線に並ぶので、境界の点を結ぶ辺の上に
                 // よく載る）、その辺の両側の三角形のうち、範囲の内側のほうで見る。制約の辺の上の点は置かない
@@ -671,6 +702,88 @@ fn distance_to_segment(point: Point3D<f64>, start: Point3D<f64>, end: Point3D<f6
 ///
 /// 同じ比で減らす。ただし、内側に点のある向き（区間が 2 つ以上）は、2 つより少なくしない（内側の点の列をなくさない
 /// ため）。それで積が `room` を超えれば、区間の多いほうの向きを、収まるまで減らす。
+/// 格子の 1 つの向きの、場所ごとの間隔（区間 `low`〜`high` を、間隔の決まった小区間に分けたもの）
+struct GridSpacing {
+    low: f64,
+    high: f64,
+    /// 小区間（始め・終わり・間隔）。値の小さい順
+    pieces: Vec<(f64, f64, f64)>,
+}
+
+impl GridSpacing {
+    /// 区間 `low`〜`high` の間隔（場所ごとの間隔 `local`（(値, その値からの間隔) を値の順に）。空なら、全体で `step`）
+    fn new(low: f64, high: f64, step: f64, local: &[(f64, f64)]) -> Self {
+        let pieces = if local.is_empty() {
+            vec![(low, high, step)]
+        } else {
+            (0..local.len())
+                .filter_map(|index| {
+                    let start = if index == 0 {
+                        low
+                    } else {
+                        local[index].0.max(low)
+                    };
+                    let end = local.get(index + 1).map_or(high, |next| next.0.min(high));
+                    (end > start).then_some((start, end, local[index].1))
+                })
+                .collect()
+        };
+        Self { low, high, pieces }
+    }
+
+    /// 値 `value` の場所の間隔（区間の外は、近い端の間隔）
+    fn step_at(&self, value: f64) -> f64 {
+        self.pieces
+            .iter()
+            .find(|(_, end, _)| value < *end)
+            .or(self.pieces.last())
+            .map_or(f64::INFINITY, |(_, _, step)| *step)
+    }
+
+    /// 区間を間隔で割った長さの和（区間の数の目安）
+    fn count(&self) -> f64 {
+        self.pieces
+            .iter()
+            .map(|(start, end, step)| (end - start) / step)
+            .sum()
+    }
+
+    /// 間隔で割った長さが等しくなるように、区間を `count` に分けた線の位置（両端を含む）
+    fn lines(&self, count: usize) -> Vec<f64> {
+        let count = count.max(1);
+        if let [(low, high, _)] = self.pieces[..] {
+            // 間隔が 1 つなら、等しい間隔
+            return (0..=count)
+                .map(|index| match index {
+                    0 => self.low,
+                    _ if index == count => self.high,
+                    _ => low + (high - low) * index as f64 / count as f64,
+                })
+                .collect();
+        }
+        let total = self.count();
+        let mut lines = Vec::with_capacity(count + 1);
+        lines.push(self.low);
+        let mut pieces = self.pieces.iter();
+        let mut piece = pieces.next();
+        let mut before = 0.0;
+        for index in 1..count {
+            let target = total * index as f64 / count as f64;
+            while let Some(&(start, end, step)) = piece {
+                let length = (end - start) / step;
+                if before + length >= target {
+                    lines.push(start + (target - before) * step);
+                    break;
+                }
+                before += length;
+                piece = pieces.next();
+            }
+        }
+        lines.push(self.high);
+        lines
+    }
+}
+
 pub(super) fn coarse_grid_counts(counts: (f64, f64), room: f64) -> (usize, usize) {
     let ratio = (room / (counts.0 * counts.1)).sqrt();
     let reduced = |count: f64| (count * ratio).floor().clamp(count.min(2.0), count);

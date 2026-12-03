@@ -1536,3 +1536,72 @@ fn inside_points_near_an_offset_boundary_follow_the_boundary() {
         }
     }
 }
+
+/// 平面に、u の向きの刻みを、u が 0.5〜0.51 の帯だけ細かく（0.001）、ほかは粗く（0.1）返す曲面（v の向きの刻みは
+/// 0.01）。面の全体の刻みは、細かい帯の刻み
+struct NarrowBend;
+
+impl TriangulationSurface for NarrowBend {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Plane.point_at(u, v)
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        Plane.normal_at(u, v)
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.001), Some(0.01))
+    }
+    fn local_steps(&self, _: f64, _: Angle<f64>) -> LocalSteps {
+        (vec![(0.0, 0.1), (0.5, 0.001), (0.51, 0.1)], Vec::new())
+    }
+}
+
+impl TestSurface for NarrowBend {
+    fn distance(&self, point: Point3D<f64>) -> f64 {
+        Plane.distance(point)
+    }
+    fn normal(&self, point: Point3D<f64>) -> Vector3D<f64> {
+        Plane.normal(point)
+    }
+}
+
+#[test]
+fn a_grid_over_the_point_limit_follows_the_local_steps() {
+    // 面の全体の刻みの格子（u に約 1,490 列・v に約 149 行）は、頂点の数の上限（20,000）を超える。場所ごとの刻みの
+    // 格子は、細かい帯にだけ列を詰め（帯に約 15 列、ほかに約 15 列）、上限に収まるので、粗くしない
+    let settings = FaceTriangulationSettings {
+        max_points: 20_000,
+        ..settings(0.001)
+    };
+    let loops = [rectangle(0, (0.0, 0.0), (1.0, 1.0), 4, false)];
+    let result = region(&loops, &NarrowBend, &settings)
+        .unwrap()
+        .triangulate(&NarrowBend, &settings)
+        .unwrap();
+    assert_eq!(result.stopped_by, None);
+    check(&loops, &result, &NarrowBend, 0.001);
+    let columns = |from: f64, to: f64| {
+        let mut columns: Vec<f64> = result
+            .added
+            .iter()
+            .map(|point| point.uv.x())
+            .filter(|&u| from < u && u < to)
+            .collect();
+        columns.sort_by(f64::total_cmp);
+        columns.dedup();
+        columns.len()
+    };
+    // 帯の幅 0.01 に、間隔 0.001 × 0.67 ほどで 14 列ほど。帯の外の幅 0.99 には、間隔 0.1 × 0.67 ほどで 14 列ほど
+    assert!(
+        (10..=20).contains(&columns(0.5, 0.51)),
+        "{}",
+        columns(0.5, 0.51)
+    );
+    assert!(columns(0.0, 0.5) + columns(0.51, 1.0) <= 20);
+}
