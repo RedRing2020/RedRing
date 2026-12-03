@@ -4,7 +4,8 @@ use std::f64::consts::PI;
 use super::*;
 use crate::product_shape::test_fixtures::{
     BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep, extruded_arch_brep,
-    extruded_ellipse_brep, plate_with_hole_brep, seamed_sphere_brep, sphere_brep, torus_brep,
+    extruded_ellipse_brep, plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
+    torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -320,4 +321,13 @@ fn a_nurbs_side_collapsed_to_a_point_does_not_make_the_grid_fine() {
             );
         }
     }
+}
+
+#[test]
+fn a_face_whose_loop_has_no_area_has_no_triangles() {
+    // 2 本の直線の稜線は、点に分けると両端だけになり、弦が重なる（面積のないループ）
+    let mesh = triangulate_brep(&sliver_face_brep(), 0.01);
+    let face = mesh.face_within_tolerance(0).unwrap();
+    assert!(face.triangles.is_empty());
+    assert!(face.vertices.is_empty());
 }

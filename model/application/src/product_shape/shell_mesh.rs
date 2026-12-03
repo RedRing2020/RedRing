@@ -285,7 +285,8 @@ struct Prepared<'a> {
     face: FaceIndex,
     surface: FaceSurface<'a>,
     loops: Vec<Vec<LoopPoint>>,
-    region: FaceRegion,
+    /// 切れ目を入れた範囲（面のどのループも面積のないループなら `None`。三角形を持たない）
+    region: Option<FaceRegion>,
     /// 交わる (u, v) の多角形の辺（境界の点の番号の組）
     crossing: Vec<[usize; 2]>,
 }
@@ -356,12 +357,22 @@ fn prepare_face<'a>(
         if !brep.face(face).same_sense() {
             loop_points.reverse();
         }
-        loops.push(loop_points);
+        // 点が 3 つより少ないループは、同じ 2 点を結ぶ弦を行って戻る、面積のないループ（どの稜線も、点に分けると
+        // 両端だけになり、弦が重なる）なので除く
+        if loop_points.len() >= 3 {
+            loops.push(loop_points);
+        }
     }
     let surface = FaceSurface::new(surface, &loops);
-    let region =
-        FaceRegion::new(&loops, &surface, settings).map_err(ShellFaceError::Triangulation)?;
-    let crossing = region.crossing_edges();
+    // どのループも面積のない面は、三角形を持たない（ループのない面は、閉じた曲面の全体）
+    let region = if loops.is_empty() && !brep.face(face).loops().is_empty() {
+        None
+    } else {
+        Some(FaceRegion::new(&loops, &surface, settings).map_err(ShellFaceError::Triangulation)?)
+    };
+    let crossing = region
+        .as_ref()
+        .map_or_else(Vec::new, FaceRegion::crossing_edges);
     Ok(Prepared {
         face,
         surface,
@@ -384,6 +395,15 @@ impl Prepared<'_> {
         settings: &FaceTriangulationSettings,
         points: &mut Points,
     ) -> Result<FaceMesh, ShellFaceError> {
+        let Some(region) = self.region.as_mut() else {
+            return Ok(FaceMesh {
+                vertices: Vec::new(),
+                normals: Vec::new(),
+                triangles: Vec::new(),
+                stopped_by: None,
+                boundary_deviation_accepted: false,
+            });
+        };
         if !self.crossing.is_empty() {
             // 稜線を分け直しても交わる所のうち、稜線が接する所で、稜線の許容誤差と点の間の弦のずれの中で交わった
             // 細い部分を捨てる
@@ -394,14 +414,12 @@ impl Prepared<'_> {
                 .flat_map(|&loop_index| brep.face_loop(loop_index).uses())
                 .map(|edge_use| brep.edge(edge_use.edge).tolerance())
                 .fold(0.0_f64, f64::max);
-            self.region
-                .remove_thin_crossings(&self.surface, edge_tolerance + settings.chord_tolerance);
-            if !self.region.crossing_edges().is_empty() {
+            region.remove_thin_crossings(&self.surface, edge_tolerance + settings.chord_tolerance);
+            if !region.crossing_edges().is_empty() {
                 return Err(ShellFaceError::Crossing);
             }
         }
-        let triangulation = self
-            .region
+        let triangulation = region
             .triangulate(&self.surface, settings)
             .map_err(ShellFaceError::Triangulation)?;
         let same_sense = brep.face(self.face).same_sense();

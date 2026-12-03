@@ -665,3 +665,50 @@ pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
     brep.add_face(plane, true, vec![uses]).unwrap();
     brep
 }
+
+/// 試験の B-rep: z = 0 の平面の上の、長さ 10 の 2 本の直線の稜線だけで囲む面 1 つ。2 本目の稜線は、1 本目から
+/// 0.0001 だけ離れて戻る（幅が 0.0001 の細長い面。稜線と頂点の許容誤差は 0.001）
+pub(crate) fn sliver_face_brep() -> Brep<f64> {
+    use geo_contracts::{InfiniteLine3DConstructor, Plane3DConstructor};
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{
+        EdgeUse, Point3D, TopoInfiniteLine3D, TopoPlane3D, TopologyToleranceSettings,
+    };
+    let tolerance = 0.001;
+    let mut brep = Brep::new(TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let start = Point3D::new(0.0, 0.0, 0.0);
+    let end = Point3D::new(10.0, 0.0, 0.0);
+    let vertices = [start, end].map(|point| brep.add_vertex(point, tolerance).unwrap());
+    let there = TopoInfiniteLine3D::from_two_points(start, end).unwrap();
+    let back = TopoInfiniteLine3D::from_two_points(
+        Point3D::new(10.0, 0.0001, 0.0),
+        Point3D::new(0.0, 0.0001, 0.0),
+    )
+    .unwrap();
+    let mut add = |from: usize, to: usize, line| {
+        let edge = brep
+            .add_edge(
+                vertices[from],
+                vertices[to],
+                CurveRef::Line(line),
+                (0.0, 10.0),
+                tolerance,
+            )
+            .unwrap();
+        EdgeUse {
+            edge,
+            forward: true,
+        }
+    };
+    let uses = vec![add(0, 1, there), add(1, 0, back)];
+    let plane = SurfaceRef::Plane(
+        TopoPlane3D::from_three_points(
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    );
+    brep.add_face(plane, true, vec![uses]).unwrap();
+    brep
+}
