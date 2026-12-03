@@ -637,6 +637,37 @@ fn a_face_pinched_by_two_crossing_edges_is_split_in_two() {
 }
 
 #[test]
+fn a_face_pinched_at_a_point_on_an_edge_is_split_at_that_point() {
+    // (10, 0) の点が、(0, 0) から (20, 0) までの辺の上にあり、面がその点でくびれる（左右の 2 つの三角形）
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 1.0),
+            (10.0, 0.0),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, 0.01);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    // くびれの点は、足した点でなく、その境界の点にする
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    assert!(used.contains(&FaceVertex::Boundary(3)));
+    assert!(
+        !used
+            .iter()
+            .any(|vertex| matches!(vertex, FaceVertex::Added(_)))
+    );
+    let area = plane_area(&loops, &result);
+    assert!((area - 10.0).abs() < 1e-9, "area {area}");
+}
+
+#[test]
 fn a_wide_crossing_is_not_removed() {
     // 2 つの稜線が、x = 10 の所で 1 だけ交わる
     let loops = vec![ring(
