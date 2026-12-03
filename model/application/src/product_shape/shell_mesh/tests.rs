@@ -5,7 +5,7 @@ use super::*;
 use crate::product_shape::test_fixtures::{
     BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep, extruded_arch_brep,
     extruded_ellipse_brep, plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
-    torus_brep,
+    sphere_patch_over_pole_brep, torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -330,4 +330,31 @@ fn a_face_whose_loop_has_no_area_has_no_triangles() {
     let face = mesh.face_within_tolerance(0).unwrap();
     assert!(face.triangles.is_empty());
     assert!(face.vertices.is_empty());
+}
+
+#[test]
+fn a_sphere_face_whose_edge_passes_over_the_pole_is_triangulated() {
+    // 経線の稜線は、北極を 0.2 ラジアン越えた頂点まで続く（パラメータ曲線は、v が極を越えて続く直線）
+    let beyond = 0.2;
+    let mesh = triangulate_brep(&sphere_patch_over_pole_brep(beyond), 0.01);
+    let face = mesh.face_within_tolerance(0).unwrap();
+    let point = |vertex: u32| mesh.points[face.vertices[vertex as usize] as usize];
+    let area: f64 = face
+        .triangles
+        .iter()
+        .map(|&[a, b, c]| {
+            let (a, b, c) = (point(a), point(b), point(c));
+            (b - a).cross(c - a).length() / 2.0
+        })
+        .sum();
+    // 面は x と z が 0 以上の側にある
+    for &vertex in &face.vertices {
+        let point = mesh.points[vertex as usize];
+        assert!(point.x() > -1.0e-6 && point.z() > -1.0e-6, "{point:?}");
+    }
+    let expected = 100.0 * (std::f64::consts::FRAC_PI_2 + beyond);
+    assert!(
+        (area - expected).abs() < expected * 0.01,
+        "area {area}, expected {expected}"
+    );
 }

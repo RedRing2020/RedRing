@@ -155,7 +155,7 @@ fn triangulate_brep_within(
     }
     let mut prepared: Vec<Result<Prepared<'_>, ShellFaceError>> = faces
         .iter()
-        .map(|&face| prepare_face(brep, face, &edges, &points, &settings))
+        .map(|&face| prepare_face(brep, face, &edges, &mut points, &settings))
         .collect();
     // 交わる辺を含む稜線を、許容弦誤差を半分にして分け直し、その稜線を使う面だけを作り直す
     let mut divisors: HashMap<EdgeIndex, f64> = HashMap::new();
@@ -177,7 +177,7 @@ fn triangulate_brep_within(
             affected.extend(brep.edge(edge).uses().iter().map(|location| location.face));
         }
         for face in affected {
-            prepared[positions[&face]] = prepare_face(brep, face, &edges, &points, &settings);
+            prepared[positions[&face]] = prepare_face(brep, face, &edges, &mut points, &settings);
         }
     }
     // 面の数で確保する（前の段の配列から作ると、その大きな領域を使い回して容量が余る）
@@ -296,11 +296,13 @@ fn prepare_face<'a>(
     brep: &'a Brep<f64>,
     face: FaceIndex,
     edges: &EdgePoints,
-    points: &Points,
+    points: &mut Points,
     settings: &FaceTriangulationSettings,
 ) -> Result<Prepared<'a>, ShellFaceError> {
     let surface = brep.face(face).surface();
     let mut loops = Vec::with_capacity(brep.face(face).loops().len());
+    // 球の極の点の番号（極を越える稜線のある面で、極の線の上に足す点。面の中で、極ごとに 1 つ）
+    let mut poles: HashMap<u64, usize> = HashMap::new();
     for &loop_index in brep.face(face).loops() {
         let face_loop = brep.face_loop(loop_index);
         let uses = face_loop.uses();
@@ -328,14 +330,8 @@ fn prepare_face<'a>(
                 brep.vertex(brep.use_end(*edge_use)).point(),
                 brep.edge(edge_use.edge).tolerance(),
             );
-            // 使用の終わりの点は、次の使用の始めの点と同じなので入れない。ただし極では、次の使用の u が違う
-            // （極の線に沿って進む）ので、この使用の u の極の点も入れる
-            let count = if end_pole.is_some() {
-                ordered.len()
-            } else {
-                ordered.len() - 1
-            };
-            for (offset, &(parameter, index)) in ordered[..count].iter().enumerate() {
+            let mut use_points = Vec::with_capacity(ordered.len());
+            for (offset, &(parameter, index)) in ordered.iter().enumerate() {
                 let uv = curve
                     .point_at(parameter)
                     .ok_or(ShellFaceError::ParameterCurve)?;
@@ -345,12 +341,30 @@ fn prepare_face<'a>(
                     _ => None,
                 };
                 let uv = pole.map_or(uv, |pole| Point2D::new(uv.x(), pole));
-                loop_points.push(LoopPoint {
+                use_points.push(LoopPoint {
                     vertex: index,
                     uv,
                     point: points.points[index],
                 });
             }
+            if let SurfaceRef::Sphere(_) = surface {
+                use_points = fold_over_poles(&use_points, |pole| {
+                    let index = *poles.entry(pole.to_bits()).or_insert_with(|| {
+                        points.push(
+                            surface
+                                .point_at_uv(0.0, pole)
+                                .expect("a sphere has a point at its pole"),
+                        )
+                    });
+                    (index, points.points[index])
+                });
+            }
+            // 使用の終わりの点は、次の使用の始めの点と同じなので入れない。ただし極では、次の使用の u が違う
+            // （極の線に沿って進む）ので、この使用の u の極の点も入れる
+            if end_pole.is_none() {
+                use_points.pop();
+            }
+            loop_points.extend(use_points);
         }
         // ループは、面の外向きの法線の側から見て面を左に置く。面が曲面の法線と逆向きなら、(u, v) では面が右に
         // あるので、範囲を作る部品に合わせて逆にする（三角形の回りは、後で面の向きに戻す）
@@ -380,6 +394,66 @@ fn prepare_face<'a>(
         region,
         crossing,
     })
+}
+
+/// 球の面の稜線の使用の点（始めから終わりまで、使用のパラメータ曲線で求めた (u, v)）のうち、極を越えた (u, v)（v が
+/// π/2 より大きいか −π/2 より小さい）を、極の反対側（u に π を足し、v を極で折り返す）に写し直し、隣り合う点の間で
+/// 極をまたぐ所に、極の線の上の 2 点（越える前の側の u と、越えた後の側の u）を足す
+///
+/// 球のパラメータ曲線は、極を通る稜線（経線の円）を、v が極を越えて続く直線で持つことがある。極をまたぐかは、同じ
+/// パラメータ曲線の点どうしで決める（隣の使用の始めの点は、同じ頂点でも極の反対側の表し方のことがある）。極の点の
+/// 番号と 3 次元の点は `pole_point` で決める（極の値ごとに 1 つ。隣の面と、極の点はそろえない）。
+fn fold_over_poles(
+    use_points: &[LoopPoint],
+    mut pole_point: impl FnMut(f64) -> (usize, Point3D<f64>),
+) -> Vec<LoopPoint> {
+    let pole = std::f64::consts::FRAC_PI_2;
+    let beyond = |uv: Point2D<f64>| uv.y().abs() > pole;
+    let folded = |uv: Point2D<f64>| {
+        let v = uv.y();
+        if v > pole {
+            Point2D::new(uv.x() + std::f64::consts::PI, std::f64::consts::PI - v)
+        } else if v < -pole {
+            Point2D::new(uv.x() + std::f64::consts::PI, -std::f64::consts::PI - v)
+        } else {
+            uv
+        }
+    };
+    if !use_points.iter().any(|point| beyond(point.uv)) {
+        return use_points.to_vec();
+    }
+    let mut result = Vec::with_capacity(use_points.len() + 2);
+    for (index, &from) in use_points.iter().enumerate() {
+        if index > 0 {
+            let previous = use_points[index - 1];
+            for crossed in [pole, -pole] {
+                let (a, b) = (previous.uv.y() - crossed, from.uv.y() - crossed);
+                if a * b >= 0.0 {
+                    continue;
+                }
+                // 極をまたぐ所の u
+                let u = previous.uv.x() + (from.uv.x() - previous.uv.x()) * a / (a - b);
+                let (vertex, point) = pole_point(crossed);
+                for side in [previous.uv, from.uv] {
+                    let shift = if beyond(side) {
+                        std::f64::consts::PI
+                    } else {
+                        0.0
+                    };
+                    result.push(LoopPoint {
+                        vertex,
+                        uv: Point2D::new(u + shift, crossed),
+                        point,
+                    });
+                }
+            }
+        }
+        result.push(LoopPoint {
+            uv: folded(from.uv),
+            ..from
+        });
+    }
+    result
 }
 
 /// 点・頂点の番号を u32 にする（B-rep の点の数が u32 を超えるほどの三角形は、メモリに収まらない）

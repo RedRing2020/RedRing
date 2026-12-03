@@ -712,3 +712,69 @@ pub(crate) fn sliver_face_brep() -> Brep<f64> {
     brep.add_face(plane, true, vec![uses]).unwrap();
     brep
 }
+
+/// 試験の B-rep: 中心が原点・半径 10 の球の上の、3 本の大円の弧で囲む面 1 つ。頂点は (10, 0, 0)・(0, 10, 0)・
+/// 北極を `beyond` ラジアンだけ越えた (0, −10 sin `beyond`, 10 cos `beyond`) で、(0, 10, 0) からの経線の稜線が
+/// 北極を通る（面積は 100 (π/2 + `beyond`)）。稜線の許容誤差は 0.0001
+pub(crate) fn sphere_patch_over_pole_brep(beyond: f64) -> Brep<f64> {
+    use geo_contracts::{Circle3DConstructor, SphericalSurface3DConstructor};
+    use geo_topology::{Point3D, TopoCircle3D, TopoSphericalSurface3D, Vector3D};
+    use std::f64::consts::FRAC_PI_2;
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let origin = Point3D::new(0.0, 0.0, 0.0);
+    let (sin, cos) = beyond.sin_cos();
+    let [a, b, c] = [
+        Point3D::new(10.0, 0.0, 0.0),
+        Point3D::new(0.0, 10.0, 0.0),
+        Point3D::new(0.0, -10.0 * sin, 10.0 * cos),
+    ]
+    .map(|point| brep.add_vertex(point, 0.0).unwrap());
+    let direction = |x: f64, y: f64, z: f64| {
+        geo_primitives::Direction3D::from_vector(Vector3D::new(x, y, z)).unwrap()
+    };
+    // 円の角度 t の点は、中心 + 半径 (cos t 基準の向き + sin t (法線 × 基準の向き))
+    let mut arc = |from, to, normal, reference, end: f64| {
+        let circle = TopoCircle3D::from_frame(origin, normal, reference, 10.0).unwrap();
+        brep.add_edge(
+            from,
+            to,
+            geo_shapes::CurveRef::Circle(circle),
+            (0.0, end),
+            1.0e-4,
+        )
+        .unwrap()
+    };
+    let equator = arc(
+        a,
+        b,
+        direction(0.0, 0.0, 1.0),
+        direction(1.0, 0.0, 0.0),
+        FRAC_PI_2,
+    );
+    let meridian = arc(
+        b,
+        c,
+        direction(1.0, 0.0, 0.0),
+        direction(0.0, 1.0, 0.0),
+        FRAC_PI_2 + beyond,
+    );
+    let back = arc(
+        a,
+        c,
+        direction(0.0, -cos, -sin),
+        direction(1.0, 0.0, 0.0),
+        FRAC_PI_2,
+    );
+    let sphere = TopoSphericalSurface3D::new_standard(origin, 10.0).unwrap();
+    brep.add_face(
+        geo_shapes::SurfaceRef::Sphere(sphere),
+        true,
+        vec![vec![
+            edge_use(equator, true),
+            edge_use(meridian, true),
+            edge_use(back, false),
+        ]],
+    )
+    .unwrap();
+    brep
+}
