@@ -862,3 +862,22 @@ fn display_mesh_work_without_shells_is_finished() {
     assert_eq!(work.finished_fraction(), 1.0);
     assert!(!work.triangulate_next());
 }
+
+#[test]
+fn shell_mesh_threads_are_taken_up_to_the_limit_and_given_back() {
+    let slots = ThreadSlots {
+        running: AtomicUsize::new(0),
+        limit: || 2,
+    };
+
+    let first = slots.take().unwrap();
+    let second = slots.take().unwrap();
+    // 上限に達したら、枠を取れない
+    assert!(slots.take().is_none());
+    // 手放した枠は、また取れる
+    drop(first);
+    let third = slots.take().unwrap();
+    assert!(slots.take().is_none());
+    drop((second, third));
+    assert_eq!(slots.running.load(Ordering::Acquire), 0);
+}
