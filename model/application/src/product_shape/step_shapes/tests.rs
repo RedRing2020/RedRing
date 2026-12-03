@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use geo_contracts::FaceSetEntity3DProperties;
@@ -8,7 +8,9 @@ use geo_entity::Metadata;
 use super::*;
 use crate::background_task::{BackgroundTask, TaskOutcome};
 use crate::product_shape::step_import::tests::{ASSEMBLY, PART, step};
-use crate::product_shape::{ProductShapeStore, ShellSource, SimilarityTransform3D, test_fixtures};
+use crate::product_shape::{
+    ProductShapeStore, ShellSource, SimilarityTransform3D, StepImportStage, test_fixtures,
+};
 
 /// 表示用の三角形の許容弦誤差（mm）
 const CHORD_TOLERANCE: f64 = 0.05;

@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use application::product_shape::{StepImportStage, read_step_file};
 
@@ -124,7 +124,9 @@ fn building_the_display_meshes_stops_when_cancellation_is_requested() {
     let work =
         Arc::new(shapes.display_mesh_work(ProductShapeDisplaySettings::default().chord_tolerance));
 
-    let outcome = run_cancelled(move |context| triangulate_display_meshes(&work, context));
+    let outcome = run_cancelled(move |context| {
+        triangulate_display_meshes(&work, context, DisplayMeshWork::progress)
+    });
 
     assert_eq!(outcome, TaskOutcome::Cancelled);
 }

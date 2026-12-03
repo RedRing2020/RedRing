@@ -43,9 +43,9 @@ const MODEL_FILE_EXTENSIONS: &[&str] = &["rrm", "RRM"];
 pub(crate) enum FileAction {
     /// 空の空間モデルにする
     New,
-    /// モデルファイルを選んで開く
+    /// モデルファイルを選んで開く（選んだファイルは `OpenPath` として開く）
     Open,
-    /// モデルファイル（ドロップしたファイル）を開く
+    /// モデルファイル（ドロップしたファイル・選んだファイル）を開く（保存していない変更は、開き始めるときに確かめる）
     OpenPath(PathBuf),
     /// 開いたファイルに保存する（まだなければ、名前を付けて保存）
     Save,
@@ -63,10 +63,12 @@ impl FileAction {
     /// 操作のコマンドの種類（実行中のコマンドの最中に来たときの、受け付け方を決める）
     fn command_kind(&self) -> DocumentCommandKind {
         match self {
-            Self::New | Self::Open | Self::OpenPath(_) => DocumentCommandKind::ReplaceModel,
+            Self::New => DocumentCommandKind::ReplaceModel,
+            // 開いた後、表示用の三角形を別のスレッドで作る
+            Self::OpenPath(_) => DocumentCommandKind::ReplaceModelInBackground,
             Self::Save | Self::SaveAs => DocumentCommandKind::SaveModel,
-            // ファイルを選ぶ画面を開くだけで、選んだファイルは `LoadPath` として読み込む
-            Self::Load => DocumentCommandKind::NoAccess,
+            // ファイルを選ぶ画面を開くだけで、選んだファイルは `OpenPath`・`LoadPath` として開く・読み込む
+            Self::Open | Self::Load => DocumentCommandKind::NoAccess,
             Self::LoadPath(path) if is_step_file(path) => {
                 DocumentCommandKind::ImportShapeInBackground
             }
@@ -140,6 +142,7 @@ impl AppState {
             return;
         }
         self.finish_shape_import();
+        self.finish_model_open();
         // 待たせた操作のうち、行えるようになったもの（1 つ行うたびに、残りを確かめ直す）
         while self.can_start_file_action()
             && let Some(started) = self.commands.take_ready()
@@ -178,12 +181,19 @@ impl AppState {
     }
 
     /// 実行を始めたコマンド `started` の操作を行う。その場で終わる操作は、行ってからコマンドを終える。別のスレッドの
-    /// 形状の読み込みは、読み込みが終わったときにコマンドを終える
+    /// 形状の読み込みと、モデルファイルを開く処理は、終わったときにコマンドを終える
     fn run_started(&mut self, started: Started<FileAction>) {
         let Started { id, command } = started;
         match command {
             FileAction::LoadPath(path) if is_step_file(&path) => {
                 self.start_shape_import(id, path);
+            }
+            FileAction::OpenPath(path) => {
+                if self.confirm_discard(&FileAction::OpenPath(path.clone())) {
+                    self.start_model_open(id, path);
+                } else {
+                    self.commands.finish(id);
+                }
             }
             action => {
                 self.run_file_action(action);
@@ -204,16 +214,14 @@ impl AppState {
                     self.set_notice(Notice::ModelCreated);
                 }
             }
+            // 保存していない変更は、選んだファイルを開き始めるときに確かめる（確かめた後に、ほかの操作で空間
+            // モデルが変わらないように）
             FileAction::Open => {
-                if self.confirm_discard(&FileAction::Open) {
-                    let picking = self.model_file_dialog().pick_file();
-                    self.open_file_dialog(FileDialogPurpose::OpenModel, one_file(picking));
-                }
+                let picking = self.model_file_dialog().pick_file();
+                self.open_file_dialog(FileDialogPurpose::OpenModel, one_file(picking));
             }
-            FileAction::OpenPath(path) => {
-                if self.confirm_discard(&FileAction::OpenPath(path.clone())) {
-                    self.open_model_file(&path);
-                }
+            FileAction::OpenPath(_) => {
+                unreachable!("a model file is opened by a command that stays running")
             }
             FileAction::Save => {
                 self.save_document(None);
@@ -324,39 +332,8 @@ impl AppState {
         }
     }
 
-    pub(super) fn open_model_file(&mut self, path: &Path) {
-        let file = file_name(path);
-        let started = Instant::now();
-        let opened = super::machining_conditions::with_default_names(self.ui_locale, |names| {
-            SpaceModelDocument::open(path, names)
-        });
-        let elapsed_ms = millis_since(started);
-        match opened {
-            Ok(document) => {
-                // 読む時間と、製品形状を表示する時間を分けて出す
-                let shown = Instant::now();
-                self.replace_document(document);
-                tracing::info!(
-                    path = %path.display(),
-                    elapsed_ms,
-                    display_ms = millis_since(shown),
-                    bytes = file_bytes(path),
-                    "model file opened"
-                );
-                self.set_notice(Notice::ModelOpened { file });
-            }
-            Err(error) => {
-                tracing::warn!(path = %path.display(), elapsed_ms, "model file open failed: {error}");
-                self.set_notice(Notice::ModelOpenFailed {
-                    file,
-                    reason: viewmodel::failure_message_mapper::model_file_failure_message(&error),
-                });
-            }
-        }
-    }
-
     /// 空間モデルの文書を `document` に置き換え、その製品形状を表示する
-    fn replace_document(&mut self, document: SpaceModelDocument) {
+    pub(super) fn replace_document(&mut self, document: SpaceModelDocument) {
         self.document = document;
         self.cutting_simulation.forget_condition_checks();
         // 開いたモデルファイル・新規の空間モデルでは、加工手順を開かない（CAM の表示は、製品形状を描き直すときに放す）
@@ -470,10 +447,11 @@ mod tests {
     fn file_actions_are_commands_of_the_kind_of_what_they_touch() {
         let kind = |action: FileAction| action.command_kind();
         assert_eq!(kind(FileAction::New), DocumentCommandKind::ReplaceModel);
-        assert_eq!(kind(FileAction::Open), DocumentCommandKind::ReplaceModel);
+        assert_eq!(kind(FileAction::Open), DocumentCommandKind::NoAccess);
+        // モデルファイルは、開いた後、表示用の三角形を別のスレッドで作る
         assert_eq!(
             kind(FileAction::OpenPath(PathBuf::from("a.rrm"))),
-            DocumentCommandKind::ReplaceModel
+            DocumentCommandKind::ReplaceModelInBackground
         );
         assert_eq!(kind(FileAction::Save), DocumentCommandKind::SaveModel);
         assert_eq!(kind(FileAction::SaveAs), DocumentCommandKind::SaveModel);

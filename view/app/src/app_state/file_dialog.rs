@@ -85,9 +85,10 @@ impl AppState {
         self.file_dialog = None;
         let paths = picked.unwrap_or_default();
         match purpose {
+            // 選んだファイルは、落としたファイルと同じく、要求として積む（保存していない変更は、開き始めるときに確かめる）
             FileDialogPurpose::OpenModel => {
                 if let Some(path) = paths.first() {
-                    self.open_model_file(path);
+                    self.request_file_action(FileAction::OpenPath(path.clone()));
                 }
             }
             FileDialogPurpose::SaveModelAs { then } => {

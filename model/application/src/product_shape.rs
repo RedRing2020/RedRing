@@ -14,6 +14,9 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use cam_algorithms::SolverGeometry;
+/// 表示用の三角形を、B-rep ごとに作る仕事
+pub use display_mesh_work::DisplayMeshWork;
+use display_mesh_work::{MeshItem, MeshItemFaces};
 /// 製品形状の面の形（NURBS 曲面・三角形メッシュ）の型
 pub use geo_algorithms::{NurbsSurface3D, TriangleMesh3D};
 use geo_algorithms::{
@@ -37,8 +40,8 @@ pub use step_import::{
     CoarseTolerance, OCCURRENCE_NAMES_KEY, PRODUCT_NAME_KEY, SOLID_NAME_KEY, StepImportError,
     StepImportLimit, StepImportProgress, StepImportReport, StepImportStage,
 };
-/// STEP の読み込みの読む処理と、読んだ形状・その表示用の三角形を作る仕事
-pub use step_shapes::{DisplayMeshWork, StepShapes, read_step_file};
+/// STEP の読み込みの読む処理と、読んだ形状
+pub use step_shapes::{StepShapes, read_step_file};
 
 /// 面の形状
 #[derive(Debug, Clone)]
@@ -930,6 +933,30 @@ impl ProductShapeStore {
         &self.shells
     }
 
+    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ部品の配置の
+    /// B-rep は 1 回）
+    pub fn display_mesh_work(&self, chord_tolerance: f64) -> DisplayMeshWork {
+        let mut seen = HashSet::new();
+        let items = self
+            .shells
+            .iter()
+            .filter(|entity| entity.entity_visible())
+            .filter(|entity| seen.insert(Arc::as_ptr(&entity.shell().meshes)))
+            .map(|entity| {
+                let shell = entity.shell();
+                MeshItem {
+                    brep: Arc::clone(&shell.brep),
+                    meshes: Arc::clone(&shell.meshes),
+                    faces: MeshItemFaces::Shell {
+                        entity_id: entity.id(),
+                        face_ids: shell.face_ids.clone(),
+                    },
+                }
+            })
+            .collect();
+        DisplayMeshWork::new(items, chord_tolerance)
+    }
+
     /// エンティティ `entity_id`（面単体かシェル）の表示・非表示を切り替える
     ///
     /// # Errors
@@ -1133,6 +1160,7 @@ impl ProductShapeStore {
     }
 }
 
+mod display_mesh_work;
 mod shell_mesh;
 mod step_import;
 mod step_shapes;

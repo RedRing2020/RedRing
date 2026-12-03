@@ -27,6 +27,8 @@ pub enum DocumentTarget {
 pub enum DocumentCommandKind {
     /// 空間モデルを入れ替える（新規・開く）
     ReplaceModel,
+    /// モデルファイルを開き、表示用の三角形を別のスレッドで作り終えたら、空間モデルを入れ替える
+    ReplaceModelInBackground,
     /// モデルファイルに保存する
     SaveModel,
     /// 形状ファイルを、その場で読み込んで製品形状に加える
@@ -57,6 +59,18 @@ impl DocumentCommandKind {
             cancellable: false,
         };
         let import_shape = vec![access(AccessKind::Modify, DocumentTarget::ProductShapes)];
+        let view_and_read = || {
+            vec![
+                AllowedInterrupt {
+                    kind: AccessKind::ViewOnly,
+                    targets: TargetSet::Any,
+                },
+                AllowedInterrupt {
+                    kind: AccessKind::ReadOnly,
+                    targets: TargetSet::Any,
+                },
+            ]
+        };
         match self {
             Self::ReplaceModel => synchronous(replace_model(), WhenBlocked::Wait),
             Self::SaveModel => synchronous(
@@ -67,30 +81,32 @@ impl DocumentCommandKind {
                 ],
                 WhenBlocked::Wait,
             ),
+            Self::ReplaceModelInBackground => CommandDeclaration {
+                execution: Execution::Asynchronous,
+                touches: replace_model(),
+                // 入れ替えるまで今の空間モデルを変えないが、変えても入れ替えで捨てるので、見るだけのコマンドを許す
+                allowed_interrupts: view_and_read(),
+                when_blocked: WhenBlocked::Wait,
+                cancellable: true,
+            },
             Self::ImportShape => synchronous(import_shape, WhenBlocked::Wait),
             Self::ImportShapeInBackground => CommandDeclaration {
                 execution: Execution::Asynchronous,
                 touches: import_shape,
                 // 読み終えるまで製品形状に触らないので、製品形状を変える・空間モデルを入れ替えるコマンドのほかは許す
-                allowed_interrupts: vec![
-                    AllowedInterrupt {
-                        kind: AccessKind::ViewOnly,
-                        targets: TargetSet::Any,
-                    },
-                    AllowedInterrupt {
-                        kind: AccessKind::ReadOnly,
-                        targets: TargetSet::Any,
-                    },
-                    AllowedInterrupt {
+                allowed_interrupts: [
+                    view_and_read(),
+                    vec![AllowedInterrupt {
                         kind: AccessKind::Modify,
                         targets: TargetSet::AnyExcept(vec![DocumentTarget::ProductShapes]),
-                    },
-                ],
+                    }],
+                ]
+                .concat(),
                 when_blocked: WhenBlocked::Wait,
                 cancellable: true,
             },
             Self::NoAccess => synchronous(Vec::new(), WhenBlocked::Wait),
-            // 読んだものはまだ保存していないので、読み込みを取り消してから終える
+            // 読んだもの・開いているものはまだ入れ替えていないので、取り消してから終える
             Self::Exit => synchronous(replace_model(), WhenBlocked::CancelThenRun),
         }
     }
@@ -102,7 +118,8 @@ pub type DocumentCommandScheduler<C> = CommandScheduler<DocumentTarget, C>;
 #[cfg(test)]
 mod tests {
     use super::DocumentCommandKind::{
-        Exit, ImportShape, ImportShapeInBackground, NoAccess, ReplaceModel, SaveModel,
+        Exit, ImportShape, ImportShapeInBackground, NoAccess, ReplaceModel,
+        ReplaceModelInBackground, SaveModel,
     };
     use super::*;
 
@@ -129,6 +146,7 @@ mod tests {
     fn every_command_starts_when_nothing_is_running() {
         for kind in [
             ReplaceModel,
+            ReplaceModelInBackground,
             SaveModel,
             ImportShape,
             ImportShapeInBackground,
@@ -193,14 +211,42 @@ mod tests {
     }
 
     #[test]
-    fn the_background_import_is_the_only_command_that_stays_running() {
+    fn only_the_background_commands_stay_running_and_can_be_cancelled() {
         for kind in [ReplaceModel, SaveModel, ImportShape, NoAccess, Exit] {
             let declaration = kind.declaration();
             assert_eq!(declaration.execution, Execution::Synchronous, "{kind:?}");
             assert!(!declaration.cancellable, "{kind:?}");
         }
-        let background = ImportShapeInBackground.declaration();
-        assert_eq!(background.execution, Execution::Asynchronous);
-        assert!(background.cancellable);
+        for kind in [ImportShapeInBackground, ReplaceModelInBackground] {
+            let background = kind.declaration();
+            assert_eq!(background.execution, Execution::Asynchronous, "{kind:?}");
+            assert!(background.cancellable, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_viewing_and_reading_commands_start_while_a_model_is_opened_in_the_background() {
+        let mut scheduler = DocumentCommandScheduler::default();
+        let opening = start(&mut scheduler, ReplaceModelInBackground);
+
+        // ファイルを選ぶ画面は、空間モデルに触らない
+        let id = start(&mut scheduler, NoAccess);
+        scheduler.finish(id);
+        // 保存・形状の読み込み・入れ替えは、開き終えるまで待つ
+        for kind in [
+            SaveModel,
+            ImportShape,
+            ImportShapeInBackground,
+            ReplaceModel,
+            ReplaceModelInBackground,
+        ] {
+            assert_eq!(submit(&mut scheduler, kind), Submission::Queued, "{kind:?}");
+        }
+        assert!(scheduler.take_cancel_requests().is_empty());
+        // 終了は、開いているのを取り消してから行う
+        assert_eq!(submit(&mut scheduler, Exit), Submission::Queued);
+        assert_eq!(scheduler.take_cancel_requests(), vec![opening]);
+        scheduler.finish(opening);
+        assert_eq!(scheduler.take_ready().unwrap().command, SaveModel);
     }
 }

@@ -119,6 +119,8 @@ pub(crate) enum Notice {
     ModelOpened { file: String },
     /// モデルファイルを開けない（ファイルの名前と理由）
     ModelOpenFailed { file: String, reason: UiMessage },
+    /// モデルファイルを開くのを取り消した（ファイルの名前）
+    ModelOpenCancelled { file: String },
     /// ジョブマネージャーが動いていないため、計算の状態が分からない（計算開始すると起動する）
     JobManagerNotRunning,
     /// ジョブマネージャーが見つからないため、計算の投入と状態の確認ができない
@@ -191,6 +193,7 @@ impl Notice {
             | Self::ShapeImportCancelled { .. }
             | Self::ModelCreated
             | Self::ModelOpened { .. }
+            | Self::ModelOpenCancelled { .. }
             | Self::ModelSaved { .. }
             | Self::JobManagerNotRunning
             | Self::ToolsAligned { .. }
@@ -320,6 +323,11 @@ impl Notice {
             Self::ModelSaved { file } => {
                 resolve_help_text(locale, "notice.model_saved", &[("file", file.clone())])
             }
+            Self::ModelOpenCancelled { file } => resolve_help_text(
+                locale,
+                "notice.model_open_cancelled",
+                &[("file", file.clone())],
+            ),
             Self::ModelOpenFailed { file, reason } => resolve_help_text(
                 locale,
                 "notice.model_open_failed",
@@ -724,6 +732,9 @@ mod tests {
                 },
                 Notice::ShapeImportCancelled {
                     file: "a.step".to_string(),
+                },
+                Notice::ModelOpenCancelled {
+                    file: "a.rrm".to_string(),
                 },
                 Notice::NotImported,
                 Notice::NoToolSegments,
