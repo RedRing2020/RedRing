@@ -298,8 +298,13 @@ impl FaceRegion {
             / 2.0
     }
 
-    /// 多角形の 3 次元の平均の幅（面積の 2 倍を周の長さで割った値）。点を曲面に写せない、点の法線が決まらない、
-    /// 法線の向きが最初の点の法線から直角以上に変わる多角形は `None`（幅を小さく見ずには決められない）
+    /// 多角形の 3 次元の平均の幅（面積の 2 倍を周の長さで割った値）。三角形分割の座標での平均の幅が 1（格子の刻み
+    /// 1 つ）より大きい、点を曲面に写せない、点の法線が決まらない、法線の向きが最初の点の法線から直角以上に変わる
+    /// 多角形は `None`（幅を小さく見ずには決められない）
+    ///
+    /// 法線は多角形の点でだけ測るので、点の間で曲面が曲がらないと言えるのは、多角形が格子の刻みより細いときだけ
+    /// とする（格子の刻みは、その向きの曲がりで許容弦誤差と法線の角の上限を守る幅なので、刻みより細い多角形の内側
+    /// では、曲面は境界の点から許容弦誤差の程度しか離れない）。
     ///
     /// 面積は、点の 3 次元の多角形の面積ベクトルの長さを、点の法線と最初の点の法線のなす角の最大 θ の cos で割った
     /// 値とする。曲がった面の上の多角形では、面積ベクトルの和の、向きの違う部分が打ち消し合う。面積ベクトルの和の
@@ -311,6 +316,19 @@ impl FaceRegion {
         polygon: &[RegionPoint],
         surface: &impl TriangulationSurface,
     ) -> Option<f64> {
+        let flat_perimeter: f64 = (0..polygon.len())
+            .map(|index| {
+                let (a, b) = (
+                    self.position(polygon[index].uv),
+                    self.position(polygon[(index + 1) % polygon.len()].uv),
+                );
+                (b.0 - a.0).hypot(b.1 - a.1)
+            })
+            .sum();
+        let flat_width = 2.0 * self.signed_area(polygon).abs() / flat_perimeter;
+        if flat_width.is_nan() || flat_width > 1.0 {
+            return None;
+        }
         let points = polygon
             .iter()
             .map(|point| match point.vertex {

@@ -666,6 +666,10 @@ pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
     brep
 }
 
+/// 細い面・極を越える球の面の試験の B-rep の、B-rep の全体の許容誤差（稜線と頂点の許容誤差の下限。稜線ごとの
+/// 許容誤差は、形ごとに別に決める）
+const BREP_TOLERANCE: f64 = 1.0e-9;
+
 /// 試験の B-rep: z = 0 の平面の上の、長さ 10 の 2 本の直線の稜線だけで囲む面 1 つ。2 本目の稜線は、1 本目から
 /// 0.0001 だけ離れて戻る（幅が 0.0001 の細長い面。稜線と頂点の許容誤差は 0.001）
 pub(crate) fn sliver_face_brep() -> Brep<f64> {
@@ -675,7 +679,7 @@ pub(crate) fn sliver_face_brep() -> Brep<f64> {
         EdgeUse, Point3D, TopoInfiniteLine3D, TopoPlane3D, TopologyToleranceSettings,
     };
     let tolerance = 0.001;
-    let mut brep = Brep::new(TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let mut brep = Brep::new(TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
     let start = Point3D::new(0.0, 0.0, 0.0);
     let end = Point3D::new(10.0, 0.0, 0.0);
     let vertices = [start, end].map(|point| brep.add_vertex(point, tolerance).unwrap());
@@ -720,7 +724,7 @@ pub(crate) fn sphere_patch_over_pole_brep(beyond: f64) -> Brep<f64> {
     use geo_contracts::{Circle3DConstructor, SphericalSurface3DConstructor};
     use geo_topology::{Point3D, TopoCircle3D, TopoSphericalSurface3D, Vector3D};
     use std::f64::consts::FRAC_PI_2;
-    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
     let origin = Point3D::new(0.0, 0.0, 0.0);
     let (sin, cos) = beyond.sin_cos();
     let [a, b, c] = [

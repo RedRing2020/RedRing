@@ -349,15 +349,19 @@ fn prepare_face<'a>(
             }
             if let SurfaceRef::Sphere(_) = surface {
                 use_points = fold_over_poles(&use_points, |pole| {
-                    let index = *poles.entry(pole.to_bits()).or_insert_with(|| {
-                        points.push(
-                            surface
-                                .point_at_uv(0.0, pole)
-                                .expect("a sphere has a point at its pole"),
-                        )
-                    });
-                    (index, points.points[index])
-                });
+                    let index = match poles.get(&pole.to_bits()) {
+                        Some(&index) => index,
+                        None => {
+                            let index = points.push(surface.point_at_uv(0.0, pole)?);
+                            poles.insert(pole.to_bits(), index);
+                            index
+                        }
+                    };
+                    Some((index, points.points[index]))
+                })
+                .ok_or(ShellFaceError::Triangulation(
+                    FaceTriangulationError::Evaluation,
+                ))?;
             }
             // 使用の終わりの点は、次の使用の始めの点と同じなので入れない。ただし極では、次の使用の u が違う
             // （極の線に沿って進む）ので、この使用の u の極の点も入れる
@@ -402,11 +406,13 @@ fn prepare_face<'a>(
 ///
 /// 球のパラメータ曲線は、極を通る稜線（経線の円）を、v が極を越えて続く直線で持つことがある。極をまたぐかは、同じ
 /// パラメータ曲線の点どうしで決める（隣の使用の始めの点は、同じ頂点でも極の反対側の表し方のことがある）。極の点の
-/// 番号と 3 次元の点は `pole_point` で決める（極の値ごとに 1 つ。隣の面と、極の点はそろえない）。
+/// 番号と 3 次元の点は `pole_point` で決める（極の値ごとに 1 つ。隣の面と、極の点はそろえない）。点が極にちょうど
+/// 重なり、隣の点が極を越えるときは、重なる点の極の反対側の表し方（同じ頂点と 3 次元の点で、u に π を足した点）を、
+/// その 2 点の間に足す。`pole_point` が極の点を求められなければ `None`
 fn fold_over_poles(
     use_points: &[LoopPoint],
-    mut pole_point: impl FnMut(f64) -> (usize, Point3D<f64>),
-) -> Vec<LoopPoint> {
+    mut pole_point: impl FnMut(f64) -> Option<(usize, Point3D<f64>)>,
+) -> Option<Vec<LoopPoint>> {
     let pole = std::f64::consts::FRAC_PI_2;
     let beyond = |uv: Point2D<f64>| uv.y().abs() > pole;
     let folded = |uv: Point2D<f64>| {
@@ -420,7 +426,7 @@ fn fold_over_poles(
         }
     };
     if !use_points.iter().any(|point| beyond(point.uv)) {
-        return use_points.to_vec();
+        return Some(use_points.to_vec());
     }
     let mut result = Vec::with_capacity(use_points.len() + 2);
     for (index, &from) in use_points.iter().enumerate() {
@@ -428,19 +434,17 @@ fn fold_over_poles(
             let previous = use_points[index - 1];
             for crossed in [pole, -pole] {
                 let (a, b) = (previous.uv.y() - crossed, from.uv.y() - crossed);
-                // 極にちょうど重なる点と、極を越えた点の間には、重なる点の極の反対側の表し方（u に π を足した点）を
-                // 足す（極を越えた点は、極の反対側に写すため）
+                // 極にちょうど重なる点と、極を越えた点の間には、重なる点の極の反対側の表し方（同じ頂点と 3 次元の点で、
+                // u に π を足した点）を足す（極を越えた点は、極の反対側に写すため）
                 let on_pole = match (a == 0.0, b == 0.0) {
-                    (true, false) if b * crossed > 0.0 => Some(previous.uv.x()),
-                    (false, true) if a * crossed > 0.0 => Some(from.uv.x()),
+                    (true, false) if b * crossed > 0.0 => Some(previous),
+                    (false, true) if a * crossed > 0.0 => Some(from),
                     _ => None,
                 };
-                if let Some(u) = on_pole {
-                    let (vertex, point) = pole_point(crossed);
+                if let Some(on_pole) = on_pole {
                     result.push(LoopPoint {
-                        vertex,
-                        uv: Point2D::new(u + std::f64::consts::PI, crossed),
-                        point,
+                        uv: Point2D::new(on_pole.uv.x() + std::f64::consts::PI, crossed),
+                        ..on_pole
                     });
                     continue;
                 }
@@ -449,7 +453,7 @@ fn fold_over_poles(
                 }
                 // 極をまたぐ所の u
                 let u = previous.uv.x() + (from.uv.x() - previous.uv.x()) * a / (a - b);
-                let (vertex, point) = pole_point(crossed);
+                let (vertex, point) = pole_point(crossed)?;
                 for side in [previous.uv, from.uv] {
                     let shift = if beyond(side) {
                         std::f64::consts::PI
@@ -469,7 +473,7 @@ fn fold_over_poles(
             ..from
         });
     }
-    result
+    Some(result)
 }
 
 /// 点・頂点の番号を u32 にする（B-rep の点の数が u32 を超えるほどの三角形は、メモリに収まらない）

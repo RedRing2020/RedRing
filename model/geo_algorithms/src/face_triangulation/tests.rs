@@ -713,6 +713,72 @@ fn a_reversed_part_wide_on_a_curved_surface_is_not_removed() {
     assert!(!region.crossing_edges().is_empty());
 }
 
+/// 縁が平らで、内側だけが高く盛り上がる曲面（u が 0 から 1.5、v が −10 から 10 の内側に、高さ約 100 の山）
+struct InnerBump;
+
+impl InnerBump {
+    /// 高さと、その u・v の向きの傾き（u が 0 から 1.5 の外は平ら）
+    fn height(u: f64, v: f64) -> (f64, f64, f64) {
+        if !(0.0..=1.5).contains(&u) {
+            return (0.0, 0.0, 0.0);
+        }
+        let s = (v + 10.0) / 20.0;
+        let (a, da) = (
+            u * u * (1.5 - u).powi(2),
+            2.0 * u * (1.5 - u) * (1.5 - 2.0 * u),
+        );
+        let (b, db) = (
+            s * s * (1.0 - s).powi(2),
+            2.0 * s * (1.0 - s) * (1.0 - 2.0 * s) / 20.0,
+        );
+        (5000.0 * a * b, 5000.0 * da * b, 5000.0 * a * db)
+    }
+}
+
+impl TriangulationSurface for InnerBump {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, Self::height(u, v).0))
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        let (_, du, dv) = Self::height(u, v);
+        Some(Vector3D::new(-du, -dv, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.01), Some(0.1))
+    }
+}
+
+#[test]
+fn a_reversed_part_over_an_inner_bump_is_not_removed() {
+    // 2 本の辺が (2, 0) で交わる 8 の字。左の部分（u が 0 から 1.5、v が −10 から 10）は逆の向きで、縁の高さは 0 で
+    // 法線もほぼ同じだが、内側に高さ約 100 の山がある。縁の点だけでは、平らな長方形の幅にしか見えない
+    let mut points = vec![(2.5, 0.5), (1.5, -0.5), (1.5, -10.0)];
+    points.extend(line((1.5, -10.0), (0.0, -10.0), 30).skip(1));
+    points.extend(line((0.0, -10.0), (0.0, 10.0), 40));
+    points.extend(line((0.0, 10.0), (1.5, 10.0), 30));
+    points.extend([
+        (1.5, 10.0),
+        (1.5, 0.5),
+        (2.5, -0.5),
+        (2.5, -10.0),
+        (6.0, -10.0),
+        (6.0, 10.0),
+        (2.5, 10.0),
+    ]);
+    let loops = vec![ring(0, points)];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &InnerBump, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&InnerBump, 2.0);
+    assert!(!region.crossing_edges().is_empty());
+}
+
 #[test]
 fn a_wide_crossing_is_not_removed() {
     // 2 つの稜線が、x = 10 の所で 1 だけ交わる

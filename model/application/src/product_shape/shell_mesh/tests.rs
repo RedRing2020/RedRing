@@ -369,18 +369,19 @@ fn a_point_exactly_on_the_pole_gets_its_other_side_before_the_points_beyond() {
         point: Point3D::new(0.0, 0.0, 0.0),
     };
     let points = [at(0, pole - 0.2), at(1, pole), at(2, pole + 0.2)];
-    let folded = fold_over_poles(&points, |_| (9, Point3D::new(0.0, 0.0, 10.0)));
+    let folded = fold_over_poles(&points, |_| Some((9, Point3D::new(0.0, 0.0, 10.0)))).unwrap();
     let uv: Vec<(usize, f64, f64)> = folded
         .iter()
         .map(|point| (point.vertex, point.uv.x(), point.uv.y()))
         .collect();
-    // 極に重なる点の後に、その極の反対側の表し方の点（極の点）を置き、極を越えた点は反対側に写す
+    // 極に重なる点の後に、その点の極の反対側の表し方（同じ頂点）を置き、極を越えた点は反対側に写す。極の点
+    // （番号 9）は使わない（同じ 3 次元の点に 2 つの番号を付けない）
     assert_eq!(
         uv,
         vec![
             (0, 0.5, pole - 0.2),
             (1, 0.5, pole),
-            (9, 0.5 + PI, pole),
+            (1, 0.5 + PI, pole),
             (2, 0.5 + PI, PI - (pole + 0.2)),
         ]
     );

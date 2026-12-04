@@ -135,24 +135,37 @@ impl DiscretizableCurve for NurbsCurve3D<f64> {
         if range.0 < lower || range.1 > upper {
             return Err(CurveDiscretizationError::InvalidRange);
         }
-        // 区間の中のノットで初めに分ける（ノットでは曲線が折れることがあるため）。区間の端にごく近いノットでは分けない
-        // （丸め誤差で区間の端がノットのわずかに外に出ると、幅のほとんどない小区間ができ、長さのほとんどない弦の角度で
-        // 分け続けて、同じ所に重なる点を作る）
-        let margin = (range.1 - range.0) * KNOT_END_MARGIN_FRACTION;
-        let mut seeds = vec![range.0];
-        for &knot in <NurbsCurve3D<f64> as NurbsCurve3DProperties<f64>>::knot_vector(self) {
-            if knot > range.0 + margin
-                && knot < range.1 - margin
-                && seeds.last().is_some_and(|&last| knot > last)
-            {
-                seeds.push(knot);
-            }
-        }
-        seeds.push(range.1);
         let point = |t: f64| {
             self.point_at_parameter(t)
                 .ok_or(CurveDiscretizationError::Evaluation)
         };
+        // 区間の中のノットで初めに分ける（ノットでは曲線が折れることがあるため）。区間の端にごく近く、その点が端の点と
+        // 許容弦誤差以内に重なるノットでは分けない（丸め誤差で区間の端がノットのわずかに外に出ると、幅のほとんどない
+        // 小区間ができ、長さのほとんどない弦の角度で分け続けて、同じ所に重なる点を作る。端から離れた所で折れる
+        // ノットは、パラメータで端に近くても分ける）
+        let margin = (range.1 - range.0) * KNOT_END_MARGIN_FRACTION;
+        let ends = (point(range.0)?, point(range.1)?);
+        let mut seeds = vec![range.0];
+        for &knot in <NurbsCurve3D<f64> as NurbsCurve3DProperties<f64>>::knot_vector(self) {
+            if !(knot > range.0 && knot < range.1 && seeds.last().is_some_and(|&last| knot > last))
+            {
+                continue;
+            }
+            let near_end = if knot <= range.0 + margin {
+                Some(ends.0)
+            } else if knot >= range.1 - margin {
+                Some(ends.1)
+            } else {
+                None
+            };
+            if let Some(end) = near_end
+                && point(knot)?.distance_to(end) <= settings.chord_tolerance
+            {
+                continue;
+            }
+            seeds.push(knot);
+        }
+        seeds.push(range.1);
         let mut points = vec![CurvePoint {
             parameter: range.0,
             point: point(range.0)?,

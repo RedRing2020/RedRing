@@ -218,19 +218,46 @@ fn a_knot_just_inside_the_end_of_the_range_does_not_gather_points() {
         None,
     )
     .unwrap();
+    // 重なるとみなす点の距離（丸め誤差の程度。許容弦誤差よりずっと小さい正しい短い弦は、これより長い）
+    const GATHERED_DISTANCE: f64 = 1.0e-9;
     for tolerance in [0.001, 0.05] {
         let settings = settings(tolerance);
         let points = curve.discretize((start, 1.0), &settings).unwrap();
         // 曲線の始めの、同じ所に重なる点を作らない
         for pair in points.windows(2) {
             assert!(
-                pair[0].point.distance_to(pair[1].point) > 1e-9,
+                pair[0].point.distance_to(pair[1].point) > GATHERED_DISTANCE,
                 "points gather at {:?}",
                 pair[0].point
             );
         }
         assert_within(&points, &settings, |t| curve.point_at_parameter(t).unwrap());
     }
+}
+
+#[test]
+fn a_corner_just_inside_the_end_of_the_range_but_away_from_it_is_split() {
+    // 次数 1 の折れ線で、ノット 0 の折れ点は、区間の始め（-1e-10）にパラメータではごく近いが、3 次元では 0.1 離れる
+    let start = -1.0e-10;
+    let curve = <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+        1,
+        vec![-1.0, -1.0, 0.0, 1.0, 1.0],
+        &[
+            Point3D::new(-1.0e9, 0.0, 0.0),
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        ],
+        None,
+    )
+    .unwrap();
+    let settings = CurveDiscretizationSettings {
+        max_points: 3,
+        ..settings(0.001)
+    };
+    let points = curve.discretize((start, 1.0), &settings).unwrap();
+    // 区間の始め・折れ点・終わりの 3 点
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[1].parameter, 0.0);
 }
 
 #[test]
