@@ -575,7 +575,7 @@ fn a_thin_crossing_where_two_edges_meet_at_a_vertex_is_removed() {
     let settings = settings(0.01);
     let mut region = region(&loops, &Plane, &settings).unwrap();
     assert!(!region.crossing_edges().is_empty());
-    region.remove_thin_crossings(&Plane, 0.01);
+    region.remove_thin_crossings(&Plane, |_| 0.01);
     assert!(region.crossing_edges().is_empty());
     let result = region.triangulate(&Plane, &settings).unwrap();
     // 交わる点より先（頂点と、その手前の 2 点）は、三角形の頂点にならない
@@ -618,7 +618,7 @@ fn a_face_pinched_by_two_crossing_edges_is_split_in_two() {
     let settings = settings(0.01);
     let mut region = region(&loops, &Plane, &settings).unwrap();
     assert!(!region.crossing_edges().is_empty());
-    region.remove_thin_crossings(&Plane, 0.01);
+    region.remove_thin_crossings(&Plane, |_| 0.01);
     assert!(region.crossing_edges().is_empty());
     let result = region.triangulate(&Plane, &settings).unwrap();
     let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
@@ -652,7 +652,7 @@ fn a_face_pinched_at_a_point_on_an_edge_is_split_at_that_point() {
     let settings = settings(0.01);
     let mut region = region(&loops, &Plane, &settings).unwrap();
     assert!(!region.crossing_edges().is_empty());
-    region.remove_thin_crossings(&Plane, 0.01);
+    region.remove_thin_crossings(&Plane, |_| 0.01);
     assert!(region.crossing_edges().is_empty());
     let result = region.triangulate(&Plane, &settings).unwrap();
     // くびれの点は、足した点でなく、その境界の点にする
@@ -709,7 +709,7 @@ fn a_reversed_part_wide_on_a_curved_surface_is_not_removed() {
     let settings = settings(0.01);
     let mut region = region(&loops, &TallArch, &settings).unwrap();
     assert!(!region.crossing_edges().is_empty());
-    region.remove_thin_crossings(&TallArch, 0.5);
+    region.remove_thin_crossings(&TallArch, |_| 0.5);
     assert!(!region.crossing_edges().is_empty());
 }
 
@@ -775,7 +775,7 @@ fn a_reversed_part_over_an_inner_bump_is_not_removed() {
     let settings = settings(0.01);
     let mut region = region(&loops, &InnerBump, &settings).unwrap();
     assert!(!region.crossing_edges().is_empty());
-    region.remove_thin_crossings(&InnerBump, 2.0);
+    region.remove_thin_crossings(&InnerBump, |_| 2.0);
     assert!(!region.crossing_edges().is_empty());
 }
 
@@ -832,7 +832,162 @@ fn a_reversed_part_long_across_a_curved_direction_is_not_removed() {
     let settings = settings(0.01);
     let mut region = region(&loops, &ArchAlongU, &settings).unwrap();
     assert!(!region.crossing_edges().is_empty());
-    region.remove_thin_crossings(&ArchAlongU, 0.5);
+    region.remove_thin_crossings(&ArchAlongU, |_| 0.5);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_face_pinched_at_a_point_on_an_edge_with_nearly_parallel_edges_is_split_at_that_point() {
+    // (10, 0) の点が (0, 0) から (20, 0) までの辺の上にあり、そこへ入る辺と出る辺が、底の辺と平行とみなすほど
+    // わずかに傾く（交わる点は求められないが、端の点で分けられる）
+    let height = 1.0e-10;
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, height),
+            (10.0, 0.0),
+            (0.0, height),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    assert_eq!(region.polygons.len(), 2);
+}
+
+#[test]
+fn a_pinched_face_far_from_the_origin_keeps_both_sides() {
+    // くびれの左右（左は面積 0.5、右は面積 38）を、u・v とも 2^27 ずらす（座標そのものの積では、左の面積が丸めで
+    // 落ちる）
+    let offset = 2.0_f64.powi(27);
+    let loops = vec![ring(
+        0,
+        [(0.0, 0.0), (20.0, 0.0), (20.0, 4.0), (1.0, 0.0), (0.0, 1.0)]
+            .map(|(u, v)| (u + offset, v + offset)),
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    assert_eq!(region.polygons.len(), 2);
+}
+
+#[test]
+fn a_thin_crossing_with_another_crossing_inside_is_removed_after_the_inner_one_is_split() {
+    // 2 つの稜線が、(10, 0) の頂点に細い先で集まり、x = 5.9 付近で交わり、その先の x = 9.04 付近でもまた交わる。
+    // はじめの交わりの先の部分は、逆の向きの細い部分（x = 9.04 まで）と、元の向きの小さな先（その先）からなり、
+    // 中でまだ交わる。先で分けた後は、逆の向きの細い部分だけになる
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (2.0, -0.05),
+            (6.0, 0.002),
+            (9.8, -0.0005),
+            (10.0, 0.0),
+            (9.8, 0.0005),
+            (6.0, -0.002),
+            (2.0, 0.05),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_reversed_part_that_still_crosses_itself_is_not_removed() {
+    // (0, 0) で交わり、右の部分の中の (2, 3) でもまた交わる。右の部分は、向きの違う 2 つの部分（どちらも面積 4）
+    // の面積が打ち消し合い、面積がないように見える
+    let loops = vec![ring(
+        0,
+        [
+            (-4.0, -6.0),
+            (4.0, 6.0),
+            (0.0, 4.0),
+            (4.0, 2.0),
+            (-4.0, -2.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    // 右の部分は捨てない（右の部分の中の逆の向きの部分は幅が広く、交わりが残る）
+    assert!(!region.crossing_edges().is_empty());
+}
+
+/// 20 × 20 の正方形（u・v が 0 から 20）の内側だけが滑らかに盛り上がる曲面（縁の高さと傾きは 0、山の高さ 4）。
+/// 格子の刻みは両方向とも 1
+struct SquareBump;
+
+impl SquareBump {
+    /// 高さと、その u・v の向きの傾き
+    fn height(u: f64, v: f64) -> (f64, f64, f64) {
+        if !((0.0..=20.0).contains(&u) && (0.0..=20.0).contains(&v)) {
+            return (0.0, 0.0, 0.0);
+        }
+        let k = std::f64::consts::PI / 20.0;
+        let (a, b) = ((k * u).sin().powi(2), (k * v).sin().powi(2));
+        let (da, db) = ((2.0 * k * u).sin() * k, (2.0 * k * v).sin() * k);
+        (4.0 * a * b, 4.0 * da * b, 4.0 * a * db)
+    }
+}
+
+impl TriangulationSurface for SquareBump {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, Self::height(u, v).0))
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        let (_, du, dv) = Self::height(u, v);
+        Some(Vector3D::new(-du, -dv, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(1.0), Some(1.0))
+    }
+}
+
+#[test]
+fn a_reversed_part_with_a_wide_bumped_end_is_not_removed() {
+    // 2 本の辺が (1020, 10) で交わる。左の部分は逆の向きで、20 × 20 の正方形に、長さ約 1000・幅 0.1 の細い部分が
+    // つながる（三角形分割の座標での平均の幅は約 0.48）。正方形の内側には山があるが、縁の法線はそろう
+    let loops = vec![ring(
+        0,
+        [
+            (1019.0, 10.05),
+            (1021.0, 9.95),
+            (1021.0, 0.0),
+            (1100.0, 0.0),
+            (1100.0, 20.0),
+            (1021.0, 20.0),
+            (1021.0, 10.05),
+            (1019.0, 9.95),
+            (20.0, 9.95),
+            (20.0, 0.0),
+            (0.0, 0.0),
+            (0.0, 20.0),
+            (20.0, 20.0),
+            (20.0, 10.05),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &SquareBump, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&SquareBump, |_| 0.5);
     assert!(!region.crossing_edges().is_empty());
 }
 
@@ -856,7 +1011,7 @@ fn a_wide_crossing_is_not_removed() {
     )];
     let settings = settings(0.01);
     let mut region = region(&loops, &Plane, &settings).unwrap();
-    region.remove_thin_crossings(&Plane, 0.01);
+    region.remove_thin_crossings(&Plane, |_| 0.01);
     assert!(!region.crossing_edges().is_empty());
     assert_eq!(
         region.triangulate(&Plane, &settings).unwrap_err(),

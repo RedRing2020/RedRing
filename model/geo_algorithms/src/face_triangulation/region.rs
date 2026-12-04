@@ -187,27 +187,46 @@ impl FaceRegion {
     ///
     /// - 両方が元の多角形と同じ向きなら、くびれの左右なので、両方を残す（範囲は変わらない）
     /// - 片方が逆の向きか面積がなければ、面の外に出た部分なので、平均の幅（3 次元の面積の 2 倍を周の長さで割った
-    ///   値）が `max_width` 以下なら捨てる
+    ///   値）が、交わる 2 本の辺の端の点（4 点）を `max_width` に渡して得る上限以下なら捨てる
     ///
     /// 交わる点は、足した点として、残す部分に入れる。幅が広い・交わる点が決まらない（辺が平行）交わりと、違う
-    /// 多角形の辺の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てた部分の境界の点は、この面の
-    /// 三角形の頂点にならない（隣の面とは、捨てた部分の幅の程度で離れる）。
-    pub fn remove_thin_crossings(&mut self, surface: &impl TriangulationSurface, max_width: f64) {
+    /// 多角形の辺の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てる部分の中でまだ辺が交わる
+    /// 交わりは、ほかの交わりで多角形を分けた後に確かめ直し、そのときも中で交われば残す。捨てた部分の境界の点は、
+    /// この面の三角形の頂点にならない（隣の面とは、捨てた部分の幅の程度で離れる）。
+    pub fn remove_thin_crossings(
+        &mut self,
+        surface: &impl TriangulationSurface,
+        max_width: impl Fn([FaceVertex; 4]) -> f64,
+    ) {
+        // 分けなかった組（多角形を分けるまで、確かめ直さない）
         let mut kept: HashSet<[[FaceVertex; 2]; 2]> = HashSet::new();
         let limit = self.polygons.iter().map(Vec::len).sum::<usize>();
-        for _ in 0..limit {
+        let mut splits = 0;
+        loop {
             let edges = self.edges();
             let found = find_crossing(&edges, |first, second| {
                 let (first, second) = (first.min(second), first.max(second));
                 let pair = [edges[first].vertices, edges[second].vertices];
-                (edges[first].polygon == edges[second].polygon && !kept.contains(&pair))
-                    .then_some((first, second, pair))
+                // 多角形の点の並びが変わっても、同じ 2 本の辺の組は同じ組とする
+                let key = [pair[0].min(pair[1]), pair[0].max(pair[1])];
+                (edges[first].polygon == edges[second].polygon && !kept.contains(&key))
+                    .then_some((first, second, pair, key))
             });
-            let Some((first, second, pair)) = found else {
+            let Some((first, second, pair, key)) = found else {
                 return;
             };
-            if !self.split_at_crossing(&edges[first], &edges[second], surface, max_width) {
-                kept.insert(pair);
+            let [[a, b], [c, d]] = pair;
+            let max_width = max_width([a, b, c, d]);
+            if self.split_at_crossing(&edges[first], &edges[second], surface, max_width) {
+                // 形が変わったので、分けなかった組も確かめ直す（捨てる部分の中の交わりを分けた後は、捨てられる
+                // ことがある）
+                kept.clear();
+                splits += 1;
+                if splits >= limit {
+                    return;
+                }
+            } else {
+                kept.insert(key);
             }
         }
     }
@@ -225,9 +244,6 @@ impl FaceRegion {
         max_width: f64,
     ) -> bool {
         let segments = ((first.from, first.to), (second.from, second.to));
-        let Some(crossing) = intersection(segments.0, segments.1) else {
-            return false;
-        };
         let polygon = &self.polygons[first.polygon];
         let next = |index: usize| (index + 1) % polygon.len();
         let ends = [
@@ -236,12 +252,18 @@ impl FaceRegion {
             second.index,
             next(second.index),
         ];
+        // 端の点の接触は、向きの判定で決める（ほぼ平行な辺でも、交わる点を求めずに分けられる）
         let point = match end_on_other(segments.0, segments.1) {
             Some(end) => polygon[ends[end]],
-            None => RegionPoint {
-                vertex: FaceVertex::Added(self.added.len()),
-                uv: Point2D::new(crossing.0 / self.scale.0, crossing.1 / self.scale.1),
-            },
+            None => {
+                let Some(crossing) = intersection(segments.0, segments.1) else {
+                    return false;
+                };
+                RegionPoint {
+                    vertex: FaceVertex::Added(self.added.len()),
+                    uv: Point2D::new(crossing.0 / self.scale.0, crossing.1 / self.scale.1),
+                }
+            }
         };
         // 交わる点から、first の終わりの点から second の始めの点までを通って、交わる点に戻る部分と、残りの部分
         // 端の点で分けたときは、その点が続けて 2 回並ぶので、1 つにする
@@ -271,6 +293,15 @@ impl FaceRegion {
                     (false, true) => (outer, inner),
                     _ => return false,
                 };
+                // 捨てる部分の中でまだ辺が交わると、向きの違う部分の面積が打ち消し合い、幅を小さく見る
+                if find_crossing(
+                    &self.polygon_edges(first.polygon, &removed),
+                    |_, _| Some(()),
+                )
+                .is_some()
+                {
+                    return false;
+                }
                 if !self
                     .mean_width(&removed, surface)
                     .is_some_and(|width| width <= max_width)
@@ -286,9 +317,17 @@ impl FaceRegion {
         true
     }
 
-    /// 多角形の、三角形分割の座標での符号つきの面積（反時計回りが正）
+    /// 多角形の、三角形分割の座標での符号つきの面積（反時計回りが正）。座標の大きさで丸め落ちないように、最初の点
+    /// からの差で求める
     fn signed_area(&self, polygon: &[RegionPoint]) -> f64 {
-        let position = |point: &RegionPoint| self.position(point.uv);
+        let Some(first) = polygon.first() else {
+            return 0.0;
+        };
+        let origin = self.position(first.uv);
+        let position = |point: &RegionPoint| {
+            let (x, y) = self.position(point.uv);
+            (x - origin.0, y - origin.1)
+        };
         (0..polygon.len())
             .map(|index| {
                 let (a, b) = (
@@ -305,14 +344,15 @@ impl FaceRegion {
     /// 1 つ）より大きい、点を曲面に写せない、点の法線が決まらない、法線の向きが最初の点の法線から直角以上に変わる
     /// 多角形は `None`（幅を小さく見ずには決められない）
     ///
-    /// 法線と 3 次元の点は、多角形の点と、三角形分割の座標で 1 より長い辺を長さ 1 以下に等しく分けた点で測る。
-    /// 測る点の間隔が格子の刻み以下で、多角形が格子の刻みより細いときだけ、測る点の間で曲面が曲がらないと言える
-    /// （格子の刻みは、その向きの曲がりで許容弦誤差と法線の角の上限を守る幅なので、刻みより細い多角形の内側と、
-    /// 刻み以下の間隔の点の間では、曲面は測る点から許容弦誤差の程度しか離れない）。刻みのない向きは、三角形分割の
-    /// 座標で範囲の全体が 1 なので、その向きには分けない。測る点が [`MAX_WIDTH_SAMPLES`] を超える多角形も `None`
+    /// 法線は、多角形の点、三角形分割の座標で 1 より長い辺を長さ 1 以下に等しく分けた点（3 次元の点もここで測る）
+    /// と、多角形の内側の格子の点（三角形分割の座標が整数の点）で測る。多角形のどの点も、測る点から格子の刻み 2 つ
+    /// 程度の内にある（内側の点は、4 隅が多角形の内側の格子のマスにあるか、多角形の辺から刻み √2 以内にある）ので、
+    /// 測る点の間で曲面が曲がらないと言える（格子の刻みは、その向きの曲がりで許容弦誤差と法線の角の上限を守る幅）。
+    /// 刻みのない向きは、三角形分割の座標で範囲の全体が 1 なので、その向きには分けない。測る点が
+    /// [`MAX_WIDTH_SAMPLES`] を超える多角形も `None`
     ///
-    /// 面積は、測る点の 3 次元の多角形の面積ベクトルの長さを、測る点の法線と最初の点の法線のなす角の最大 θ の cos
-    /// で割った値とする。曲がった面の上の多角形では、面積ベクトルの和の、向きの違う部分が打ち消し合う。面積ベクトルの和の
+    /// 面積は、辺の上の測る点の 3 次元の多角形の面積ベクトルの長さを、測る点の法線と最初の点の法線のなす角の最大 θ
+    /// の cos で割った値とする。曲がった面の上の多角形では、面積ベクトルの和の、向きの違う部分が打ち消し合う。面積ベクトルの和の
     /// 長さは、最初の点の法線の向きの成分より短くなく、その成分は、法線が θ 以内で変わる面の面積の cos θ 倍より
     /// 小さくないので、cos θ で割った値は、面積より小さくならない（法線は測る点でだけ測る）。点の間の小さな凹凸は、
     /// 面積ベクトルの和で打ち消し合ったままにする（凹凸を足し合わせると、細い部分の面積を大きく見るため）。
@@ -361,9 +401,12 @@ impl FaceRegion {
                 _ => surface.point_at(uv.x(), uv.y()),
             })
             .collect::<Option<Vec<Point3D<f64>>>>()?;
+        let inside = self.grid_points_inside(polygon, MAX_WIDTH_SAMPLES - samples.len())?;
         let normals = samples
             .iter()
-            .map(|&(uv, _)| {
+            .map(|&(uv, _)| uv)
+            .chain(inside)
+            .map(|uv| {
                 let normal = surface.normal_at(uv.x(), uv.y())?;
                 let length = normal.length();
                 (length.is_finite() && length > 0.0).then(|| normal * (1.0 / length))
@@ -392,6 +435,53 @@ impl FaceRegion {
         width.is_finite().then_some(width)
     }
 
+    /// 多角形の内側の、三角形分割の座標が整数の点の (u, v)。`limit` 個を超えれば `None`
+    fn grid_points_inside(
+        &self,
+        polygon: &[RegionPoint],
+        limit: usize,
+    ) -> Option<Vec<Point2D<f64>>> {
+        let positions: Vec<(f64, f64)> = polygon
+            .iter()
+            .map(|point| self.position(point.uv))
+            .collect();
+        let (low, high) = positions
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
+                (low.min(point.1), high.max(point.1))
+            });
+        let rows = (low.ceil(), high.floor());
+        if !(rows.0.is_finite() && rows.1.is_finite()) || rows.1 - rows.0 > limit as f64 {
+            return None;
+        }
+        let mut points = Vec::new();
+        let mut row = rows.0;
+        while row <= rows.1 {
+            // 行の直線と辺の交わる点の u（下の端を含み、上の端を含まない）を並べ、組ごとの間が内側
+            let mut crossings: Vec<f64> = (0..positions.len())
+                .filter_map(|index| {
+                    let (a, b) = (positions[index], positions[(index + 1) % positions.len()]);
+                    ((a.1 <= row) != (b.1 <= row))
+                        .then(|| a.0 + (row - a.1) / (b.1 - a.1) * (b.0 - a.0))
+                })
+                .collect();
+            crossings.sort_by(f64::total_cmp);
+            for &[low, high] in crossings.as_chunks::<2>().0 {
+                let (from, to) = (low.ceil(), high.floor());
+                if to - from + 1.0 > (limit - points.len()) as f64 {
+                    return None;
+                }
+                let mut column = from;
+                while column <= to {
+                    points.push(Point2D::new(column / self.scale.0, row / self.scale.1));
+                    column += 1.0;
+                }
+            }
+            row += 1.0;
+        }
+        Some(points)
+    }
+
     /// (u, v) の点の、三角形分割の座標
     fn position(&self, uv: Point2D<f64>) -> (f64, f64) {
         (
@@ -405,17 +495,22 @@ impl FaceRegion {
         self.polygons
             .iter()
             .enumerate()
-            .flat_map(|(polygon_index, polygon)| {
-                (0..polygon.len()).map(move |index| {
-                    let (from, to) = (polygon[index], polygon[(index + 1) % polygon.len()]);
-                    Edge {
-                        polygon: polygon_index,
-                        index,
-                        vertices: [from.vertex, to.vertex],
-                        from: self.position(from.uv),
-                        to: self.position(to.uv),
-                    }
-                })
+            .flat_map(|(polygon_index, polygon)| self.polygon_edges(polygon_index, polygon))
+            .collect()
+    }
+
+    /// `polygon_index` 番目の多角形を `polygon` とした辺（三角形分割の座標）
+    fn polygon_edges(&self, polygon_index: usize, polygon: &[RegionPoint]) -> Vec<Edge> {
+        (0..polygon.len())
+            .map(|index| {
+                let (from, to) = (polygon[index], polygon[(index + 1) % polygon.len()]);
+                Edge {
+                    polygon: polygon_index,
+                    index,
+                    vertices: [from.vertex, to.vertex],
+                    from: self.position(from.uv),
+                    to: self.position(to.uv),
+                }
             })
             .collect()
     }

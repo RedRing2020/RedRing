@@ -670,6 +670,72 @@ pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
 /// 許容誤差は、形ごとに別に決める）
 const BREP_TOLERANCE: f64 = 1.0e-9;
 
+/// 試験の B-rep: z = 0 の平面の上の、直線の稜線で (0, −1)・(5, −0.25)・(9, 0.003)・(10, 0)・(9, −0.003)・
+/// (5, 0.25)・(0, 1) を結ぶ面 1 つ。(5, ∓0.25) から (9, ±0.003) への 2 本の稜線が、先の (10, 0) の手前で 0.006 だけ
+/// 交わる（交わった先の細い部分の平均の幅は約 0.003）。その 2 本と、先の 2 本の稜線の許容誤差は `tip_tolerance`、
+/// ほかの稜線の許容誤差は `side_tolerance`
+pub(crate) fn thin_tip_brep(tip_tolerance: f64, side_tolerance: f64) -> Brep<f64> {
+    use geo_contracts::{InfiniteLine3DConstructor, Plane3DConstructor};
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{
+        EdgeUse, Point3D, TopoInfiniteLine3D, TopoPlane3D, TopologyToleranceSettings,
+    };
+    let mut brep = Brep::new(TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let points = [
+        (0.0, -1.0),
+        (5.0, -0.25),
+        (9.0, 0.003),
+        (10.0, 0.0),
+        (9.0, -0.003),
+        (5.0, 0.25),
+        (0.0, 1.0),
+    ]
+    .map(|(x, y)| Point3D::new(x, y, 0.0));
+    let tolerance = |edge: usize| {
+        if (1..=4).contains(&edge) {
+            tip_tolerance
+        } else {
+            side_tolerance
+        }
+    };
+    let vertices: Vec<_> = (0..points.len())
+        .map(|index| {
+            let (before, after) = ((index + points.len() - 1) % points.len(), index);
+            brep.add_vertex(points[index], tolerance(before).max(tolerance(after)))
+                .unwrap()
+        })
+        .collect();
+    let uses: Vec<EdgeUse> = (0..points.len())
+        .map(|index| {
+            let (a, b) = (index, (index + 1) % points.len());
+            let line = TopoInfiniteLine3D::from_two_points(points[a], points[b]).unwrap();
+            let edge = brep
+                .add_edge(
+                    vertices[a],
+                    vertices[b],
+                    CurveRef::Line(line),
+                    (0.0, points[a].distance_to(points[b])),
+                    tolerance(index),
+                )
+                .unwrap();
+            EdgeUse {
+                edge,
+                forward: true,
+            }
+        })
+        .collect();
+    let plane = SurfaceRef::Plane(
+        TopoPlane3D::from_three_points(
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    );
+    brep.add_face(plane, true, vec![uses]).unwrap();
+    brep
+}
+
 /// 試験の B-rep: z = 0 の平面の上の、長さ 10 の 2 本の直線の稜線だけで囲む面 1 つ。2 本目の稜線は、1 本目から
 /// 0.0001 だけ離れて戻る（幅が 0.0001 の細長い面。稜線と頂点の許容誤差は 0.001）
 pub(crate) fn sliver_face_brep() -> Brep<f64> {

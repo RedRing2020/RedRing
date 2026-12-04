@@ -289,6 +289,50 @@ struct Prepared<'a> {
     region: Option<FaceRegion>,
     /// 交わる (u, v) の多角形の辺（境界の点の番号の組）
     crossing: Vec<[usize; 2]>,
+    /// 稜線の許容誤差（稜線の隣り合う 2 点の番号の組（小さい順）ごとと、点の番号ごと（その点を持つ稜線の最大））
+    tolerances: EdgeTolerances,
+}
+
+/// 稜線の許容誤差（稜線の隣り合う 2 点の番号の組（小さい順）ごとと、点の番号ごと（その点を持つ稜線の最大））
+#[derive(Default)]
+struct EdgeTolerances {
+    segments: HashMap<[usize; 2], f64>,
+    points: HashMap<usize, f64>,
+}
+
+impl EdgeTolerances {
+    /// 稜線の点 `points`（番号）と許容誤差 `tolerance` を覚える
+    fn add(&mut self, points: &[(f64, usize)], tolerance: f64) {
+        for &(_, index) in points {
+            let entry = self.points.entry(index).or_insert(tolerance);
+            *entry = entry.max(tolerance);
+        }
+        for pair in points.windows(2) {
+            let (a, b) = (pair[0].1, pair[1].1);
+            let entry = self
+                .segments
+                .entry([a.min(b), a.max(b)])
+                .or_insert(tolerance);
+            *entry = entry.max(tolerance);
+        }
+    }
+
+    /// 多角形の辺（両端の頂点）の稜線の許容誤差。両端が稜線の点なら、その 2 点を結ぶ稜線のもの、片方が足した点
+    /// なら、もう一方の点を持つ稜線の最大（どの稜線か決まらないため）。決まらなければ 0
+    fn of_edge(&self, [from, to]: [FaceVertex; 2]) -> f64 {
+        match (from, to) {
+            (FaceVertex::Boundary(a), FaceVertex::Boundary(b)) => self
+                .segments
+                .get(&[a.min(b), a.max(b)])
+                .copied()
+                .unwrap_or(0.0),
+            (FaceVertex::Boundary(index), FaceVertex::Added(_))
+            | (FaceVertex::Added(_), FaceVertex::Boundary(index)) => {
+                self.points.get(&index).copied().unwrap_or(0.0)
+            }
+            (FaceVertex::Added(_), FaceVertex::Added(_)) => 0.0,
+        }
+    }
 }
 
 /// 面 `face` のループを (u, v) の多角形にし、切れ目を入れた範囲を作って、交わる辺を確かめる
@@ -303,6 +347,7 @@ fn prepare_face<'a>(
     let mut loops = Vec::with_capacity(brep.face(face).loops().len());
     // 球の極の点の番号（極を越える稜線のある面で、極の線の上に足す点。面の中で、極ごとに 1 つ）
     let mut poles: HashMap<u64, usize> = HashMap::new();
+    let mut tolerances = EdgeTolerances::default();
     for &loop_index in brep.face(face).loops() {
         let face_loop = brep.face_loop(loop_index);
         let uses = face_loop.uses();
@@ -313,6 +358,7 @@ fn prepare_face<'a>(
             let edge_points = edges.edges[&edge_use.edge]
                 .as_ref()
                 .map_err(|error| ShellFaceError::Edge(*error))?;
+            tolerances.add(edge_points, brep.edge(edge_use.edge).tolerance());
             let ordered: Vec<(f64, usize)> = if edge_use.forward {
                 edge_points.clone()
             } else {
@@ -397,6 +443,7 @@ fn prepare_face<'a>(
         loops,
         region,
         crossing,
+        tolerances,
     })
 }
 
@@ -500,15 +547,12 @@ impl Prepared<'_> {
         };
         if !self.crossing.is_empty() {
             // 稜線を分け直しても交わる所のうち、稜線が接する所で、稜線の許容誤差と点の間の弦のずれの中で交わった
-            // 細い部分を捨てる
-            let edge_tolerance = brep
-                .face(self.face)
-                .loops()
-                .iter()
-                .flat_map(|&loop_index| brep.face_loop(loop_index).uses())
-                .map(|edge_use| brep.edge(edge_use.edge).tolerance())
-                .fold(0.0_f64, f64::max);
-            region.remove_thin_crossings(&self.surface, edge_tolerance + settings.chord_tolerance);
+            // 細い部分を捨てる。許容誤差は、交わる 2 本の辺の稜線のものを使う
+            let tolerances = &self.tolerances;
+            region.remove_thin_crossings(&self.surface, |[a, b, c, d]| {
+                tolerances.of_edge([a, b]).max(tolerances.of_edge([c, d]))
+                    + settings.chord_tolerance
+            });
             if !region.crossing_edges().is_empty() {
                 return Err(ShellFaceError::Crossing);
             }

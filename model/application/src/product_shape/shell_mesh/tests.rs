@@ -5,7 +5,7 @@ use super::*;
 use crate::product_shape::test_fixtures::{
     BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep, extruded_arch_brep,
     extruded_ellipse_brep, plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
-    sphere_patch_over_pole_brep, torus_brep,
+    sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -321,6 +321,16 @@ fn a_nurbs_side_collapsed_to_a_point_does_not_make_the_grid_fine() {
             );
         }
     }
+}
+
+#[test]
+fn a_thin_crossing_is_removed_within_the_tolerance_of_its_own_edges() {
+    // 交わった細い部分（平均の幅は約 0.003）は、交わる稜線の許容誤差と許容弦誤差の和（0.011）より細いので捨てる
+    let mesh = triangulate_brep(&thin_tip_brep(0.01, 0.0001), 0.001);
+    assert!(mesh.faces[0].is_ok());
+    // 交わる稜線の許容誤差と許容弦誤差の和（0.0011）より太いので、ほかの稜線の許容誤差（0.01）が大きくても捨てない
+    let mesh = triangulate_brep(&thin_tip_brep(0.0001, 0.01), 0.001);
+    assert!(matches!(mesh.faces[0], Err(ShellFaceError::Crossing)));
 }
 
 #[test]
