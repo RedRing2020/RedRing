@@ -536,6 +536,489 @@ fn crossing_edges_are_reported() {
     );
 }
 
+/// 平面の三角形の (u, v) の面積の和（境界の点は `loops` の (u, v)、足した点は結果の (u, v)）
+fn plane_area(loops: &[Vec<LoopPoint>], result: &FaceTriangulation) -> f64 {
+    let boundary: HashMap<usize, Point2D<f64>> = loops
+        .iter()
+        .flatten()
+        .map(|point| (point.vertex, point.uv))
+        .collect();
+    let uv = |vertex: FaceVertex| match vertex {
+        FaceVertex::Boundary(index) => boundary[&index],
+        FaceVertex::Added(index) => result.added[index].uv,
+    };
+    result
+        .triangles
+        .iter()
+        .map(|&triangle| {
+            let [a, b, c] = triangle.map(uv);
+            ((b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x())) / 2.0
+        })
+        .sum()
+}
+
+#[test]
+fn a_thin_crossing_where_two_edges_meet_at_a_vertex_is_removed() {
+    // 2 つの稜線が、(10, 0) の頂点に細い先で集まり、先の手前で 0.006 だけ交わる
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (5.0, -0.25),
+            (9.0, 0.003),
+            (10.0, 0.0),
+            (9.0, -0.003),
+            (5.0, 0.25),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    // 交わる点より先（頂点と、その手前の 2 点）は、三角形の頂点にならない
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    for vertex in [2, 3, 4] {
+        assert!(!used.contains(&FaceVertex::Boundary(vertex)));
+    }
+    assert!(
+        used.iter()
+            .any(|vertex| matches!(vertex, FaceVertex::Added(_)))
+    );
+    // 交わる点（x = 5 + 4 × 0.25 / 0.253、v = 0）までの面積
+    let crossing = 5.0 + 4.0 * 0.25 / 0.253;
+    let expected = (2.0 + 0.5) / 2.0 * 5.0 + 0.5 * (crossing - 5.0) / 2.0;
+    let area = plane_area(&loops, &result);
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area}, expected {expected}"
+    );
+}
+
+#[test]
+fn a_face_pinched_by_two_crossing_edges_is_split_in_two() {
+    // 2 つの稜線が、x = 10 の所で接し、0.004 だけ交わる（くびれの左右に、面が分かれる）
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (5.0, -0.5),
+            (10.0, 0.002),
+            (15.0, -0.5),
+            (20.0, -1.0),
+            (20.0, 1.0),
+            (15.0, 0.5),
+            (10.0, -0.002),
+            (5.0, 0.5),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    for vertex in [2, 7] {
+        assert!(!used.contains(&FaceVertex::Boundary(vertex)));
+    }
+    // くびれの左右の 2 つの部分（交わる点は x = 5 + 5 × 0.5 / 0.502 と、その対称の点。v = 0）の面積で、交わった
+    // 細い部分を含まない
+    let crossing = 5.0 + 5.0 * 0.5 / 0.502;
+    let expected = 2.0 * ((2.0 + 1.0) / 2.0 * 5.0 + (crossing - 5.0) / 2.0);
+    let area = plane_area(&loops, &result);
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area}, expected {expected}"
+    );
+}
+
+#[test]
+fn a_face_pinched_at_a_point_on_an_edge_is_split_at_that_point() {
+    // (10, 0) の点が、(0, 0) から (20, 0) までの辺の上にあり、面がその点でくびれる（左右の 2 つの三角形）
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 1.0),
+            (10.0, 0.0),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    // くびれの点は、足した点でなく、その境界の点にする
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    assert!(used.contains(&FaceVertex::Boundary(3)));
+    assert!(
+        !used
+            .iter()
+            .any(|vertex| matches!(vertex, FaceVertex::Added(_)))
+    );
+    let area = plane_area(&loops, &result);
+    assert!((area - 10.0).abs() < 1e-9, "area {area}");
+}
+
+/// u の向きに高く山なりに曲がる曲面（z = 1000 u (1.5 − u)）
+struct TallArch;
+
+impl TriangulationSurface for TallArch {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, 1000.0 * u * (1.5 - u)))
+    }
+    fn normal_at(&self, u: f64, _v: f64) -> Option<Vector3D<f64>> {
+        Some(Vector3D::new(-1000.0 * (1.5 - 2.0 * u), 0.0, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.01), None)
+    }
+}
+
+#[test]
+fn a_reversed_part_wide_on_a_curved_surface_is_not_removed() {
+    // 2 本の辺が (2, 0) で交わる 8 の字。左の部分（u が 0 から 1.5、v が −10 から 10）は逆の向きで、曲面の上では
+    // 山を越えて広い（幅は約 10）が、面積ベクトルの和は、山の両側が打ち消し合い、平らな長方形の面積ほどしかない
+    let mut points = vec![(2.5, 0.5), (1.5, -0.5), (1.5, -10.0)];
+    points.extend(line((1.5, -10.0), (0.0, -10.0), 30).skip(1));
+    points.extend(line((0.0, -10.0), (0.0, 10.0), 1));
+    points.extend(line((0.0, 10.0), (1.5, 10.0), 30));
+    points.extend([
+        (1.5, 10.0),
+        (1.5, 0.5),
+        (2.5, -0.5),
+        (2.5, -10.0),
+        (6.0, -10.0),
+        (6.0, 10.0),
+        (2.5, 10.0),
+    ]);
+    let loops = vec![ring(0, points)];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &TallArch, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&TallArch, |_| 0.5);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+/// 縁が平らで、内側だけが高く盛り上がる曲面（u が 0 から 1.5、v が −10 から 10 の内側に、高さ約 100 の山）
+struct InnerBump;
+
+impl InnerBump {
+    /// 高さと、その u・v の向きの傾き（u が 0 から 1.5 の外は平ら）
+    fn height(u: f64, v: f64) -> (f64, f64, f64) {
+        if !(0.0..=1.5).contains(&u) {
+            return (0.0, 0.0, 0.0);
+        }
+        let s = (v + 10.0) / 20.0;
+        let (a, da) = (
+            u * u * (1.5 - u).powi(2),
+            2.0 * u * (1.5 - u) * (1.5 - 2.0 * u),
+        );
+        let (b, db) = (
+            s * s * (1.0 - s).powi(2),
+            2.0 * s * (1.0 - s) * (1.0 - 2.0 * s) / 20.0,
+        );
+        (5000.0 * a * b, 5000.0 * da * b, 5000.0 * a * db)
+    }
+}
+
+impl TriangulationSurface for InnerBump {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, Self::height(u, v).0))
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        let (_, du, dv) = Self::height(u, v);
+        Some(Vector3D::new(-du, -dv, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.01), Some(0.1))
+    }
+}
+
+#[test]
+fn a_reversed_part_over_an_inner_bump_is_not_removed() {
+    // 2 本の辺が (2, 0) で交わる 8 の字。左の部分（u が 0 から 1.5、v が −10 から 10）は逆の向きで、縁の高さは 0 で
+    // 法線もほぼ同じだが、内側に高さ約 100 の山がある。縁の点だけでは、平らな長方形の幅にしか見えない
+    let mut points = vec![(2.5, 0.5), (1.5, -0.5), (1.5, -10.0)];
+    points.extend(line((1.5, -10.0), (0.0, -10.0), 30).skip(1));
+    points.extend(line((0.0, -10.0), (0.0, 10.0), 40));
+    points.extend(line((0.0, 10.0), (1.5, 10.0), 30));
+    points.extend([
+        (1.5, 10.0),
+        (1.5, 0.5),
+        (2.5, -0.5),
+        (2.5, -10.0),
+        (6.0, -10.0),
+        (6.0, 10.0),
+        (2.5, 10.0),
+    ]);
+    let loops = vec![ring(0, points)];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &InnerBump, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&InnerBump, |_| 2.0);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+/// u の向きにだけ曲がる曲面（u が 0 から 1 の間で z = 100 u² (1 − u)²、その外は平ら）。v の向きには刻みがない
+struct ArchAlongU;
+
+impl ArchAlongU {
+    /// 高さと、その u の向きの傾き
+    fn height(u: f64) -> (f64, f64) {
+        if !(0.0..=1.0).contains(&u) {
+            return (0.0, 0.0);
+        }
+        (
+            100.0 * u * u * (1.0 - u).powi(2),
+            200.0 * u * (1.0 - u) * (1.0 - 2.0 * u),
+        )
+    }
+}
+
+impl TriangulationSurface for ArchAlongU {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, Self::height(u).0))
+    }
+    fn normal_at(&self, u: f64, _v: f64) -> Option<Vector3D<f64>> {
+        Some(Vector3D::new(-Self::height(u).1, 0.0, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.01), None)
+    }
+}
+
+#[test]
+fn a_reversed_part_long_across_a_curved_direction_is_not_removed() {
+    // 2 本の辺が (1, 0) で交わる 8 の字。左の部分（(0, −2), (0, 2), (1, 0) の三角形）は逆の向きで、三角形分割の座標
+    // （u は刻み 0.01、v は範囲の幅 4 で割る）では平均の幅が約 0.5 だが、u の向きに 100 刻み伸びて山を越える。
+    // 3 つの点の法線はそろい、点だけでは平らな三角形（平均の幅約 0.47）に見える
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -2.0),
+            (0.0, 2.0),
+            (2.0, -2.0),
+            (6.0, -2.0),
+            (6.0, 2.0),
+            (2.0, 2.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &ArchAlongU, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&ArchAlongU, |_| 0.5);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_face_pinched_at_a_point_on_an_edge_with_nearly_parallel_edges_is_split_at_that_point() {
+    // (10, 0) の点が (0, 0) から (20, 0) までの辺の上にあり、そこへ入る辺と出る辺が、底の辺と平行とみなすほど
+    // わずかに傾く（交わる点は求められないが、端の点で分けられる）
+    let height = 1.0e-10;
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, height),
+            (10.0, 0.0),
+            (0.0, height),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    assert_eq!(region.polygons.len(), 2);
+}
+
+#[test]
+fn a_pinched_face_far_from_the_origin_keeps_both_sides() {
+    // くびれの左右（左は面積 0.5、右は面積 38）を、u・v とも 2^27 ずらす（座標そのものの積では、左の面積が丸めで
+    // 落ちる）
+    let offset = 2.0_f64.powi(27);
+    let loops = vec![ring(
+        0,
+        [(0.0, 0.0), (20.0, 0.0), (20.0, 4.0), (1.0, 0.0), (0.0, 1.0)]
+            .map(|(u, v)| (u + offset, v + offset)),
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    assert_eq!(region.polygons.len(), 2);
+}
+
+#[test]
+fn a_thin_crossing_with_another_crossing_inside_is_removed_after_the_inner_one_is_split() {
+    // 2 つの稜線が、(10, 0) の頂点に細い先で集まり、x = 5.9 付近で交わり、その先の x = 9.04 付近でもまた交わる。
+    // はじめの交わりの先の部分は、逆の向きの細い部分（x = 9.04 まで）と、元の向きの小さな先（その先）からなり、
+    // 中でまだ交わる。先で分けた後は、逆の向きの細い部分だけになる
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (2.0, -0.05),
+            (6.0, 0.002),
+            (9.8, -0.0005),
+            (10.0, 0.0),
+            (9.8, 0.0005),
+            (6.0, -0.002),
+            (2.0, 0.05),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_reversed_part_that_still_crosses_itself_is_not_removed() {
+    // (0, 0) で交わり、右の部分の中の (2, 3) でもまた交わる。右の部分は、向きの違う 2 つの部分（どちらも面積 4）
+    // の面積が打ち消し合い、面積がないように見える
+    let loops = vec![ring(
+        0,
+        [
+            (-4.0, -6.0),
+            (4.0, 6.0),
+            (0.0, 4.0),
+            (4.0, 2.0),
+            (-4.0, -2.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    // 右の部分は捨てない（右の部分の中の逆の向きの部分は幅が広く、交わりが残る）
+    assert!(!region.crossing_edges().is_empty());
+}
+
+/// 20 × 20 の正方形（u・v が 0 から 20）の内側だけが滑らかに盛り上がる曲面（縁の高さと傾きは 0、山の高さ 4）。
+/// 格子の刻みは両方向とも 1
+struct SquareBump;
+
+impl SquareBump {
+    /// 高さと、その u・v の向きの傾き
+    fn height(u: f64, v: f64) -> (f64, f64, f64) {
+        if !((0.0..=20.0).contains(&u) && (0.0..=20.0).contains(&v)) {
+            return (0.0, 0.0, 0.0);
+        }
+        let k = std::f64::consts::PI / 20.0;
+        let (a, b) = ((k * u).sin().powi(2), (k * v).sin().powi(2));
+        let (da, db) = ((2.0 * k * u).sin() * k, (2.0 * k * v).sin() * k);
+        (4.0 * a * b, 4.0 * da * b, 4.0 * a * db)
+    }
+}
+
+impl TriangulationSurface for SquareBump {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, Self::height(u, v).0))
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        let (_, du, dv) = Self::height(u, v);
+        Some(Vector3D::new(-du, -dv, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(1.0), Some(1.0))
+    }
+}
+
+#[test]
+fn a_reversed_part_with_a_wide_bumped_end_is_not_removed() {
+    // 2 本の辺が (1020, 10) で交わる。左の部分は逆の向きで、20 × 20 の正方形に、長さ約 1000・幅 0.1 の細い部分が
+    // つながる（三角形分割の座標での平均の幅は約 0.48）。正方形の内側には山があるが、縁の法線はそろう
+    let loops = vec![ring(
+        0,
+        [
+            (1019.0, 10.05),
+            (1021.0, 9.95),
+            (1021.0, 0.0),
+            (1100.0, 0.0),
+            (1100.0, 20.0),
+            (1021.0, 20.0),
+            (1021.0, 10.05),
+            (1019.0, 9.95),
+            (20.0, 9.95),
+            (20.0, 0.0),
+            (0.0, 0.0),
+            (0.0, 20.0),
+            (20.0, 20.0),
+            (20.0, 10.05),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &SquareBump, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&SquareBump, |_| 0.5);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_wide_crossing_is_not_removed() {
+    // 2 つの稜線が、x = 10 の所で 1 だけ交わる
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -1.0),
+            (5.0, -0.5),
+            (10.0, 0.5),
+            (15.0, -0.5),
+            (20.0, -1.0),
+            (20.0, 1.0),
+            (15.0, 0.5),
+            (10.0, -0.5),
+            (5.0, 0.5),
+            (0.0, 1.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(!region.crossing_edges().is_empty());
+    assert_eq!(
+        region.triangulate(&Plane, &settings).unwrap_err(),
+        FaceTriangulationError::Crossing
+    );
+}
+
 #[test]
 fn unsupported_loops_are_refused() {
     let settings = settings(0.01);
@@ -1407,4 +1890,73 @@ fn inside_points_near_an_offset_boundary_follow_the_boundary() {
             }
         }
     }
+}
+
+/// 平面に、u の向きの刻みを、u が 0.5〜0.51 の帯だけ細かく（0.001）、ほかは粗く（0.1）返す曲面（v の向きの刻みは
+/// 0.01）。面の全体の刻みは、細かい帯の刻み
+struct NarrowBend;
+
+impl TriangulationSurface for NarrowBend {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Plane.point_at(u, v)
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        Plane.normal_at(u, v)
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.001), Some(0.01))
+    }
+    fn local_steps(&self, _: f64, _: Angle<f64>) -> LocalSteps {
+        (vec![(0.0, 0.1), (0.5, 0.001), (0.51, 0.1)], Vec::new())
+    }
+}
+
+impl TestSurface for NarrowBend {
+    fn distance(&self, point: Point3D<f64>) -> f64 {
+        Plane.distance(point)
+    }
+    fn normal(&self, point: Point3D<f64>) -> Vector3D<f64> {
+        Plane.normal(point)
+    }
+}
+
+#[test]
+fn a_grid_over_the_point_limit_follows_the_local_steps() {
+    // 面の全体の刻みの格子（u に約 1,490 列・v に約 149 行）は、頂点の数の上限（20,000）を超える。場所ごとの刻みの
+    // 格子は、細かい帯にだけ列を詰め（帯に約 15 列、ほかに約 15 列）、上限に収まるので、粗くしない
+    let settings = FaceTriangulationSettings {
+        max_points: 20_000,
+        ..settings(0.001)
+    };
+    let loops = [rectangle(0, (0.0, 0.0), (1.0, 1.0), 4, false)];
+    let result = region(&loops, &NarrowBend, &settings)
+        .unwrap()
+        .triangulate(&NarrowBend, &settings)
+        .unwrap();
+    assert_eq!(result.stopped_by, None);
+    check(&loops, &result, &NarrowBend, 0.001);
+    let columns = |from: f64, to: f64| {
+        let mut columns: Vec<f64> = result
+            .added
+            .iter()
+            .map(|point| point.uv.x())
+            .filter(|&u| from < u && u < to)
+            .collect();
+        columns.sort_by(f64::total_cmp);
+        columns.dedup();
+        columns.len()
+    };
+    // 帯の幅 0.01 に、間隔 0.001 × 0.67 ほどで 14 列ほど。帯の外の幅 0.99 には、間隔 0.1 × 0.67 ほどで 14 列ほど
+    assert!(
+        (10..=20).contains(&columns(0.5, 0.51)),
+        "{}",
+        columns(0.5, 0.51)
+    );
+    assert!(columns(0.0, 0.5) + columns(0.51, 1.0) <= 20);
 }

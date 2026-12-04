@@ -4,7 +4,8 @@
 //! 1. [`FaceRegion::new`] で、面のループ（(u, v) の点と頂点の番号の並び）から、切れ目を入れた範囲（閉じた多角形の
 //!    並び）を作る
 //! 2. [`FaceRegion::crossing_edges`] で、多角形の辺どうしが交わらないかを、三角形分割と同じ座標で確かめる（交われば、
-//!    呼び出し元が稜線を分け直す）
+//!    呼び出し元が稜線を分け直す）。分け直しても交わる所は、[`FaceRegion::remove_thin_crossings`] で、稜線が接する
+//!    所の細い交わりを除ける
 //! 3. [`FaceRegion::triangulate`] で、多角形の辺を必ず辺に持つ制約つきのドロネー分割をし、許容弦誤差と刻みで内側に
 //!    点を足す
 //!
@@ -30,6 +31,9 @@ const MAX_TRIANGLE_NORMAL_ANGLE_DEGREES: f64 = 60.0;
 
 use crate::{Angle, Point2D, Point3D, Vector3D};
 
+/// u・v の向きの、場所ごとの刻み（それぞれ、(u か v の値, その値から次の値までの刻み) を値の小さい順に並べたもの）
+pub type LocalSteps = (Vec<(f64, f64)>, Vec<(f64, f64)>);
+
 /// 三角形に分ける面が載る曲面
 pub trait TriangulationSurface {
     /// パラメータ (u, v) の点（評価できなければ `None`）
@@ -47,6 +51,15 @@ pub trait TriangulationSurface {
     /// 許容弦誤差 `chord_tolerance` と角度の上限 `max_angle` から決まる u・v の刻み（刻みで点を足さない方向は
     /// `None`）
     fn steps(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> (Option<f64>, Option<f64>);
+
+    /// u・v の向きの、場所ごとの刻み（(u か v の値, その値から次の値までの刻み) を、値の小さい順に並べたもの。初めの
+    /// 刻みは、初めの値より小さい側にも、最後の刻みは、最後の値より大きい側にも使う）。格子の線の間隔を、場所ごとの
+    /// 曲がりに合わせるのに使う。空の向きは、[`TriangulationSurface::steps`] の刻みを面の全体に使う
+    ///
+    /// 刻みの最小は、[`TriangulationSurface::steps`] の刻みと同じにする（三角形分割の座標を、その刻みで決めるため）。
+    fn local_steps(&self, _chord_tolerance: f64, _max_angle: Angle<f64>) -> LocalSteps {
+        (Vec::new(), Vec::new())
+    }
 }
 
 /// 面を三角形に分ける設定
@@ -100,6 +113,27 @@ fn checked_steps(
     }
 }
 
+/// 格子に置く点の、u・v の向きの場所ごとの間隔（[`TriangulationSurface::local_steps`] の刻みに、[`checked_steps`] と
+/// 同じ比を掛けた値。刻みが正の有限の値でなければ、曲面の値が正しくないとする）
+fn checked_local_steps(
+    surface: &impl TriangulationSurface,
+    settings: &FaceTriangulationSettings,
+) -> Result<LocalSteps, FaceTriangulationError> {
+    let (u, v) = surface.local_steps(settings.chord_tolerance, settings.max_angle);
+    let ratio = GRID_DIAGONAL_TO_STEP_RATIO * std::f64::consts::FRAC_1_SQRT_2;
+    let checked = |pieces: Vec<(f64, f64)>| {
+        pieces
+            .into_iter()
+            .map(|(value, step)| {
+                (value.is_finite() && step.is_finite() && step > 0.0)
+                    .then_some((value, step * ratio))
+                    .ok_or(FaceTriangulationError::Evaluation)
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok((checked(u)?, checked(v)?))
+}
+
 /// 三角形分割の座標の値（u か v の値 `value` に、倍率 `scale` を掛けた値）
 ///
 /// 絶対値が、三角形分割のクレートが扱える最小の値（`spade::MIN_ALLOWED_VALUE`。2 の −142 乗）より小さい値は、0 に
@@ -151,8 +185,9 @@ pub struct FaceTriangulation {
     pub added: Vec<AddedPoint>,
     /// 三角形（(u, v) で反時計回り）。極でつぶれる三角形は含めない
     pub triangles: Vec<[FaceVertex; 3]>,
-    /// 内側に点を足すのを、上限で終えた理由（頂点の数の上限なら `TooManyPoints`、繰り返しの回数の上限なら
-    /// `NotConverged`。許容弦誤差と法線の角の上限を守るまで足し終えていれば `None`）
+    /// 内側に点を足すのを、上限で終えた理由（頂点の数の上限なら `TooManyPoints`、繰り返しの回数の上限か、足す点が
+    /// 既にある点で点を足しても変わらない三角形が残ったなら `NotConverged`。許容弦誤差と法線の角の上限を守るまで
+    /// 足し終えていれば `None`）
     ///
     /// 上限で終えた三角形は、範囲の全体を覆うが、許容弦誤差か法線の角の上限を超える三角形（曲面に垂直に立つ
     /// 三角形を含む）が残りうる。

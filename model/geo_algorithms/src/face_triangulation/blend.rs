@@ -210,4 +210,8 @@ impl<S: TriangulationSurface> TriangulationSurface for Blended<'_, S> {
     fn steps(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> (Option<f64>, Option<f64>) {
         self.surface.steps(chord_tolerance, max_angle)
     }
+
+    fn local_steps(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> super::LocalSteps {
+        self.surface.local_steps(chord_tolerance, max_angle)
+    }
 }

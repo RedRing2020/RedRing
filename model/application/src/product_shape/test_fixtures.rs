@@ -665,3 +665,186 @@ pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
     brep.add_face(plane, true, vec![uses]).unwrap();
     brep
 }
+
+/// 細い面・極を越える球の面の試験の B-rep の、B-rep の全体の許容誤差（稜線と頂点の許容誤差の下限。稜線ごとの
+/// 許容誤差は、形ごとに別に決める）
+const BREP_TOLERANCE: f64 = 1.0e-9;
+
+/// 試験の B-rep: z = 0 の平面の上の、直線の稜線で (0, −1)・(5, −0.25)・(9, 0.003)・(10, 0)・(9, −0.003)・
+/// (5, 0.25)・(0, 1) を結ぶ面 1 つ。(5, ∓0.25) から (9, ±0.003) への 2 本の稜線が、先の (10, 0) の手前で 0.006 だけ
+/// 交わる（交わった先の細い部分の平均の幅は約 0.003）。その 2 本と、先の 2 本の稜線の許容誤差は `tip_tolerance`、
+/// ほかの稜線の許容誤差は `side_tolerance`
+pub(crate) fn thin_tip_brep(tip_tolerance: f64, side_tolerance: f64) -> Brep<f64> {
+    use geo_contracts::{InfiniteLine3DConstructor, Plane3DConstructor};
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{
+        EdgeUse, Point3D, TopoInfiniteLine3D, TopoPlane3D, TopologyToleranceSettings,
+    };
+    let mut brep = Brep::new(TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let points = [
+        (0.0, -1.0),
+        (5.0, -0.25),
+        (9.0, 0.003),
+        (10.0, 0.0),
+        (9.0, -0.003),
+        (5.0, 0.25),
+        (0.0, 1.0),
+    ]
+    .map(|(x, y)| Point3D::new(x, y, 0.0));
+    let tolerance = |edge: usize| {
+        if (1..=4).contains(&edge) {
+            tip_tolerance
+        } else {
+            side_tolerance
+        }
+    };
+    let vertices: Vec<_> = (0..points.len())
+        .map(|index| {
+            let (before, after) = ((index + points.len() - 1) % points.len(), index);
+            brep.add_vertex(points[index], tolerance(before).max(tolerance(after)))
+                .unwrap()
+        })
+        .collect();
+    let uses: Vec<EdgeUse> = (0..points.len())
+        .map(|index| {
+            let (a, b) = (index, (index + 1) % points.len());
+            let line = TopoInfiniteLine3D::from_two_points(points[a], points[b]).unwrap();
+            let edge = brep
+                .add_edge(
+                    vertices[a],
+                    vertices[b],
+                    CurveRef::Line(line),
+                    (0.0, points[a].distance_to(points[b])),
+                    tolerance(index),
+                )
+                .unwrap();
+            EdgeUse {
+                edge,
+                forward: true,
+            }
+        })
+        .collect();
+    let plane = SurfaceRef::Plane(
+        TopoPlane3D::from_three_points(
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    );
+    brep.add_face(plane, true, vec![uses]).unwrap();
+    brep
+}
+
+/// 試験の B-rep: z = 0 の平面の上の、長さ 10 の 2 本の直線の稜線だけで囲む面 1 つ。2 本目の稜線は、1 本目から
+/// 0.0001 だけ離れて戻る（幅が 0.0001 の細長い面。稜線と頂点の許容誤差は 0.001）
+pub(crate) fn sliver_face_brep() -> Brep<f64> {
+    use geo_contracts::{InfiniteLine3DConstructor, Plane3DConstructor};
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{
+        EdgeUse, Point3D, TopoInfiniteLine3D, TopoPlane3D, TopologyToleranceSettings,
+    };
+    let tolerance = 0.001;
+    let mut brep = Brep::new(TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let start = Point3D::new(0.0, 0.0, 0.0);
+    let end = Point3D::new(10.0, 0.0, 0.0);
+    let vertices = [start, end].map(|point| brep.add_vertex(point, tolerance).unwrap());
+    let there = TopoInfiniteLine3D::from_two_points(start, end).unwrap();
+    let back = TopoInfiniteLine3D::from_two_points(
+        Point3D::new(10.0, 0.0001, 0.0),
+        Point3D::new(0.0, 0.0001, 0.0),
+    )
+    .unwrap();
+    let mut add = |from: usize, to: usize, line| {
+        let edge = brep
+            .add_edge(
+                vertices[from],
+                vertices[to],
+                CurveRef::Line(line),
+                (0.0, 10.0),
+                tolerance,
+            )
+            .unwrap();
+        EdgeUse {
+            edge,
+            forward: true,
+        }
+    };
+    let uses = vec![add(0, 1, there), add(1, 0, back)];
+    let plane = SurfaceRef::Plane(
+        TopoPlane3D::from_three_points(
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    );
+    brep.add_face(plane, true, vec![uses]).unwrap();
+    brep
+}
+
+/// 試験の B-rep: 中心が原点・半径 10 の球の上の、3 本の大円の弧で囲む面 1 つ。頂点は (10, 0, 0)・(0, 10, 0)・
+/// 北極を `beyond` ラジアンだけ越えた (0, −10 sin `beyond`, 10 cos `beyond`) で、(0, 10, 0) からの経線の稜線が
+/// 北極を通る（面積は 100 (π/2 + `beyond`)）。稜線の許容誤差は 0.0001
+pub(crate) fn sphere_patch_over_pole_brep(beyond: f64) -> Brep<f64> {
+    use geo_contracts::{Circle3DConstructor, SphericalSurface3DConstructor};
+    use geo_topology::{Point3D, TopoCircle3D, TopoSphericalSurface3D, Vector3D};
+    use std::f64::consts::FRAC_PI_2;
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let origin = Point3D::new(0.0, 0.0, 0.0);
+    let (sin, cos) = beyond.sin_cos();
+    let [a, b, c] = [
+        Point3D::new(10.0, 0.0, 0.0),
+        Point3D::new(0.0, 10.0, 0.0),
+        Point3D::new(0.0, -10.0 * sin, 10.0 * cos),
+    ]
+    .map(|point| brep.add_vertex(point, 0.0).unwrap());
+    let direction = |x: f64, y: f64, z: f64| {
+        geo_primitives::Direction3D::from_vector(Vector3D::new(x, y, z)).unwrap()
+    };
+    // 円の角度 t の点は、中心 + 半径 (cos t 基準の向き + sin t (法線 × 基準の向き))
+    let mut arc = |from, to, normal, reference, end: f64| {
+        let circle = TopoCircle3D::from_frame(origin, normal, reference, 10.0).unwrap();
+        brep.add_edge(
+            from,
+            to,
+            geo_shapes::CurveRef::Circle(circle),
+            (0.0, end),
+            1.0e-4,
+        )
+        .unwrap()
+    };
+    let equator = arc(
+        a,
+        b,
+        direction(0.0, 0.0, 1.0),
+        direction(1.0, 0.0, 0.0),
+        FRAC_PI_2,
+    );
+    let meridian = arc(
+        b,
+        c,
+        direction(1.0, 0.0, 0.0),
+        direction(0.0, 1.0, 0.0),
+        FRAC_PI_2 + beyond,
+    );
+    let back = arc(
+        a,
+        c,
+        direction(0.0, -cos, -sin),
+        direction(1.0, 0.0, 0.0),
+        FRAC_PI_2,
+    );
+    let sphere = TopoSphericalSurface3D::new_standard(origin, 10.0).unwrap();
+    brep.add_face(
+        geo_shapes::SurfaceRef::Sphere(sphere),
+        true,
+        vec![vec![
+            edge_use(equator, true),
+            edge_use(meridian, true),
+            edge_use(back, false),
+        ]],
+    )
+    .unwrap();
+    brep
+}

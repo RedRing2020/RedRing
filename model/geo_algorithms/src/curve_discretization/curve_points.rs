@@ -8,7 +8,7 @@
 //! - 円: 角の刻み `θ(r) = 2 acos(max(1 − ε / r, cos(θmax / 2)))` で等しく分ける
 //! - 楕円: 許容弦誤差の刻みを長半径で、角度の上限の刻みを短半径の側（`θmax × 短半径 / 長半径`）で決め、小さいほうで
 //!   等しく分ける（長軸の端では、隣り合う弦のなす角が刻みの 長半径 / 短半径 倍になるため）
-//! - NURBS 曲線: 区間の中のノットで分けた後、弦と曲線の離れ（区間を 8 つに分けた 7 点で測る）が許容弦誤差を超えるか、
+//! - NURBS 曲線: 区間の中のノット（区間の端にごく近いノットを除く）で分けた後、弦と曲線の離れ（区間を 8 つに分けた 7 点で測る）が許容弦誤差を超えるか、
 //!   区間の前半と後半の弦のなす角が上限の半分を超える区間を 2 つに分ける（接線はノットで折れることがあるため、弦で
 //!   測る）。その後、隣り合う弦のなす角をつなぎ目で確かめ、超えれば両隣の弦を分ける。弦と曲線の離れは 7 点で測る
 //!   目安なので、点と点の間では許容弦誤差をわずかに超えることがある（円・楕円は式で決めるので超えない）
@@ -135,18 +135,37 @@ impl DiscretizableCurve for NurbsCurve3D<f64> {
         if range.0 < lower || range.1 > upper {
             return Err(CurveDiscretizationError::InvalidRange);
         }
-        // 区間の中のノットで初めに分ける（ノットでは曲線が折れることがあるため）
-        let mut seeds = vec![range.0];
-        for &knot in <NurbsCurve3D<f64> as NurbsCurve3DProperties<f64>>::knot_vector(self) {
-            if knot > range.0 && knot < range.1 && seeds.last().is_some_and(|&last| knot > last) {
-                seeds.push(knot);
-            }
-        }
-        seeds.push(range.1);
         let point = |t: f64| {
             self.point_at_parameter(t)
                 .ok_or(CurveDiscretizationError::Evaluation)
         };
+        // 区間の中のノットで初めに分ける（ノットでは曲線が折れることがあるため）。区間の端にごく近く、その点が端の点と
+        // 許容弦誤差以内に重なるノットでは分けない（丸め誤差で区間の端がノットのわずかに外に出ると、幅のほとんどない
+        // 小区間ができ、長さのほとんどない弦の角度で分け続けて、同じ所に重なる点を作る。端から離れた所で折れる
+        // ノットは、パラメータで端に近くても分ける）
+        let margin = (range.1 - range.0) * KNOT_END_MARGIN_FRACTION;
+        let ends = (point(range.0)?, point(range.1)?);
+        let mut seeds = vec![range.0];
+        for &knot in <NurbsCurve3D<f64> as NurbsCurve3DProperties<f64>>::knot_vector(self) {
+            if !(knot > range.0 && knot < range.1 && seeds.last().is_some_and(|&last| knot > last))
+            {
+                continue;
+            }
+            let near_end = if knot <= range.0 + margin {
+                Some(ends.0)
+            } else if knot >= range.1 - margin {
+                Some(ends.1)
+            } else {
+                None
+            };
+            if let Some(end) = near_end
+                && point(knot)?.distance_to(end) <= settings.chord_tolerance
+            {
+                continue;
+            }
+            seeds.push(knot);
+        }
+        seeds.push(range.1);
         let mut points = vec![CurvePoint {
             parameter: range.0,
             point: point(range.0)?,
@@ -222,6 +241,9 @@ impl DiscretizableCurve for NurbsCurve3D<f64> {
     }
 }
 
+/// 初めに分けないノットの、区間の端からの近さの、区間の幅に対する割合
+const KNOT_END_MARGIN_FRACTION: f64 = 1.0e-9;
+
 /// つなぎ目の角度を確かめ直す回数の上限
 const MAX_JOINT_PASSES: usize = 32;
 
@@ -263,7 +285,8 @@ fn split_point(
     Ok(None)
 }
 
-/// ノット `knot` で曲線そのものが折れるか（両側のごく短い弦のなす角が、角度の上限を超えるか）
+/// ノット `knot` で曲線そのものが折れるか（両側のごく短い弦のなす角が、角度の上限を超えるか）。弦の端は区間
+/// `range` の中に収める
 fn is_corner(
     knot: f64,
     range: (f64, f64),
@@ -271,10 +294,11 @@ fn is_corner(
     point: &impl Fn(f64) -> Result<Point3D<f64>, CurveDiscretizationError>,
 ) -> Result<bool, CurveDiscretizationError> {
     let offset = (range.1 - range.0) * CORNER_PROBE_FRACTION;
-    Ok(
-        chord_angle(point(knot - offset)?, point(knot)?, point(knot + offset)?)
-            > settings.max_angle.to_radians(),
-    )
+    Ok(chord_angle(
+        point((knot - offset).max(range.0))?,
+        point(knot)?,
+        point((knot + offset).min(range.1))?,
+    ) > settings.max_angle.to_radians())
 }
 
 /// 折れを確かめる短い弦の、区間の幅に対する割合
