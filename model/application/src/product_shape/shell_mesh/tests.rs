@@ -360,6 +360,95 @@ fn a_sphere_face_whose_edge_passes_over_the_pole_is_triangulated() {
 }
 
 #[test]
+fn a_sphere_face_with_a_point_exactly_on_the_pole_is_triangulated() {
+    // 半径 10 の球の面で、赤道（u が 0 から π/2）、u = π/2 の経線（北極にちょうど重なる点を通り、極を 0.2 ラジアン
+    // 越える）、北極を越えた点から (10, 0, 0) へ戻る大円で囲む（面積は 100 (π/2 + 0.2)）
+    use geo_contracts::SphericalSurface3DConstructor;
+    use std::f64::consts::FRAC_PI_2;
+    let beyond = 0.2;
+    let sphere =
+        geo_topology::TopoSphericalSurface3D::new_standard(Point3D::new(0.0, 0.0, 0.0), 10.0)
+            .unwrap();
+    let surface = SurfaceRef::Sphere(sphere);
+    let mut points: Vec<Point3D<f64>> = Vec::new();
+    let mut at = |uv: (f64, f64)| {
+        let point = surface.point_at_uv(uv.0, uv.1).unwrap();
+        points.push(point);
+        LoopPoint {
+            vertex: points.len() - 1,
+            uv: Point2D::new(uv.0, uv.1),
+            point,
+        }
+    };
+    let mut loop_points = Vec::new();
+    // 赤道（終わりの点は、次の経線の始めの点）
+    for k in 0..40 {
+        loop_points.push(at((FRAC_PI_2 * (k as f64 / 40.0), 0.0)));
+    }
+    // 経線（パラメータ曲線は、v が極を越えて続く直線。k = 40 の点は北極にちょうど重なり、次の点は極を越えた終わりの
+    // 点。極を越えた点を反対側に写すとき、重なる点の反対側の表し方がないと、極の線を斜めに渡る辺が範囲の辺と交わる）
+    let mut meridian: Vec<LoopPoint> = (0..=40)
+        .map(|k| at((FRAC_PI_2, FRAC_PI_2 * (k as f64 / 40.0))))
+        .collect();
+    meridian.push(at((FRAC_PI_2, FRAC_PI_2 + beyond)));
+    let mut meridian = fold_over_poles(&meridian, |_| unreachable!()).unwrap();
+    meridian.pop();
+    loop_points.extend(meridian);
+    // 北極を越えた点から (10, 0, 0) へ戻る大円（始めの点は経線の終わりの点なので、経線の側では除いた）
+    let (sin, cos) = beyond.sin_cos();
+    for k in (1..=40).rev() {
+        let t = FRAC_PI_2 * (k as f64 / 40.0);
+        let (x, y, z) = (t.cos(), -sin * t.sin(), cos * t.sin());
+        loop_points.push(at((y.atan2(x), z.asin())));
+    }
+    let loops = vec![loop_points];
+    let settings = FaceTriangulationSettings {
+        chord_tolerance: 0.01,
+        max_angle: Angle::from_degrees(MAX_CHORD_ANGLE_DEGREES),
+        max_points: 100_000,
+        max_passes: 64,
+    };
+    let face_surface = FaceSurface::new(&surface, &loops);
+    let region = FaceRegion::new(&loops, &face_surface, &settings).unwrap();
+    assert!(region.crossing_edges().is_empty());
+    let triangulation = region.triangulate(&face_surface, &settings).unwrap();
+    assert_eq!(triangulation.stopped_by, None);
+    let point = |vertex: FaceVertex| match vertex {
+        FaceVertex::Boundary(index) => points[index],
+        FaceVertex::Added(index) => triangulation.added[index].point,
+    };
+    // 同じ頂点を 2 つ含む三角形（極でつぶれる三角形）はなく、極に重なる点を使う
+    for triangle in &triangulation.triangles {
+        assert!(
+            triangle[0] != triangle[1] && triangle[1] != triangle[2] && triangle[2] != triangle[0],
+            "{triangle:?}"
+        );
+    }
+    let on_pole = FaceVertex::Boundary(80);
+    assert!((point(on_pole) - Point3D::new(0.0, 0.0, 10.0)).length() < 1.0e-9);
+    assert!(
+        triangulation
+            .triangles
+            .iter()
+            .flatten()
+            .any(|&vertex| vertex == on_pole)
+    );
+    let area: f64 = triangulation
+        .triangles
+        .iter()
+        .map(|&[a, b, c]| {
+            let (a, b, c) = (point(a), point(b), point(c));
+            (b - a).cross(c - a).length() / 2.0
+        })
+        .sum();
+    let expected = 100.0 * (FRAC_PI_2 + beyond);
+    assert!(
+        (area - expected).abs() < expected * 0.01,
+        "area {area}, expected {expected}"
+    );
+}
+
+#[test]
 fn a_point_exactly_on_the_pole_gets_its_other_side_before_the_points_beyond() {
     // 経線の上で、2 つ目の点が北極にちょうど重なり、3 つ目の点が極を越える
     let pole = std::f64::consts::FRAC_PI_2;

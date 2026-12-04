@@ -779,6 +779,63 @@ fn a_reversed_part_over_an_inner_bump_is_not_removed() {
     assert!(!region.crossing_edges().is_empty());
 }
 
+/// u の向きにだけ曲がる曲面（u が 0 から 1 の間で z = 100 u² (1 − u)²、その外は平ら）。v の向きには刻みがない
+struct ArchAlongU;
+
+impl ArchAlongU {
+    /// 高さと、その u の向きの傾き
+    fn height(u: f64) -> (f64, f64) {
+        if !(0.0..=1.0).contains(&u) {
+            return (0.0, 0.0);
+        }
+        (
+            100.0 * u * u * (1.0 - u).powi(2),
+            200.0 * u * (1.0 - u) * (1.0 - 2.0 * u),
+        )
+    }
+}
+
+impl TriangulationSurface for ArchAlongU {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(u, v, Self::height(u).0))
+    }
+    fn normal_at(&self, u: f64, _v: f64) -> Option<Vector3D<f64>> {
+        Some(Vector3D::new(-Self::height(u).1, 0.0, 1.0))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(0.01), None)
+    }
+}
+
+#[test]
+fn a_reversed_part_long_across_a_curved_direction_is_not_removed() {
+    // 2 本の辺が (1, 0) で交わる 8 の字。左の部分（(0, −2), (0, 2), (1, 0) の三角形）は逆の向きで、三角形分割の座標
+    // （u は刻み 0.01、v は範囲の幅 4 で割る）では平均の幅が約 0.5 だが、u の向きに 100 刻み伸びて山を越える。
+    // 3 つの点の法線はそろい、点だけでは平らな三角形（平均の幅約 0.47）に見える
+    let loops = vec![ring(
+        0,
+        [
+            (0.0, -2.0),
+            (0.0, 2.0),
+            (2.0, -2.0),
+            (6.0, -2.0),
+            (6.0, 2.0),
+            (2.0, 2.0),
+        ],
+    )];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &ArchAlongU, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&ArchAlongU, 0.5);
+    assert!(!region.crossing_edges().is_empty());
+}
+
 #[test]
 fn a_wide_crossing_is_not_removed() {
     // 2 つの稜線が、x = 10 の所で 1 だけ交わる

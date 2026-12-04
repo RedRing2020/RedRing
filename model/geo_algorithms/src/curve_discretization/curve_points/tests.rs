@@ -261,6 +261,40 @@ fn a_corner_just_inside_the_end_of_the_range_but_away_from_it_is_split() {
 }
 
 #[test]
+fn a_corner_just_inside_the_ends_of_the_curve_is_checked_within_the_range() {
+    // 次数 1 の折れ線（定義域は 0 から 1000）で、折れ点のノットが、定義域の端（区間の端）から、折れを確かめる弦の
+    // 長さ（区間の幅の 1e-6 倍の 0.001）より近い。弦の端を区間の外に出すと、定義域の外で曲線を求められない
+    for (knots, corner, controls) in [
+        (
+            vec![0.0, 0.0, 5.0e-4, 1000.0, 1000.0],
+            5.0e-4,
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        ),
+        (
+            vec![0.0, 0.0, 1000.0 - 5.0e-4, 1000.0, 1000.0],
+            1000.0 - 5.0e-4,
+            [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+        ),
+    ] {
+        let controls: Vec<Point3D<f64>> = controls
+            .iter()
+            .map(|&(x, y)| Point3D::new(x, y, 0.0))
+            .collect();
+        let curve =
+            <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(1, knots, &controls, None)
+                .unwrap();
+        let settings = CurveDiscretizationSettings {
+            max_points: 3,
+            ..settings(0.001)
+        };
+        let points = curve.discretize((0.0, 1000.0), &settings).unwrap();
+        // 区間の始め・折れ点・終わりの 3 点
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[1].parameter, corner);
+    }
+}
+
+#[test]
 fn wrong_settings_and_ranges_are_refused() {
     let circle = <Circle3D<f64> as Circle3DConstructor<f64>>::new(
         Point3D::new(0.0, 0.0, 0.0),

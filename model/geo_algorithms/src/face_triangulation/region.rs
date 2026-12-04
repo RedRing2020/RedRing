@@ -53,6 +53,9 @@ fn triangulation_scale(
     )
 }
 
+/// 細い交わりの部分の幅を求めるときに、法線と 3 次元の点を測る点の数の上限
+const MAX_WIDTH_SAMPLES: usize = 100_000;
+
 /// 範囲の多角形の点
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct RegionPoint {
@@ -302,21 +305,23 @@ impl FaceRegion {
     /// 1 つ）より大きい、点を曲面に写せない、点の法線が決まらない、法線の向きが最初の点の法線から直角以上に変わる
     /// 多角形は `None`（幅を小さく見ずには決められない）
     ///
-    /// 法線は多角形の点でだけ測るので、点の間で曲面が曲がらないと言えるのは、多角形が格子の刻みより細いときだけ
-    /// とする（格子の刻みは、その向きの曲がりで許容弦誤差と法線の角の上限を守る幅なので、刻みより細い多角形の内側
-    /// では、曲面は境界の点から許容弦誤差の程度しか離れない）。
+    /// 法線と 3 次元の点は、多角形の点と、三角形分割の座標で 1 より長い辺を長さ 1 以下に等しく分けた点で測る。
+    /// 測る点の間隔が格子の刻み以下で、多角形が格子の刻みより細いときだけ、測る点の間で曲面が曲がらないと言える
+    /// （格子の刻みは、その向きの曲がりで許容弦誤差と法線の角の上限を守る幅なので、刻みより細い多角形の内側と、
+    /// 刻み以下の間隔の点の間では、曲面は測る点から許容弦誤差の程度しか離れない）。刻みのない向きは、三角形分割の
+    /// 座標で範囲の全体が 1 なので、その向きには分けない。測る点が [`MAX_WIDTH_SAMPLES`] を超える多角形も `None`
     ///
-    /// 面積は、点の 3 次元の多角形の面積ベクトルの長さを、点の法線と最初の点の法線のなす角の最大 θ の cos で割った
-    /// 値とする。曲がった面の上の多角形では、面積ベクトルの和の、向きの違う部分が打ち消し合う。面積ベクトルの和の
+    /// 面積は、測る点の 3 次元の多角形の面積ベクトルの長さを、測る点の法線と最初の点の法線のなす角の最大 θ の cos
+    /// で割った値とする。曲がった面の上の多角形では、面積ベクトルの和の、向きの違う部分が打ち消し合う。面積ベクトルの和の
     /// 長さは、最初の点の法線の向きの成分より短くなく、その成分は、法線が θ 以内で変わる面の面積の cos θ 倍より
-    /// 小さくないので、cos θ で割った値は、面積より小さくならない（法線は点でだけ測る）。点の間の小さな凹凸は、
+    /// 小さくないので、cos θ で割った値は、面積より小さくならない（法線は測る点でだけ測る）。点の間の小さな凹凸は、
     /// 面積ベクトルの和で打ち消し合ったままにする（凹凸を足し合わせると、細い部分の面積を大きく見るため）。
     fn mean_width(
         &self,
         polygon: &[RegionPoint],
         surface: &impl TriangulationSurface,
     ) -> Option<f64> {
-        let flat_perimeter: f64 = (0..polygon.len())
+        let flat_lengths: Vec<f64> = (0..polygon.len())
             .map(|index| {
                 let (a, b) = (
                     self.position(polygon[index].uv),
@@ -324,22 +329,42 @@ impl FaceRegion {
                 );
                 (b.0 - a.0).hypot(b.1 - a.1)
             })
-            .sum();
-        let flat_width = 2.0 * self.signed_area(polygon).abs() / flat_perimeter;
+            .collect();
+        let flat_width = 2.0 * self.signed_area(polygon).abs() / flat_lengths.iter().sum::<f64>();
         if flat_width.is_nan() || flat_width > 1.0 {
             return None;
         }
-        let points = polygon
+        // 測る点の (u, v) と、多角形の点なら 3 次元の点を写す前の点
+        let mut samples: Vec<(Point2D<f64>, Option<RegionPoint>)> = Vec::new();
+        for (index, &length) in flat_lengths.iter().enumerate() {
+            let (a, b) = (polygon[index], polygon[(index + 1) % polygon.len()]);
+            let count = length.ceil().max(1.0);
+            if !(count.is_finite() && samples.len() as f64 + count <= MAX_WIDTH_SAMPLES as f64) {
+                return None;
+            }
+            samples.push((a.uv, Some(a)));
+            for step in 1..count as usize {
+                let t = step as f64 / count;
+                samples.push((
+                    Point2D::new(
+                        a.uv.x() + (b.uv.x() - a.uv.x()) * t,
+                        a.uv.y() + (b.uv.y() - a.uv.y()) * t,
+                    ),
+                    None,
+                ));
+            }
+        }
+        let points = samples
             .iter()
-            .map(|point| match point.vertex {
-                FaceVertex::Boundary(vertex) => self.boundary_points.get(&vertex).copied(),
-                FaceVertex::Added(_) => surface.point_at(point.uv.x(), point.uv.y()),
+            .map(|&(uv, point)| match point.map(|point| point.vertex) {
+                Some(FaceVertex::Boundary(vertex)) => self.boundary_points.get(&vertex).copied(),
+                _ => surface.point_at(uv.x(), uv.y()),
             })
             .collect::<Option<Vec<Point3D<f64>>>>()?;
-        let normals = polygon
+        let normals = samples
             .iter()
-            .map(|point| {
-                let normal = surface.normal_at(point.uv.x(), point.uv.y())?;
+            .map(|&(uv, _)| {
+                let normal = surface.normal_at(uv.x(), uv.y())?;
                 let length = normal.length();
                 (length.is_finite() && length > 0.0).then(|| normal * (1.0 / length))
             })

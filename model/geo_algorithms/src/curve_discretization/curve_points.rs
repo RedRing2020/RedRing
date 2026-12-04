@@ -285,7 +285,8 @@ fn split_point(
     Ok(None)
 }
 
-/// ノット `knot` で曲線そのものが折れるか（両側のごく短い弦のなす角が、角度の上限を超えるか）
+/// ノット `knot` で曲線そのものが折れるか（両側のごく短い弦のなす角が、角度の上限を超えるか）。弦の端は区間
+/// `range` の中に収める
 fn is_corner(
     knot: f64,
     range: (f64, f64),
@@ -293,10 +294,11 @@ fn is_corner(
     point: &impl Fn(f64) -> Result<Point3D<f64>, CurveDiscretizationError>,
 ) -> Result<bool, CurveDiscretizationError> {
     let offset = (range.1 - range.0) * CORNER_PROBE_FRACTION;
-    Ok(
-        chord_angle(point(knot - offset)?, point(knot)?, point(knot + offset)?)
-            > settings.max_angle.to_radians(),
-    )
+    Ok(chord_angle(
+        point((knot - offset).max(range.0))?,
+        point(knot)?,
+        point((knot + offset).min(range.1))?,
+    ) > settings.max_angle.to_radians())
 }
 
 /// 折れを確かめる短い弦の、区間の幅に対する割合
