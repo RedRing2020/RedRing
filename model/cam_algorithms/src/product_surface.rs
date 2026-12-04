@@ -46,7 +46,7 @@ impl ProductSurface {
             .candidates(x, y)
             .iter()
             .filter_map(|&triangle| {
-                let [a, b, c] = self.corners(triangle);
+                let [a, b, c] = self.corners(triangle as usize);
                 contains_xy(a, b, c, x, y)
                     .then(|| plane_height(a, b, c, x, y))
                     .flatten()
@@ -64,7 +64,7 @@ impl ProductSurface {
                 break;
             }
             for &triangle in cells.into_iter().flatten() {
-                let [a, b, c] = self.corners(triangle);
+                let [a, b, c] = self.corners(triangle as usize);
                 best = best.min(squared_distance_to_triangle(p, a, b, c).sqrt());
             }
         }

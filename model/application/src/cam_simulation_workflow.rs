@@ -17,6 +17,7 @@ mod tests;
 /// 逆オフセット形状の表示用の三角形と、その種類
 pub use cam_algorithms::{InverseOffsetPart, InverseOffsetPartKind};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cam_algorithms::{
@@ -559,7 +560,9 @@ impl CamSimulationWorkflow {
     /// 保管先 `sequences` の加工手順 `sequence_id` の加工工程 `operation_id` のツールパスの大きさを、計算を始める前に
     /// 別のスレッドで見積もり始める（待たない。見積もりは [`ToolpathSizeEstimation::size`] で受け取る）
     ///
-    /// 計算の入力は、このスレッドで組み立てて確かめる。
+    /// 計算の入力は、このスレッドで組み立てて確かめる。見積もりは 1 つずつ行う（三角形の多い形状では、逆オフセット
+    /// 形状を作るのにメモリが要るため、重ねない）。前の見積もりが終わるのを待つ間と見積もりの区切りで、見積もりを
+    /// 手放した（[`ToolpathSizeEstimation`] を落とした）かを確かめ、手放していればやめる。
     ///
     /// # Errors
     ///
@@ -572,12 +575,17 @@ impl CamSimulationWorkflow {
     ) -> Result<ToolpathSizeEstimation, CamSimulationWorkflowError> {
         let (request, _) = resolve_operation_request(shapes, sequences, sequence_id, operation_id)?;
         let points = Arc::new(Mutex::new(None));
+        let canceled = Arc::new(AtomicBool::new(false));
         let estimated = Arc::clone(&points);
+        let dropped = Arc::clone(&canceled);
         let estimate = move || {
+            // 見積もりを 1 つずつ行う（前の見積もりが panic しても、次の見積もりは行う）
+            let _one_at_a_time = ESTIMATING.lock().unwrap_or_else(PoisonError::into_inner);
             let started = std::time::Instant::now();
+            let is_canceled = || dropped.load(Ordering::Relaxed);
             // 見積もりの途中で panic しても、見積もれなかったとして結果を残す（見積もり中のままにしない）
             let estimated_points = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                estimate_toolpath_points(&request.solver_input)
+                estimate_toolpath_points(&request.solver_input, &is_canceled)
             }));
             let result = match estimated_points {
                 Err(_) => {
@@ -586,7 +594,11 @@ impl CamSimulationWorkflow {
                     );
                     None
                 }
-                Ok(Ok(points)) => {
+                Ok(Ok(None)) => {
+                    tracing::info!("Stopped the toolpath size estimate that is no longer needed");
+                    None
+                }
+                Ok(Ok(Some(points))) => {
                     tracing::info!(
                         points,
                         memory_bytes = toolpath_memory_bytes(points),
@@ -612,7 +624,7 @@ impl CamSimulationWorkflow {
             tracing::warn!("Cannot start a thread to estimate the toolpath size: {error}");
             *points.lock().unwrap_or_else(PoisonError::into_inner) = Some(None);
         }
-        Ok(ToolpathSizeEstimation { points })
+        Ok(ToolpathSizeEstimation { points, canceled })
     }
 
     /// 保管先 `sequences` の加工手順 `sequence_id` の加工工程 `operation_id` から、投入したときのツールパス生成と同じ逆オフセット形状を
@@ -1531,12 +1543,25 @@ impl ToolpathEstimate {
     }
 }
 
+/// 見積もりを 1 つずつ行うための錠（[`CamSimulationWorkflow::estimate_toolpath_size`]）
+static ESTIMATING: Mutex<()> = Mutex::new(());
+
 /// 別のスレッドで見積もっている、計算を始める前のツールパスの大きさ
 /// （[`CamSimulationWorkflow::estimate_toolpath_size`]）
+///
+/// 落とすと見積もりを取り消す（見積もりのスレッドは、次の区切りでやめる）。
 #[derive(Debug)]
 pub struct ToolpathSizeEstimation {
     /// 見積もったパスの点の数（見積もっている間は `None`。見積もれなければ `Some(None)`）
     points: Arc<Mutex<Option<Option<u64>>>>,
+    /// 見積もりを取り消したか
+    canceled: Arc<AtomicBool>,
+}
+
+impl Drop for ToolpathSizeEstimation {
+    fn drop(&mut self) {
+        self.canceled.store(true, Ordering::Relaxed);
+    }
 }
 
 impl ToolpathSizeEstimation {

@@ -513,6 +513,24 @@ fn the_toolpath_size_of_an_operation_is_checked_before_the_calculation() {
 }
 
 #[test]
+fn dropping_a_toolpath_size_estimation_cancels_it() {
+    let (shapes, face) = pyramid_shape();
+    let machining = Machining::new(vec![face]);
+    let estimation = CamSimulationWorkflow::estimate_toolpath_size(
+        &shapes,
+        &machining.store,
+        machining.sequence,
+        machining.operation,
+    )
+    .unwrap();
+    // 見積もりのスレッドは、この印を区切りごとに確かめてやめる
+    let canceled = Arc::clone(&estimation.canceled);
+    assert!(!canceled.load(Ordering::Relaxed));
+    drop(estimation);
+    assert!(canceled.load(Ordering::Relaxed));
+}
+
+#[test]
 fn the_current_revision_jobs_except_a_submission_are_canceled() {
     let (shapes, face) = pyramid_shape();
     let machining = Machining::new(vec![face]);

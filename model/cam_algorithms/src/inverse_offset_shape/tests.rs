@@ -138,9 +138,11 @@ fn concave_and_flat_edges_and_their_vertices_are_excluded() {
     // 鉛直な壁の上の辺は凸として残し、下の辺は凹として外す（外を形から決めるため、壁でも判定できる）
     let wall = InverseOffsetShape::build(&step(), CutterShape::Ball { radius: 1.0 }, true).unwrap();
     let on_wall = |x: f64, z: f64| {
-        wall.edges
-            .iter()
-            .any(|edge| edge.ends.iter().all(|end| end[0] == x && end[2] == z))
+        wall.edges.iter().any(|edge| {
+            wall.edge_ends(edge)
+                .iter()
+                .all(|end| end[0] == x && end[2] == z)
+        })
     };
     assert!(on_wall(5.0, 4.0));
     assert!(!on_wall(5.0, 0.0));
@@ -586,17 +588,17 @@ fn flat_vertices_and_edges_are_limited_to_their_ranges() {
     let ball = InverseOffsetShape::new(&mesh, CutterShape::Ball { radius: 1.0 }).unwrap();
     assert!(flat.vertices.len() < ball.vertices.len());
     // 斜めの辺は、辺の点から (x, y) への水平な向きのうち、上りの向きを範囲に持たない
-    let directions = |edge: &super::EdgeElement| {
+    let directions = |shape: &InverseOffsetShape, edge: &super::EdgeElement| {
         (0..36)
             .map(|k| {
                 let angle = std::f64::consts::TAU * k as f64 / 36.0;
                 [angle.cos(), angle.sin(), 0.0]
             })
-            .filter(|&h| in_range(h, &edge.range))
+            .filter(|&h| in_range(h, shape.edge_range(edge)))
             .collect::<Vec<_>>()
     };
     for edge in &flat.edges {
-        let [start, end] = edge.ends;
+        let [start, end] = flat.edge_ends(edge);
         let rise = end[2] - start[2];
         if rise.abs() < 1e-9 {
             continue;
@@ -605,14 +607,19 @@ fn flat_vertices_and_edges_are_limited_to_their_ranges() {
         let length = super::dot(uphill, uphill).sqrt();
         // 辺に垂直な向きは、境目として丸め誤差の分だけ範囲に入りうる
         assert!(
-            directions(edge)
+            directions(&flat, edge)
                 .iter()
                 .all(|&h| super::dot(h, uphill) <= 1e-9 * length)
         );
     }
     // 水平な尾根の辺は、工具の底が辺に乗るため全周
     let ridge = InverseOffsetShape::new(&step(), CutterShape::Flat { radius: 1.0 }).unwrap();
-    assert!(ridge.edges.iter().any(|edge| directions(edge).len() == 36));
+    assert!(
+        ridge
+            .edges
+            .iter()
+            .any(|edge| directions(&ridge, edge).len() == 36)
+    );
 }
 
 #[test]
