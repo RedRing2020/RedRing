@@ -18,7 +18,7 @@ mod tests;
 pub use cam_algorithms::{InverseOffsetPart, InverseOffsetPartKind};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use cam_algorithms::{
     CamSolverError, CamSolverInput, InverseOffsetShape, ScanlineInputError, SolverGeometry,
@@ -579,10 +579,13 @@ impl CamSimulationWorkflow {
         let estimated = Arc::clone(&points);
         let dropped = Arc::clone(&canceled);
         let estimate = move || {
-            // 見積もりを 1 つずつ行う（前の見積もりが panic しても、次の見積もりは行う）
-            let _one_at_a_time = ESTIMATING.lock().unwrap_or_else(PoisonError::into_inner);
-            let started = std::time::Instant::now();
             let is_canceled = || dropped.load(Ordering::Relaxed);
+            // 見積もりを 1 つずつ行う。順番を待つ間に手放されたら、形状を持ったまま待たずにやめる
+            let Some(_turn) = EstimateTurn::wait(&is_canceled) else {
+                tracing::info!("Stopped the toolpath size estimate that is no longer needed");
+                return;
+            };
+            let started = std::time::Instant::now();
             // 見積もりの途中で panic しても、見積もれなかったとして結果を残す（見積もり中のままにしない）
             let estimated_points = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 estimate_toolpath_points(&request.solver_input, &is_canceled)
@@ -1543,8 +1546,39 @@ impl ToolpathEstimate {
     }
 }
 
-/// 見積もりを 1 つずつ行うための錠（[`CamSimulationWorkflow::estimate_toolpath_size`]）
-static ESTIMATING: Mutex<()> = Mutex::new(());
+/// 見積もっているか（[`CamSimulationWorkflow::estimate_toolpath_size`] の見積もりを 1 つずつ行う）
+static ESTIMATING: Mutex<bool> = Mutex::new(false);
+/// 見積もりの順番が空いたか、待っている見積もりが手放されたかを知らせる
+static ESTIMATE_TURN: Condvar = Condvar::new();
+
+/// 見積もりの順番（落とすと、次に待っている見積もりに順番を渡す）
+struct EstimateTurn;
+
+impl EstimateTurn {
+    /// 前の見積もりが終わるまで待って、順番を取る（待つ間に `canceled` になれば、取らずに `None` を返す）
+    fn wait(canceled: &dyn Fn() -> bool) -> Option<Self> {
+        let mut estimating = ESTIMATING.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if canceled() {
+                return None;
+            }
+            if !*estimating {
+                *estimating = true;
+                return Some(Self);
+            }
+            estimating = ESTIMATE_TURN
+                .wait(estimating)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+impl Drop for EstimateTurn {
+    fn drop(&mut self) {
+        *ESTIMATING.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        ESTIMATE_TURN.notify_all();
+    }
+}
 
 /// 別のスレッドで見積もっている、計算を始める前のツールパスの大きさ
 /// （[`CamSimulationWorkflow::estimate_toolpath_size`]）
@@ -1561,6 +1595,10 @@ pub struct ToolpathSizeEstimation {
 impl Drop for ToolpathSizeEstimation {
     fn drop(&mut self) {
         self.canceled.store(true, Ordering::Relaxed);
+        // 順番を待っている見積もりを起こし、手放されたことを確かめさせる（錠を取ってから知らせ、確かめた後で眠った
+        // 見積もりに知らせ損ねない）
+        let _estimating = ESTIMATING.lock().unwrap_or_else(PoisonError::into_inner);
+        ESTIMATE_TURN.notify_all();
     }
 }
 

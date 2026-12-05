@@ -48,34 +48,46 @@ impl TriangleMeshAdjacency {
                 (a.min(b), a.max(b))
             })
         };
-        // 小さい方の端点ごとに、見つけた辺（大きい方の端点と辺の番号）を置く場所（同じ辺は重ねて数える）
+        // 小さい方の端点ごとに、三角形の辺（大きい方の端点と、三角形の辺の通し番号 3 × 三角形 + k）を置き、並べ替える。
+        // 同じ辺は続けて並び、その先頭が、最初に現れた三角形の辺になる（並べ替えるため、1 つの頂点に多くの辺が
+        // つながっても、探す回数が二乗に増えない）
         let low_starts = starts(
             vertex_count,
             triangles.iter().flat_map(sides).map(|(low, _)| low),
         );
         let mut found = vec![[0_u32; 2]; 3 * triangles.len()];
         let mut found_counts = vec![0_u32; vertex_count];
-        let mut edge_vertices: Vec<[u32; 2]> = Vec::new();
+        for (side, (low, high)) in triangles.iter().flat_map(sides).enumerate() {
+            let slot = low_starts[low] as usize + found_counts[low] as usize;
+            found[slot] = [narrow(high), narrow(side)];
+            found_counts[low] += 1;
+        }
+        drop(found_counts);
+        // 三角形の辺ごとに、同じ辺の最初の三角形の辺の通し番号を置く（後で辺の番号に置き換える）
         let mut triangle_edges = vec![[0_u32; 3]; triangles.len()];
-        for (corners, edges) in triangles.iter().zip(&mut triangle_edges) {
-            for ((low, high), edge) in sides(corners).zip(edges) {
-                let start = low_starts[low] as usize;
-                let slots = &mut found[start..];
-                let count = found_counts[low] as usize;
-                let high = narrow(high);
-                *edge = match slots[..count].iter().find(|[other, _]| *other == high) {
-                    Some(&[_, known]) => known,
-                    None => {
-                        let new = narrow(edge_vertices.len());
-                        edge_vertices.push([narrow(low), high]);
-                        slots[count] = [high, new];
-                        found_counts[low] += 1;
-                        new
-                    }
-                };
+        let firsts = triangle_edges.as_flattened_mut();
+        for low in 0..vertex_count {
+            let bucket = &mut found[low_starts[low] as usize..low_starts[low + 1] as usize];
+            bucket.sort_unstable();
+            for run in bucket.chunk_by(|[a, _], [b, _]| a == b) {
+                let first = run[0][1];
+                for &[_, side] in run {
+                    firsts[side as usize] = first;
+                }
             }
         }
-        drop((found, found_counts, low_starts));
+        drop((found, low_starts));
+        // 辺の番号を、三角形の順に最初に現れた順に付ける（同じ辺の後の三角形の辺は、先に番号を付けた最初の辺に倣う）
+        let mut edge_vertices: Vec<[u32; 2]> = Vec::new();
+        for (side, (low, high)) in triangles.iter().flat_map(sides).enumerate() {
+            let first = firsts[side] as usize;
+            firsts[side] = if first == side {
+                edge_vertices.push([narrow(low), narrow(high)]);
+                narrow(edge_vertices.len() - 1)
+            } else {
+                firsts[first]
+            };
+        }
         let edge_starts = starts(
             edge_vertices.len(),
             triangle_edges.iter().flatten().map(|&edge| edge as usize),
@@ -283,6 +295,27 @@ mod tests {
         assert_eq!(around_one, vec![[0, 1], [1, 2], [1, 3]]);
         // 三角形に使われていない頂点
         assert!(adjacency.vertex_edges(5).is_empty());
+    }
+
+    #[test]
+    fn a_fan_around_one_vertex_numbers_its_edges_in_order_of_appearance() {
+        // 極のように、頂点 0 に多くの三角形が集まる扇（閉じて、辺 (0, 1) を最後の三角形も持つ）
+        let count = 20_000;
+        let triangles: Vec<[usize; 3]> = (1..=count).map(|k| [0, k, k % count + 1]).collect();
+        let adjacency = TriangleMeshAdjacency::from_triangles(count + 1, &triangles);
+        assert_eq!(adjacency.edge_count(), 2 * count);
+        // 三角形 k は、辺 (0, k)（最初の三角形だけ新しい）・(k, k + 1)・(0, k + 1) の順に現れる
+        let mut expected = vec![[0, 1]];
+        for k in 1..count {
+            expected.extend([[k, k + 1], [0, k + 1]]);
+        }
+        expected.push([1, count]);
+        let edges: Vec<[usize; 2]> = (0..adjacency.edge_count())
+            .map(|edge| adjacency.edge_vertices(edge))
+            .collect();
+        assert_eq!(edges, expected);
+        assert_eq!(adjacency.vertex_edges(0).len(), count);
+        assert_eq!(adjacency.edge_triangles(0), &[0, count as u32 - 1]);
     }
 
     /// 三角形 `triangle` を、向き `reversed` で頂点の順にたどった辺（向き付き）
