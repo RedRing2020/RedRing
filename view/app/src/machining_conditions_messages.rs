@@ -247,30 +247,6 @@ const MACHINING_CONDITIONS_TEMPLATE_JA: &[(&str, &str)] = &[
         "今の条件の CL を取り込み済みのため、計算を始めていません",
     ),
     (
-        "conditions.status.large_toolpath_declined",
-        "ツールパスが大きくなるため、計算を始めていません",
-    ),
-    (
-        "conditions.status.estimating",
-        "ツールパスの大きさを見積もっています（見積もり終えたら計算を始めます）",
-    ),
-    (
-        "conditions.status.estimate_abandoned",
-        "見積もっている間に工程・条件が変わったため、計算を始めていません",
-    ),
-    (
-        "conditions.confirm.large_toolpath",
-        "ツールパスの生成に多くのメモリを使う工程があります。計算に長い時間がかかり、ほかのアプリが遅くなることがあります。計算しますか？\n\n{operations}",
-    ),
-    (
-        "conditions.confirm.large_toolpath_item",
-        "{position}. {operation}: 約 {gb} GB",
-    ),
-    (
-        "conditions.confirm.large_toolpath_item_near_limit",
-        "{position}. {operation}: 約 {gb} GB（上限に近いため、途中で止まることがあります）",
-    ),
-    (
         "conditions.status.recalculation_waiting",
         "今の条件の計算が計算待ちのため、再計算していません（計算が始まってから再計算できます）",
     ),
@@ -743,30 +719,6 @@ const MACHINING_CONDITIONS_TEMPLATE_EN: &[(&str, &str)] = &[
     (
         "conditions.status.already_imported",
         "The calculation was not started because the toolpath for the current conditions is already imported",
-    ),
-    (
-        "conditions.status.large_toolpath_declined",
-        "The calculation was not started because the toolpath would be large",
-    ),
-    (
-        "conditions.status.estimating",
-        "Estimating the toolpath size (the calculation starts when it is done)",
-    ),
-    (
-        "conditions.status.estimate_abandoned",
-        "The calculation was not started because the operation or its conditions changed while estimating",
-    ),
-    (
-        "conditions.confirm.large_toolpath",
-        "Some operations need a lot of memory to generate the toolpath. The calculation may take a long time and slow down other applications. Calculate?\n\n{operations}",
-    ),
-    (
-        "conditions.confirm.large_toolpath_item",
-        "{position}. {operation}: about {gb} GB",
-    ),
-    (
-        "conditions.confirm.large_toolpath_item_near_limit",
-        "{position}. {operation}: about {gb} GB (close to the limit, so the calculation may stop partway)",
     ),
     (
         "conditions.status.recalculation_waiting",

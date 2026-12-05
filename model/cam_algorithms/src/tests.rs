@@ -13,7 +13,7 @@ use geo_contracts::{
 
 use crate::{
     CamSolverError, CamSolverInput, CutterShape, InverseOffsetShape, ScanlineInputError,
-    SolverGeometry, build_inverse_offset_shape, estimate_toolpath_points, solve_toolpath,
+    SolverGeometry, build_inverse_offset_shape, solve_toolpath,
 };
 
 fn mesh(vertices: &[(f64, f64, f64)], indices: &[[usize; 3]]) -> TriangleMesh3D<f64> {
@@ -499,7 +499,6 @@ fn invalid_input_for_stepover_finer_than_tolerance() {
         let OperationSpec::Scanline(params) = &mut input.operation;
         params.stepover = stepover;
         let error = CamSolverError::InvalidScanline(ScanlineInputError::StepoverFinerThanTolerance);
-        assert_eq!(estimate_toolpath_points(&input).unwrap_err(), error);
         assert_eq!(solve_toolpath(&input, usize::MAX).unwrap_err(), error);
     }
 }
@@ -1192,44 +1191,6 @@ fn toolpath_points(input: &CamSolverInput) -> u64 {
 }
 
 #[test]
-fn the_toolpath_points_are_estimated_coarsely_before_the_calculation() {
-    // 形状を見ずに、走査ラインの数 × 1 本あたりの X の数で数える（桁が合う程度。トレランスに収めるために足す点を
-    // 数えないため、小さい形状では、形状の縁を回る所の点の分だけ少なくなる）
-    let flat = solver_input(SolverGeometry::TriangleMesh(flat_square(0.0)));
-    let mut dome = solver_input(SolverGeometry::NurbsSurfaceSet(vec![dome_surface()]));
-    let OperationSpec::Scanline(params) = &mut dome.operation;
-    params.stepover = 0.6;
-    params.angle_degrees = 30.0;
-    for input in [&flat, &dome] {
-        let (estimate, actual) = (
-            estimate_toolpath_points(input).unwrap() as f64,
-            toolpath_points(input) as f64,
-        );
-        assert!(
-            (0.1..10.0).contains(&(estimate / actual)),
-            "{estimate} {actual}"
-        );
-    }
-}
-
-#[test]
-fn the_estimate_does_not_divide_the_surfaces_into_triangles() {
-    // 三角形に分けられない条件でも、形状の境界ボックスで見積もる（計算は三角形に分けられずに止まる）
-    let mut input = solver_input(SolverGeometry::NurbsSurfaceSet(vec![dome_surface()]));
-    input.chord_tolerance = 1e-9;
-    input.tessellation_limits = TessellationLimits {
-        max_subdivisions: 1,
-        max_refinement_iterations: 0,
-        max_vertices_per_surface: 16,
-    };
-    assert_eq!(
-        solve_toolpath(&input, usize::MAX).unwrap_err().code(),
-        "convergence_failure"
-    );
-    assert!(estimate_toolpath_points(&input).unwrap() > 0);
-}
-
-#[test]
 fn the_counted_points_of_the_toolpath_include_only_where_the_tool_touches_the_shape() {
     // 離れた 2 つの 1 mm 角（X: 0..1 と 99..100）。工具が当たるのは走査ラインの 2% ほど
     let squares = mesh(
@@ -1250,9 +1211,7 @@ fn the_counted_points_of_the_toolpath_include_only_where_the_tool_touches_the_sh
     let OperationSpec::Scanline(params) = &mut input.operation;
     params.stepover = 0.01;
     params.tool_range = ScanlineToolRange::GeometryExtent;
-    // 計算の前の粗い見積もりは、当たらない所の X も数える（50 倍ほどになる）
     let actual = toolpath_points(&input);
-    assert!(estimate_toolpath_points(&input).unwrap() > actual * 20);
     // 計算では、抜き出したラインの X は約 128 万個のため、X の数で数える。当たらない所は数えないため、点の数の 2 倍の
     // 上限なら止まらない
     assert!(solve_toolpath(&input, actual as usize * 2).is_ok());
@@ -1266,8 +1225,6 @@ fn a_toolpath_with_too_many_x_samples_is_counted_without_finding_the_passes() {
     let OperationSpec::Scanline(params) = &mut input.operation;
     params.stepover = 2e-6;
     input.chord_tolerance = 1e-6;
-    // 約 5e6 本 × 約 1e7 個
-    assert!(estimate_toolpath_points(&input).unwrap() > 10_000_000_000_000);
     assert_eq!(
         solve_toolpath(&input, 1_000_000_000_000).unwrap_err(),
         CamSolverError::TooManyPoints

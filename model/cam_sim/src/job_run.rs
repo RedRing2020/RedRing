@@ -29,11 +29,6 @@ const TOOLPATH_BYTES_PER_POINT: u64 = 250;
 /// 同じプロセスの中でジョブを実行するときの、ツールパス生成に使ってよいメモリの上限（バイト。8 GB）
 pub const TOOLPATH_MEMORY_LIMIT_BYTES: u64 = 8_000_000_000;
 
-/// 点 `points` 個のツールパスの生成に使うメモリの見積もり（バイト）
-pub fn toolpath_memory_bytes(points: u64) -> u64 {
-    points.saturating_mul(TOOLPATH_BYTES_PER_POINT)
-}
-
 /// メモリの上限 `memory_bytes` に収まる、ツールパスの点の数
 fn toolpath_point_limit(memory_bytes: u64) -> usize {
     usize::try_from(memory_bytes / TOOLPATH_BYTES_PER_POINT).unwrap_or(usize::MAX)

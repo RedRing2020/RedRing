@@ -43,7 +43,7 @@ pub use job_input_file::{
 /// ジョブ 1 つの計算（入力から成果物のバイト列を作る）。
 pub use job_run::{
     CuttingSimulationRun, JobRunFailure, TOOLPATH_MEMORY_LIMIT_BYTES, run_cam_solver,
-    run_cam_solver_resumable, run_cutting_simulation, toolpath_memory_bytes,
+    run_cam_solver_resumable, run_cutting_simulation,
 };
 pub use preflight::{CuttingSimulationInputError, cutting_simulation_input_errors};
 pub use product_deviation::ProductDeviations;

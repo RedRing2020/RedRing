@@ -16,7 +16,7 @@ use cam_sim::{
 use geo_algorithms::{
     Aabb3D, Point3D, TessellationLimits, TriangleMesh3D, TriangleMesh3DConstructor,
 };
-use job_ipc::{Endpoint, JobFailure, JobFailureReason, ToolpathLimits};
+use job_ipc::{Endpoint, JobFailure, JobFailureReason};
 use job_manager::{JobManagerService, LaunchSpec, Launcher, RunningJob, start_endpoint_server};
 use job_runtime::store::{
     DependencyRef, JobStore, START_STOCK_FORMAT_VERSION, StoredJobError, StoredJobKind,
@@ -24,12 +24,6 @@ use job_runtime::store::{
 };
 
 use crate::cam_simulation_workflow::CamSimulationWorkflowError;
-
-/// 試験の口の受け手が返す、ツールパスの大きさの目安と上限
-const TEST_TOOLPATH_LIMITS: ToolpathLimits = ToolpathLimits {
-    confirm_bytes: 1_500_000_000,
-    limit_bytes: 6_000_000_000,
-};
 
 /// 試験ごとの保存先・口・ジョブマネージャーの実行ファイル（利用者の実際の保存先と口に触れない。試験の終わりに消す）
 struct TempRoot {
@@ -66,7 +60,6 @@ impl TempRoot {
             std::sync::Arc::new(|| true),
             std::sync::Arc::new(|_| true),
             "0.0.0",
-            TEST_TOOLPATH_LIMITS,
         );
         // 受け手のスレッドが口を開くまで待つ（開く前につなぐと、ジョブマネージャーを起動しようとするため）
         drop(
@@ -530,13 +523,6 @@ fn the_job_manager_window_is_opened_through_the_endpoint() {
 }
 
 #[test]
-fn the_toolpath_limits_are_read_from_the_job_manager() {
-    let root = TempRoot::new();
-    let client = root.client();
-    assert_eq!(client.toolpath_limits().unwrap(), TEST_TOOLPATH_LIMITS);
-}
-
-#[test]
 fn simulations_of_a_toolpath_file_run_without_a_cam_job_and_are_imported() {
     let root = TempRoot::new();
     let mut client = root.client();
@@ -769,11 +755,6 @@ impl job_ipc::Handler for RecordingHandler {
     fn stop(&mut self, _job_ids: Vec<u64>) -> Result<(), job_ipc::HandlerError> {
         self.record("stop");
         Ok(())
-    }
-
-    fn toolpath_limits(&mut self) -> Result<ToolpathLimits, job_ipc::HandlerError> {
-        self.record("toolpath_limits");
-        Ok(TEST_TOOLPATH_LIMITS)
     }
 }
 
