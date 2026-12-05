@@ -21,7 +21,7 @@ use crate::inverse_offset::{CutterShape, MeshTriangles};
 use crate::inverse_offset_shape::InverseOffsetShape;
 use crate::process_template::{TemplateFailure, validate_rectangle_boundary};
 use crate::scan_frame::{ScanFrame, ScanRegion};
-use crate::scanline::{estimate_scanline_points, generate_scanline_toolpath};
+use crate::scanline::{coarse_scanline_points, generate_scanline_toolpath};
 
 /// solver の失敗分類。
 ///
@@ -68,6 +68,8 @@ impl CamSolverError {
 pub enum ScanlineInputError {
     /// ピックフィードが正の有限値でない
     StepoverNotPositive,
+    /// ピックフィードがトレランスより小さい（トレランスより細かく走査しても経路は変わらない）
+    StepoverFinerThanTolerance,
     /// ピックフィードが工具径を超える
     StepoverExceedsToolDiameter,
     /// 送りが正の有限値でない
@@ -81,6 +83,9 @@ impl ScanlineInputError {
     pub fn reason(self) -> &'static str {
         match self {
             Self::StepoverNotPositive => "scanline stepover must be positive and finite",
+            Self::StepoverFinerThanTolerance => {
+                "scanline stepover must not be finer than the tolerance"
+            }
             Self::StepoverExceedsToolDiameter => "scanline stepover must not exceed tool diameter",
             Self::FeedRateNotPositive => "scanline feed_rate must be positive and finite",
             Self::AngleNotFinite => "scanline angle must be finite",
@@ -214,7 +219,9 @@ impl CamSolverInput {
         }
 
         match self.operation {
-            OperationSpec::Scanline(params) => validate_scanline(&params, &self.tool)?,
+            OperationSpec::Scanline(params) => {
+                validate_scanline(&params, &self.tool, self.chord_tolerance)?
+            }
         }
 
         if let Some(MachiningBoundary::Rectangle(rectangle)) = &self.boundary {
@@ -281,7 +288,7 @@ fn solve(
     let frame = ScanFrame::from_degrees(params.angle_degrees);
     let (cutter, work_bounds) = build_cutter(input, frame)?;
     let region = machining_region(
-        &cutter,
+        (cutter.xy_bounds(), cutter.shape().radius()),
         work_bounds,
         frame,
         input.boundary,
@@ -300,40 +307,48 @@ fn solve(
     )
 }
 
-/// 計算を始める前に、入力契約から生成するツールパスの点の数を見積もる（生成と同じ形状・工具・範囲で、走査ラインを
-/// 抜き出して数える。桁が合う程度）
+/// 計算を始める前に、入力契約から生成するツールパスの点の数を粗く見積もる（桁が合う程度）
 ///
-/// 形状を三角形に分ける前と後、逆オフセット形状を作った後に `canceled` を確かめ、真なら見積もりをやめて `None` を
-/// 返す（三角形の多い形状では、三角形に分けることと逆オフセット形状を作ることに時間とメモリが要るため）。
+/// 形状を三角形に分けず、逆オフセット形状も作らない。形状の境界ボックス（曲面は制御点を包む箱）と加工範囲から、
+/// 生成と同じ走査ラインの範囲を決め、走査ラインの数 × 1 本あたりの X の数（工具の半径の間隔）を数える。工具が形状に
+/// 接触しない所の X も数え、トレランスに収めるために足す点は数えない。
 ///
 /// # Errors
 ///
-/// 入力の誤り、形状の三角形への分割の失敗、未対応の工具、範囲が空の場合。
-pub fn estimate_toolpath_points(
-    input: &CamSolverInput,
-    canceled: &dyn Fn() -> bool,
-) -> Result<Option<u64>, CamSolverError> {
-    if canceled() {
-        return Ok(None);
-    }
+/// 入力の誤り、未対応の工具、範囲が空の場合。
+pub fn estimate_toolpath_points(input: &CamSolverInput) -> Result<u64, CamSolverError> {
+    input.validate()?;
     let OperationSpec::Scanline(params) = input.operation;
     let frame = ScanFrame::from_degrees(params.angle_degrees);
-    let (mesh, shape) = cutter_input(input)?;
-    if canceled() {
-        return Ok(None);
-    }
-    let (cutter, work_bounds) = cutter_from_mesh(mesh, shape, frame)?;
-    if canceled() {
-        return Ok(None);
-    }
+    let aabb = input
+        .geometry
+        .aabb()
+        .ok_or_else(|| invalid("geometry must have an extent"))?;
+    let (min, max) = (aabb.min(), aabb.max());
+    let work_bounds = ([min.x(), min.y()], [max.x(), max.y()]);
+    let radius = input.tool.radius();
     let region = machining_region(
-        &cutter,
+        (scan_bounds(work_bounds, frame), radius),
         work_bounds,
         frame,
         input.boundary,
         params.tool_range,
     )?;
-    estimate_scanline_points(&cutter, &params, &region, input.chord_tolerance).map(Some)
+    coarse_scanline_points(&params, &region, radius)
+}
+
+/// 加工の座標の XY 範囲 `bounds` を走査線の向きの座標 `frame` へ回した長方形を囲む、その座標の XY 範囲
+fn scan_bounds((min, max): XyBounds, frame: ScanFrame) -> XyBounds {
+    let corners = rectangle_corners(min, max, frame);
+    corners
+        .iter()
+        .skip(1)
+        .fold((corners[0], corners[0]), |(lo, hi), c| {
+            (
+                [lo[0].min(c[0]), lo[1].min(c[1])],
+                [hi[0].max(c[0]), hi[1].max(c[1])],
+            )
+        })
 }
 
 /// 入力を確かめ、ツールパス生成と同じ形状と工具で逆オフセット形状を作る（加工の座標。走査線の角度によらない）
@@ -356,19 +371,11 @@ fn build_cutter(
     input: &CamSolverInput,
     frame: ScanFrame,
 ) -> Result<(InverseOffsetShape, XyBounds), CamSolverError> {
-    let (mesh, shape) = cutter_input(input)?;
-    cutter_from_mesh(mesh, shape, frame)
-}
-
-/// 入力を確かめ、形状の三角形メッシュと工具の形を求める
-fn cutter_input(
-    input: &CamSolverInput,
-) -> Result<(Cow<'_, TriangleMesh3D<f64>>, CutterShape), CamSolverError> {
     input.validate()?;
     let mesh = input
         .geometry
         .triangle_mesh(input.chord_tolerance, input.tessellation_limits)?;
-    Ok((mesh, cutter_shape(&input.tool)?))
+    cutter_from_mesh(mesh, cutter_shape(&input.tool)?, frame)
 }
 
 /// 形状の三角形メッシュ `mesh` を走査線の向きの座標 `frame` へ回して、工具の形 `shape` で逆オフセット形状を作る。
@@ -403,8 +410,8 @@ fn cutter_from_mesh(
     Ok((InverseOffsetShape::new(&rotated, shape)?, work_bounds))
 }
 
-/// 経路生成の範囲を、走査線の向きの座標 `frame` で決める（`cutter` は `frame` へ回した形状から作ったもの、
-/// `work_bounds` は加工の座標での形状の XY 範囲）。
+/// 経路生成の範囲を、走査線の向きの座標 `frame` で決める（最初の引数は `frame` での形状の XY 範囲（min, max）と工具の
+/// 半径 `r`、`work_bounds` は加工の座標での形状の XY 範囲）。
 ///
 /// 範囲は加工の座標の長方形とし、走査線の向きの座標へ回して、その座標で工具が形状に触れ得る範囲（形状の XY 範囲を
 /// 工具半径だけ広げた領域、以下 reach）で切り取る（reach 外は接触し得ないため、過大な矩形でもサンプル数を形状規模に
@@ -412,14 +419,12 @@ fn cutter_from_mesh(
 /// 矩形指定で、切り取った範囲が面積を持たない（重ならない、または辺・角で接するだけ）場合は、経路生成まで進めて
 /// `no_solution` にせず、入力契約違反の `operation_boundary_out_of_domain` とする。
 fn machining_region(
-    cutter: &InverseOffsetShape,
+    ((xy_min, xy_max), r): (XyBounds, f64),
     (work_min, work_max): XyBounds,
     frame: ScanFrame,
     boundary: Option<MachiningBoundary>,
     tool_range: ScanlineToolRange,
 ) -> Result<ScanRegion, CamSolverError> {
-    let (xy_min, xy_max) = cutter.xy_bounds();
-    let r = cutter.shape().radius();
     let reach_min = [xy_min[0] - r, xy_min[1] - r];
     let reach_max = [xy_max[0] + r, xy_max[1] + r];
     match boundary {
@@ -449,9 +454,16 @@ fn rectangle_corners(min: [f64; 2], max: [f64; 2], frame: ScanFrame) -> [[f64; 2
     [min, [max[0], min[1]], max, [min[0], max[1]]].map(|corner| frame.to_scan(corner))
 }
 
-fn validate_scanline(params: &ScanlineParams, tool: &Tool<f64>) -> Result<(), CamSolverError> {
+/// 走査線の条件 `params` を、工具 `tool` とトレランス `tolerance` で確かめる
+fn validate_scanline(
+    params: &ScanlineParams,
+    tool: &Tool<f64>,
+    tolerance: f64,
+) -> Result<(), CamSolverError> {
     let error = if !is_positive_finite(params.stepover) {
         ScanlineInputError::StepoverNotPositive
+    } else if params.stepover < tolerance {
+        ScanlineInputError::StepoverFinerThanTolerance
     } else if params.stepover > tool.diameter() {
         ScanlineInputError::StepoverExceedsToolDiameter
     } else if !is_positive_finite(params.feed_rate) {

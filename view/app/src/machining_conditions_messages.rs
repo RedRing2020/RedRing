@@ -427,6 +427,10 @@ const MACHINING_CONDITIONS_TEMPLATE_JA: &[(&str, &str)] = &[
         "ピックフィードは正の数値にしてください",
     ),
     (
+        "conditions.issue.stepover_finer_than_tolerance",
+        "ピックフィードはツールパス生成のトレランス（{tolerance} mm）以上にしてください",
+    ),
+    (
         "conditions.issue.stepover_exceeds_tool_diameter",
         "ピックフィードは工具径（{diameter} mm）以下にしてください",
     ),
@@ -927,6 +931,10 @@ const MACHINING_CONDITIONS_TEMPLATE_EN: &[(&str, &str)] = &[
         "Stepover must be positive",
     ),
     (
+        "conditions.issue.stepover_finer_than_tolerance",
+        "Stepover must not be finer than the toolpath tolerance ({tolerance} mm)",
+    ),
+    (
         "conditions.issue.stepover_exceeds_tool_diameter",
         "Stepover must not exceed the tool diameter ({diameter} mm)",
     ),
@@ -1021,6 +1029,24 @@ mod tests {
                 &args
             ),
             "Precision must not be finer than the toolpath tolerance (0.001 mm)"
+        );
+
+        let args = [("tolerance", "0.001".to_string())];
+        assert_eq!(
+            resolve_machining_conditions_text(
+                UiLocale::Ja,
+                "conditions.issue.stepover_finer_than_tolerance",
+                &args
+            ),
+            "ピックフィードはツールパス生成のトレランス（0.001 mm）以上にしてください"
+        );
+        assert_eq!(
+            resolve_machining_conditions_text(
+                UiLocale::En,
+                "conditions.issue.stepover_finer_than_tolerance",
+                &args
+            ),
+            "Stepover must not be finer than the toolpath tolerance (0.001 mm)"
         );
 
         let args = [("diameter", "10".to_string())];

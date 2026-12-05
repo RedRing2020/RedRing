@@ -1015,7 +1015,6 @@ impl CuttingSimulationSession {
                     Some(limits) => limits,
                     None => *limits.insert(workflow.toolpath_limits()?),
                 };
-                // 見積もりは 1 つずつ行う（大きな形状の見積もりを、同時にいくつも行わない）
                 let found = large_toolpath(
                     estimations,
                     document,
@@ -1314,24 +1313,23 @@ pub(crate) mod tests {
         session.import_latest(&mut document).unwrap().animation
     }
 
-    /// 確かめる目安を超え、メモリの上限は超えないピックフィード（直径 0.1 mm のボールエンドミルで、四角錐の
+    /// 確かめる目安を超え、メモリの上限は超えないボールエンドミルの直径（ピックフィード 0.001 mm で、四角錐の
     /// ツールパスが数 GB）
-    const LARGE_STEPOVER: f64 = 0.0005;
+    const LARGE_TOOL_DIAMETER: f64 = 0.05;
 
-    /// 文書 `document` の加工工程を、直径 0.1 mm のボールエンドミルとピックフィード `stepover` にする（ツールパスが
-    /// 大きくなる）
-    fn small_tool(document: &mut SpaceModelDocument, stepover: f64) {
+    /// 文書 `document` の加工工程を、直径 `diameter` のボールエンドミルとピックフィード 0.001 mm（ツールパス生成の
+    /// トレランスと同じ）にする（ツールパスが大きくなる）
+    fn small_tool(document: &mut SpaceModelDocument, diameter: f64) {
         let mut content = document.operation_content().clone();
-        content.conditions.tool = CuttingToolKind::BallEndMill.tool(0.1, Some(30.0));
-        document.set_operation_content(with_scanline(content, |scanline| {
-            scanline.stepover = stepover
-        }));
+        content.conditions.tool = CuttingToolKind::BallEndMill.tool(diameter, Some(30.0));
+        document
+            .set_operation_content(with_scanline(content, |scanline| scanline.stepover = 0.001));
     }
 
     #[test]
     fn a_large_toolpath_is_calculated_only_after_it_is_confirmed() {
         let (mut session, mut document) = coarse_session();
-        small_tool(&mut document, LARGE_STEPOVER);
+        small_tool(&mut document, LARGE_TOOL_DIAMETER);
         let mut asked = Vec::new();
         assert_eq!(
             submit(&mut session, &document, |large| {
@@ -1371,7 +1369,7 @@ pub(crate) mod tests {
     #[test]
     fn a_large_toolpath_of_an_earlier_operation_is_confirmed_before_it_is_calculated_together() {
         let (mut session, mut document) = coarse_session();
-        small_tool(&mut document, LARGE_STEPOVER);
+        small_tool(&mut document, LARGE_TOOL_DIAMETER);
         document.add_operation("仕上げ".to_string());
         coarse(&mut document);
         // 後の工程の計算は、前の工程から一緒に計算するため、前の工程の大きさも確かめる
@@ -1433,7 +1431,7 @@ pub(crate) mod tests {
     fn a_large_sequence_is_submitted_after_it_is_confirmed() {
         // 確かめている間は、ジョブマネージャーにつないでおかず、確かめた後に投入する
         let (mut session, mut document) = coarse_session();
-        small_tool(&mut document, LARGE_STEPOVER);
+        small_tool(&mut document, LARGE_TOOL_DIAMETER);
         let mut asked = 0;
         assert!(matches!(
             submit_sequence(&mut session, &document, |_| {
@@ -1454,7 +1452,7 @@ pub(crate) mod tests {
     #[test]
     fn a_toolpath_over_the_memory_limit_is_not_calculated() {
         let (mut session, mut document) = coarse_session();
-        small_tool(&mut document, 0.0001);
+        small_tool(&mut document, 0.01);
         let too_large = |error: &CuttingSimulationSessionError| {
             matches!(
                 error,

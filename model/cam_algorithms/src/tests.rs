@@ -488,6 +488,23 @@ fn invalid_input_for_stepover_larger_than_diameter() {
 }
 
 #[test]
+fn invalid_input_for_stepover_finer_than_tolerance() {
+    // トレランスちょうどまでは受け付け、それより小さいピックフィードは入力の誤りとする（とても小さいピックフィードで、
+    // 走査ラインの数を数えられなくならない）
+    let mut input = solver_input(SolverGeometry::TriangleMesh(flat_square(0.0)));
+    let OperationSpec::Scanline(params) = &mut input.operation;
+    params.stepover = input.chord_tolerance;
+    assert!(input.validate().is_ok());
+    for stepover in [input.chord_tolerance * 0.5, 1e-308] {
+        let OperationSpec::Scanline(params) = &mut input.operation;
+        params.stepover = stepover;
+        let error = CamSolverError::InvalidScanline(ScanlineInputError::StepoverFinerThanTolerance);
+        assert_eq!(estimate_toolpath_points(&input).unwrap_err(), error);
+        assert_eq!(solve_toolpath(&input, usize::MAX).unwrap_err(), error);
+    }
+}
+
+#[test]
 fn invalid_input_for_empty_surface_set() {
     let input = solver_input(SolverGeometry::NurbsSurfaceSet(Vec::new()));
     assert_eq!(
@@ -1130,11 +1147,12 @@ fn the_toolpath_stops_when_its_points_exceed_the_limit() {
     let error = solve_toolpath(&input, points - 1).unwrap_err();
     assert_eq!(error, CamSolverError::TooManyPoints);
     assert_eq!(error.code(), "too_many_points");
-    // ピックフィードがとても小さいと、走査ラインの並びを作る前に止める
+    // ピックフィードがとても小さいと（トレランスも同じだけ小さい）、走査ラインの並びを作る前に止める
     let OperationSpec::Scanline(mut params) = input.operation;
     params.stepover = 1e-12;
     let tiny_stepover = CamSolverInput {
         operation: OperationSpec::Scanline(params),
+        chord_tolerance: 1e-12,
         ..input
     };
     assert_eq!(
@@ -1156,6 +1174,7 @@ fn the_toolpath_stops_when_its_points_exceed_the_limit() {
     tiny_tool.tool = Tool::ball_end_mill("BEM-tiny".to_string(), 2e-9, 30.0);
     let OperationSpec::Scanline(params) = &mut tiny_tool.operation;
     params.stepover = 2e-9;
+    tiny_tool.chord_tolerance = 1e-9;
     assert_eq!(
         solve_toolpath(&tiny_tool, 1_000_000).unwrap_err(),
         CamSolverError::TooManyPoints
@@ -1172,48 +1191,46 @@ fn toolpath_points(input: &CamSolverInput) -> u64 {
         .sum()
 }
 
-/// 取り消さずに見積もったツールパスの点の数
-fn estimated_points(input: &CamSolverInput) -> u64 {
-    estimate_toolpath_points(input, &|| false).unwrap().unwrap()
-}
-
 #[test]
-fn the_toolpath_points_are_estimated_before_the_calculation() {
-    // 走査ラインが抜き出す数より少なければ、すべてのラインを数えるため、生成と同じ数になる
+fn the_toolpath_points_are_estimated_coarsely_before_the_calculation() {
+    // 形状を見ずに、走査ラインの数 × 1 本あたりの X の数で数える（桁が合う程度。トレランスに収めるために足す点を
+    // 数えないため、小さい形状では、形状の縁を回る所の点の分だけ少なくなる）
     let flat = solver_input(SolverGeometry::TriangleMesh(flat_square(0.0)));
-    assert_eq!(estimated_points(&flat), toolpath_points(&flat));
-    // 走査ラインが多いときは、抜き出したラインから掛け戻す（曲面・走査線の角度があっても、桁が合う）
     let mut dome = solver_input(SolverGeometry::NurbsSurfaceSet(vec![dome_surface()]));
     let OperationSpec::Scanline(params) = &mut dome.operation;
     params.stepover = 0.6;
     params.angle_degrees = 30.0;
-    let (estimate, actual) = (
-        estimated_points(&dome) as f64,
-        toolpath_points(&dome) as f64,
-    );
-    assert!(
-        (0.8..1.25).contains(&(estimate / actual)),
-        "{estimate} {actual}"
-    );
+    for input in [&flat, &dome] {
+        let (estimate, actual) = (
+            estimate_toolpath_points(input).unwrap() as f64,
+            toolpath_points(input) as f64,
+        );
+        assert!(
+            (0.1..10.0).contains(&(estimate / actual)),
+            "{estimate} {actual}"
+        );
+    }
 }
 
 #[test]
-fn a_canceled_estimate_stops_before_building_the_inverse_offset_shape() {
-    let input = solver_input(SolverGeometry::NurbsSurfaceSet(vec![dome_surface()]));
-    // 初めから取り消されていれば、三角形に分けずにやめる
-    assert_eq!(estimate_toolpath_points(&input, &|| true).unwrap(), None);
-    // 三角形に分けた後に取り消されれば、逆オフセット形状を作らずにやめる（確かめた回数で、どこでやめたかが分かる）
-    let checks = std::cell::Cell::new(0);
-    let canceled = || {
-        checks.set(checks.get() + 1);
-        checks.get() > 1
+fn the_estimate_does_not_divide_the_surfaces_into_triangles() {
+    // 三角形に分けられない条件でも、形状の境界ボックスで見積もる（計算は三角形に分けられずに止まる）
+    let mut input = solver_input(SolverGeometry::NurbsSurfaceSet(vec![dome_surface()]));
+    input.chord_tolerance = 1e-9;
+    input.tessellation_limits = TessellationLimits {
+        max_subdivisions: 1,
+        max_refinement_iterations: 0,
+        max_vertices_per_surface: 16,
     };
-    assert_eq!(estimate_toolpath_points(&input, &canceled).unwrap(), None);
-    assert_eq!(checks.get(), 2);
+    assert_eq!(
+        solve_toolpath(&input, usize::MAX).unwrap_err().code(),
+        "convergence_failure"
+    );
+    assert!(estimate_toolpath_points(&input).unwrap() > 0);
 }
 
 #[test]
-fn x_samples_are_estimated_only_where_the_tool_touches_the_shape() {
+fn the_counted_points_of_the_toolpath_include_only_where_the_tool_touches_the_shape() {
     // 離れた 2 つの 1 mm 角（X: 0..1 と 99..100）。工具が当たるのは走査ラインの 2% ほど
     let squares = mesh(
         &[
@@ -1233,26 +1250,28 @@ fn x_samples_are_estimated_only_where_the_tool_touches_the_shape() {
     let OperationSpec::Scanline(params) = &mut input.operation;
     params.stepover = 0.01;
     params.tool_range = ScanlineToolRange::GeometryExtent;
-    // 抜き出したラインの X は約 128 万個のため、X の数で見積もる（当たらない所を数えると 50 倍になる）
-    let (estimate, actual) = (
-        estimated_points(&input) as f64,
-        toolpath_points(&input) as f64,
-    );
-    assert!(
-        (0.5..2.0).contains(&(estimate / actual)),
-        "{estimate} {actual}"
-    );
+    // 計算の前の粗い見積もりは、当たらない所の X も数える（50 倍ほどになる）
+    let actual = toolpath_points(&input);
+    assert!(estimate_toolpath_points(&input).unwrap() > actual * 20);
+    // 計算では、抜き出したラインの X は約 128 万個のため、X の数で数える。当たらない所は数えないため、点の数の 2 倍の
+    // 上限なら止まらない
+    assert!(solve_toolpath(&input, actual as usize * 2).is_ok());
 }
 
 #[test]
-fn a_toolpath_with_too_many_x_samples_is_estimated_without_finding_the_passes() {
-    // 工具の半径がとても小さいと、パスを求めずに X の数で見積もる（すぐに返り、上限を超える大きさになる）
+fn a_toolpath_with_too_many_x_samples_is_counted_without_finding_the_passes() {
+    // 工具の半径がとても小さいと、計算では、パスを求めずに X の数で数え、すぐに止まる
     let mut input = solver_input(SolverGeometry::TriangleMesh(flat_square(0.0)));
     input.tool = Tool::ball_end_mill("BEM-tiny".to_string(), 2e-6, 30.0);
     let OperationSpec::Scanline(params) = &mut input.operation;
     params.stepover = 2e-6;
+    input.chord_tolerance = 1e-6;
     // 約 5e6 本 × 約 1e7 個
-    assert!(estimated_points(&input) > 10_000_000_000_000);
+    assert!(estimate_toolpath_points(&input).unwrap() > 10_000_000_000_000);
+    assert_eq!(
+        solve_toolpath(&input, 1_000_000_000_000).unwrap_err(),
+        CamSolverError::TooManyPoints
+    );
 }
 
 #[test]
@@ -1660,4 +1679,39 @@ fn scanline_progress_counts_the_scanlines_before_computing_each_one() {
     .unwrap();
     assert!(resumed[0].0 > 0, "{resumed:?}");
     assert_eq!(resumed, expected[resumed[0].0..]);
+}
+
+#[test]
+fn the_toolpath_stops_before_making_points_when_the_counted_points_exceed_the_limit() {
+    let input = zigzag_dome_input();
+    let points = toolpath_points(&input) as usize;
+    // 4 分の 1 の上限では（数えた点の数が上限の 2 倍を超える）、逆オフセット形状を作った後、走査ラインを計算し
+    // 始める前に止まる（進み具合を知らせず、記録も書かない）
+    let mut checkpoints = MemoryCheckpoints::default();
+    let mut lines = 0;
+    let error =
+        crate::solve_toolpath_resumable(&input, points / 4, &mut checkpoints, &mut |_, _| {
+            lines += 1
+        })
+        .unwrap_err();
+    assert_eq!(error, CamSolverError::TooManyPoints);
+    assert_eq!(lines, 0);
+    assert!(checkpoints.recorded.is_empty());
+}
+
+#[test]
+fn the_toolpath_is_made_up_to_the_limit_when_the_counted_points_exceed_it_slightly() {
+    let input = zigzag_dome_input();
+    let points = toolpath_points(&input) as usize;
+    // 数えた点の数が上限の 2 倍以下なら、作り始めて、上限を超えた走査ラインで止まる
+    let mut lines = 0;
+    let error = crate::solve_toolpath_resumable(
+        &input,
+        points * 2 / 3,
+        &mut MemoryCheckpoints::default(),
+        &mut |_, _| lines += 1,
+    )
+    .unwrap_err();
+    assert_eq!(error, CamSolverError::TooManyPoints);
+    assert!(lines > 0);
 }

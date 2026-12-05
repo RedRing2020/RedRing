@@ -34,7 +34,10 @@ use resume::{ScanState, encode_passes};
 /// トレランス `tolerance` で生成する（点は加工の座標）。
 ///
 /// 各パスは `ContourLevelPath` 1 件に対応し、`z_level` にはパス内の最も高い点（段の点を含む）の高さを格納する。
-/// パスの点の数の合計が `point_limit` を超えたら、走査ラインごとに確かめて止める（メモリを使い切る前に）。
+/// パスの点の数が `point_limit` を超えるなら、メモリを使い切る前に止める。点を作り始める前に、走査ラインを抜き出して
+/// 点の数を数え（[`estimate_scanline_points`]）、上限の [`EARLY_STOP_FACTOR`] 倍を超えるなら止める（抜き出したライン
+/// だけが形状に当たると多く数えるため、上限を少し超えるだけでは止めない）。作る間も点の数の合計を走査ラインごとに
+/// 確かめ、上限を超えたら止める。
 ///
 /// `checkpoints` があれば、走査ラインを区切りとして、パスを足した走査ラインごとに記録を書き足す。前の実行の記録があれば、
 /// そのパスを読み戻し、続きの走査ラインから計算する（記録を使えなければ、捨てて最初から計算する）。
@@ -74,6 +77,10 @@ pub(crate) fn generate_scanline_toolpath(
         Some(checkpoints) => resume::restore(checkpoints, ys.len(), point_limit, &mut passes),
         None => ScanState::default(),
     };
+    let counted = estimate_scanline_points(cutter, params, region, tolerance)?;
+    if counted as f64 > point_limit as f64 * EARLY_STOP_FACTOR {
+        return Err(CamSolverError::TooManyPoints);
+    }
     // パスの点の数の合計
     let mut points = start.points;
     // 範囲を通る走査線の番号（ジグザグの送る向きを決める）
@@ -160,6 +167,9 @@ pub(crate) fn generate_scanline_toolpath(
     ))
 }
 
+/// 点を作り始める前に数えた点の数が、上限の何倍を超えたら止めるか
+const EARLY_STOP_FACTOR: f64 = 2.0;
+
 /// 見積もりで抜き出す走査ラインの数
 const ESTIMATE_SAMPLE_LINES: usize = 64;
 
@@ -169,6 +179,27 @@ const ESTIMATE_MAX_SAMPLES: f64 = 200_000.0;
 
 /// X の数で見積もるときに、工具が形状に接触するかを確かめる、走査ライン 1 本あたりの X の数
 const ESTIMATE_CONTACT_PROBES: usize = 1024;
+
+/// 範囲 `region` のスキャン加工のパスの点の数を、工具の半径 `radius` の間隔で走査ラインの上に置く X の数で粗く
+/// 見積もる（形状を見ない。走査ラインを抜き出して数え、全体の走査ラインの数との割合で掛け戻す）
+///
+/// 工具が形状に接触しない所の X も数え、トレランスに収めるために足す点は数えない。
+///
+/// # Errors
+///
+/// 範囲が空の場合。
+pub(crate) fn coarse_scanline_points(
+    params: &ScanlineParams,
+    region: &ScanRegion,
+    radius: f64,
+) -> Result<u64, CamSolverError> {
+    let (sampled, scale) = sample_lines(params, region)?;
+    let xs: f64 = sampled
+        .iter()
+        .map(|&(_, x_min, x_max)| line_xs(x_min, x_max, radius))
+        .sum();
+    Ok((xs * scale) as u64)
+}
 
 /// 走査線の向きの座標の逆オフセット形状 `cutter` の、範囲 `region` のスキャン加工のパスの点の数を、トレランス
 /// `tolerance` で見積もる
@@ -180,59 +211,23 @@ const ESTIMATE_CONTACT_PROBES: usize = 1024;
 ///
 /// # Errors
 ///
-/// トレランスが正の有限値でない場合と、範囲が空の場合。
-pub(crate) fn estimate_scanline_points(
+/// 範囲が空の場合。
+fn estimate_scanline_points(
     cutter: &InverseOffsetShape,
     params: &ScanlineParams,
     region: &ScanRegion,
     tolerance: f64,
 ) -> Result<u64, CamSolverError> {
-    if !(tolerance.is_finite() && tolerance > 0.0) {
-        return Err(CamSolverError::InvalidInput(
-            "scanline toolpath requires a positive finite tolerance".to_string(),
-        ));
-    }
-    let Some((y_min, y_max)) = region.y_range() else {
-        return Err(CamSolverError::NoSolution(
-            "scanline region is empty".to_string(),
-        ));
-    };
-    // 走査ラインの数は並びを作らずに数える（生成と同じ間隔。とても多くても f64 で数える）
-    let span = y_max - y_min;
-    let intervals = if span > 0.0 {
-        (span / params.stepover).ceil().max(1.0)
-    } else {
-        0.0
-    };
-    let lines = intervals + 1.0;
-    let samples = (ESTIMATE_SAMPLE_LINES as f64).min(lines) as usize;
-    let sampled: Vec<(f64, f64, f64)> = (0..samples)
-        .filter_map(|i| {
-            let index = if samples > 1 {
-                (i as f64 * intervals / (samples - 1) as f64).round()
-            } else {
-                0.0
-            };
-            let y = if intervals > 0.0 {
-                y_min + span * index / intervals
-            } else {
-                y_min
-            };
-            let (x_min, x_max) = region.x_range_at(y)?;
-            (x_min != x_max).then_some((y, x_min, x_max))
-        })
-        .collect();
-    let scale = lines / samples as f64;
+    let (sampled, scale) = sample_lines(params, region)?;
     let radius = cutter.shape().radius();
     let xs: f64 = sampled
         .iter()
-        .map(|&(_, x_min, x_max)| ((x_max - x_min) / radius).ceil().max(1.0) + 1.0)
+        .map(|&(_, x_min, x_max)| line_xs(x_min, x_max, radius))
         .sum();
     if xs > ESTIMATE_MAX_SAMPLES {
         let contact_xs: f64 = sampled
             .iter()
             .map(|&(y, x_min, x_max)| {
-                let line_xs = ((x_max - x_min) / radius).ceil().max(1.0) + 1.0;
                 let contacts = (0..ESTIMATE_CONTACT_PROBES)
                     .filter(|&i| {
                         let t = (i as f64 + 0.5) / ESTIMATE_CONTACT_PROBES as f64;
@@ -241,7 +236,7 @@ pub(crate) fn estimate_scanline_points(
                             .is_some()
                     })
                     .count();
-                line_xs * contacts as f64 / ESTIMATE_CONTACT_PROBES as f64
+                line_xs(x_min, x_max, radius) * contacts as f64 / ESTIMATE_CONTACT_PROBES as f64
             })
             .sum();
         return Ok((contact_xs * scale) as u64);
@@ -260,6 +255,57 @@ pub(crate) fn estimate_scanline_points(
         points += passes.iter().map(Vec::len).sum::<usize>();
     }
     Ok((points as f64 * scale) as u64)
+}
+
+/// 抜き出した走査ラインの Y と X の範囲（y, x_min, x_max）
+type SampledLine = (f64, f64, f64);
+
+/// 見積もりのために、範囲 `region` の走査ラインを等間隔に抜き出す（全体が少なければすべて）。抜き出したラインの
+/// Y と X の範囲（範囲を通らないラインは除く）と、全体の走査ラインの数との割合を返す
+///
+/// # Errors
+///
+/// 範囲が空の場合。
+fn sample_lines(
+    params: &ScanlineParams,
+    region: &ScanRegion,
+) -> Result<(Vec<SampledLine>, f64), CamSolverError> {
+    let Some((y_min, y_max)) = region.y_range() else {
+        return Err(CamSolverError::NoSolution(
+            "scanline region is empty".to_string(),
+        ));
+    };
+    // 走査ラインの数は並びを作らずに数える（生成と同じ間隔。とても多くても f64 で数える）
+    let span = y_max - y_min;
+    let intervals = if span > 0.0 {
+        (span / params.stepover).ceil().max(1.0)
+    } else {
+        0.0
+    };
+    let lines = intervals + 1.0;
+    let samples = (ESTIMATE_SAMPLE_LINES as f64).min(lines) as usize;
+    let sampled = (0..samples)
+        .filter_map(|i| {
+            let index = if samples > 1 {
+                (i as f64 * intervals / (samples - 1) as f64).round()
+            } else {
+                0.0
+            };
+            let y = if intervals > 0.0 {
+                y_min + span * index / intervals
+            } else {
+                y_min
+            };
+            let (x_min, x_max) = region.x_range_at(y)?;
+            (x_min != x_max).then_some((y, x_min, x_max))
+        })
+        .collect();
+    Ok((sampled, lines / samples as f64))
+}
+
+/// 走査ラインの X の範囲 [`x_min`, `x_max`] の上に、工具の半径 `radius` 以下の間隔で置く X の数（生成と同じ間隔）
+fn line_xs(x_min: f64, x_max: f64, radius: f64) -> f64 {
+    ((x_max - x_min) / radius).ceil().max(1.0) + 1.0
 }
 
 /// 走査ライン `y` の上を、X の範囲 [`x_min`, `x_max`] で送る向き（`forward` なら X の増える向き）に進み、工具が形状

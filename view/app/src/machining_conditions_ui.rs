@@ -983,6 +983,10 @@ fn condition_error_message(
         CamConditionError::StepoverNotPositive => {
             ("conditions.issue.stepover_not_positive", Vec::new())
         }
+        CamConditionError::StepoverFinerThanTolerance { tolerance } => (
+            "conditions.issue.stepover_finer_than_tolerance",
+            vec![("tolerance", tolerance.to_string())],
+        ),
         CamConditionError::StepoverExceedsToolDiameter { tool_diameter } => (
             "conditions.issue.stepover_exceeds_tool_diameter",
             vec![("diameter", tool_diameter.to_string())],
@@ -2821,6 +2825,7 @@ mod tests {
             CamConditionError::InvalidStock,
             CamConditionError::InvalidTool,
             CamConditionError::StepoverNotPositive,
+            CamConditionError::StepoverFinerThanTolerance { tolerance: 0.001 },
             CamConditionError::StepoverExceedsToolDiameter { tool_diameter: 6.0 },
             CamConditionError::FeedRateNotPositive,
             CamConditionError::InvalidToolpathInput("reason".to_string()),
@@ -2862,6 +2867,7 @@ mod tests {
                 ConditionField::Stock,
                 ConditionField::Stock,
                 ConditionField::Tool,
+                ConditionField::Machining,
                 ConditionField::Machining,
                 ConditionField::Machining,
                 ConditionField::Machining,
