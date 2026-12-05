@@ -167,6 +167,8 @@ pub enum CamConditionError {
     InvalidTool,
     /// ピックフィードが正の有限値でない
     StepoverNotPositive,
+    /// ピックフィードが、ツールパス生成のトレランスより小さい（mm）
+    StepoverFinerThanTolerance { tolerance: f64 },
     /// ピックフィードが工具径を超える（投入した工具の径。mm）
     StepoverExceedsToolDiameter { tool_diameter: f64 },
     /// 送りが正の有限値でない
@@ -189,6 +191,7 @@ impl CamConditionError {
         match self {
             Self::InvalidTool => CamConditionField::Tool,
             Self::StepoverNotPositive
+            | Self::StepoverFinerThanTolerance { .. }
             | Self::StepoverExceedsToolDiameter { .. }
             | Self::FeedRateNotPositive
             | Self::InvalidToolpathInput(_) => CamConditionField::Machining,
@@ -200,11 +203,17 @@ impl CamConditionError {
         }
     }
 
-    /// ツールパス生成の入力の誤り `error` を分ける（工具の径は、確かめた工具の径）
-    fn from_toolpath_input(error: CamSolverError, tool_diameter: f64) -> Self {
+    /// ツールパス生成の入力 `input` の誤り `error` を分ける（工具の径とトレランスは、確かめた入力のもの）
+    fn from_toolpath_input(error: CamSolverError, input: &CamSolverInput) -> Self {
+        let tool_diameter = input.tool.diameter();
         match error {
             CamSolverError::InvalidScanline(ScanlineInputError::StepoverNotPositive) => {
                 Self::StepoverNotPositive
+            }
+            CamSolverError::InvalidScanline(ScanlineInputError::StepoverFinerThanTolerance) => {
+                Self::StepoverFinerThanTolerance {
+                    tolerance: input.chord_tolerance,
+                }
             }
             CamSolverError::InvalidScanline(ScanlineInputError::StepoverExceedsToolDiameter) => {
                 Self::StepoverExceedsToolDiameter { tool_diameter }
@@ -248,6 +257,10 @@ impl fmt::Display for CamConditionError {
             Self::InvalidStock => write!(f, "stock must be a finite box with volume"),
             Self::InvalidTool => write!(f, "tool parameters are invalid"),
             Self::StepoverNotPositive => write!(f, "stepover must be positive and finite"),
+            Self::StepoverFinerThanTolerance { tolerance } => write!(
+                f,
+                "stepover must not be finer than the toolpath tolerance {tolerance}"
+            ),
             Self::StepoverExceedsToolDiameter { tool_diameter } => write!(
                 f,
                 "stepover must not exceed the tool diameter {tool_diameter}"
@@ -1744,7 +1757,7 @@ fn condition_errors(request: &CamSimulationWorkflowRequest) -> Vec<CamConditionE
     if let Err(error) = request.solver_input.validate() {
         errors.push(CamConditionError::from_toolpath_input(
             error,
-            request.solver_input.tool.diameter(),
+            &request.solver_input,
         ));
     }
     errors.extend(

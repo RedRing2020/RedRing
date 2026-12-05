@@ -35,8 +35,9 @@ use resume::{ScanState, encode_passes};
 ///
 /// 各パスは `ContourLevelPath` 1 件に対応し、`z_level` にはパス内の最も高い点（段の点を含む）の高さを格納する。
 /// パスの点の数が `point_limit` を超えるなら、メモリを使い切る前に止める。点を作り始める前に、走査ラインを抜き出して
-/// 点の数を数え（[`estimate_scanline_points`]）、超えるなら止める。数えた数より多くなったときのため、作る間も点の数の
-/// 合計を走査ラインごとに確かめる。
+/// 点の数を数え（[`estimate_scanline_points`]）、上限の [`EARLY_STOP_FACTOR`] 倍を超えるなら止める（抜き出したライン
+/// だけが形状に当たると多く数えるため、上限を少し超えるだけでは止めない）。作る間も点の数の合計を走査ラインごとに
+/// 確かめ、上限を超えたら止める。
 ///
 /// `checkpoints` があれば、走査ラインを区切りとして、パスを足した走査ラインごとに記録を書き足す。前の実行の記録があれば、
 /// そのパスを読み戻し、続きの走査ラインから計算する（記録を使えなければ、捨てて最初から計算する）。
@@ -76,7 +77,8 @@ pub(crate) fn generate_scanline_toolpath(
         Some(checkpoints) => resume::restore(checkpoints, ys.len(), point_limit, &mut passes),
         None => ScanState::default(),
     };
-    if estimate_scanline_points(cutter, params, region, tolerance)? > point_limit as u64 {
+    let counted = estimate_scanline_points(cutter, params, region, tolerance)?;
+    if counted as f64 > point_limit as f64 * EARLY_STOP_FACTOR {
         return Err(CamSolverError::TooManyPoints);
     }
     // パスの点の数の合計
@@ -164,6 +166,9 @@ pub(crate) fn generate_scanline_toolpath(
         Vec::new(),
     ))
 }
+
+/// 点を作り始める前に数えた点の数が、上限の何倍を超えたら止めるか
+const EARLY_STOP_FACTOR: f64 = 2.0;
 
 /// 見積もりで抜き出す走査ラインの数
 const ESTIMATE_SAMPLE_LINES: usize = 64;

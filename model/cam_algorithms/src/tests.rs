@@ -488,6 +488,23 @@ fn invalid_input_for_stepover_larger_than_diameter() {
 }
 
 #[test]
+fn invalid_input_for_stepover_finer_than_tolerance() {
+    // トレランスちょうどまでは受け付け、それより小さいピックフィードは入力の誤りとする（とても小さいピックフィードで、
+    // 走査ラインの数を数えられなくならない）
+    let mut input = solver_input(SolverGeometry::TriangleMesh(flat_square(0.0)));
+    let OperationSpec::Scanline(params) = &mut input.operation;
+    params.stepover = input.chord_tolerance;
+    assert!(input.validate().is_ok());
+    for stepover in [input.chord_tolerance * 0.5, 1e-308] {
+        let OperationSpec::Scanline(params) = &mut input.operation;
+        params.stepover = stepover;
+        let error = CamSolverError::InvalidScanline(ScanlineInputError::StepoverFinerThanTolerance);
+        assert_eq!(estimate_toolpath_points(&input).unwrap_err(), error);
+        assert_eq!(solve_toolpath(&input, usize::MAX).unwrap_err(), error);
+    }
+}
+
+#[test]
 fn invalid_input_for_empty_surface_set() {
     let input = solver_input(SolverGeometry::NurbsSurfaceSet(Vec::new()));
     assert_eq!(
@@ -1130,11 +1147,12 @@ fn the_toolpath_stops_when_its_points_exceed_the_limit() {
     let error = solve_toolpath(&input, points - 1).unwrap_err();
     assert_eq!(error, CamSolverError::TooManyPoints);
     assert_eq!(error.code(), "too_many_points");
-    // ピックフィードがとても小さいと、走査ラインの並びを作る前に止める
+    // ピックフィードがとても小さいと（トレランスも同じだけ小さい）、走査ラインの並びを作る前に止める
     let OperationSpec::Scanline(mut params) = input.operation;
     params.stepover = 1e-12;
     let tiny_stepover = CamSolverInput {
         operation: OperationSpec::Scanline(params),
+        chord_tolerance: 1e-12,
         ..input
     };
     assert_eq!(
@@ -1156,6 +1174,7 @@ fn the_toolpath_stops_when_its_points_exceed_the_limit() {
     tiny_tool.tool = Tool::ball_end_mill("BEM-tiny".to_string(), 2e-9, 30.0);
     let OperationSpec::Scanline(params) = &mut tiny_tool.operation;
     params.stepover = 2e-9;
+    tiny_tool.chord_tolerance = 1e-9;
     assert_eq!(
         solve_toolpath(&tiny_tool, 1_000_000).unwrap_err(),
         CamSolverError::TooManyPoints
@@ -1246,6 +1265,7 @@ fn a_toolpath_with_too_many_x_samples_is_counted_without_finding_the_passes() {
     input.tool = Tool::ball_end_mill("BEM-tiny".to_string(), 2e-6, 30.0);
     let OperationSpec::Scanline(params) = &mut input.operation;
     params.stepover = 2e-6;
+    input.chord_tolerance = 1e-6;
     // 約 5e6 本 × 約 1e7 個
     assert!(estimate_toolpath_points(&input).unwrap() > 10_000_000_000_000);
     assert_eq!(
@@ -1665,16 +1685,33 @@ fn scanline_progress_counts_the_scanlines_before_computing_each_one() {
 fn the_toolpath_stops_before_making_points_when_the_counted_points_exceed_the_limit() {
     let input = zigzag_dome_input();
     let points = toolpath_points(&input) as usize;
-    // 半分の上限では、逆オフセット形状を作った後、走査ラインを計算し始める前に止まる（進み具合を知らせず、記録も
-    // 書かない）
+    // 4 分の 1 の上限では（数えた点の数が上限の 2 倍を超える）、逆オフセット形状を作った後、走査ラインを計算し
+    // 始める前に止まる（進み具合を知らせず、記録も書かない）
     let mut checkpoints = MemoryCheckpoints::default();
     let mut lines = 0;
     let error =
-        crate::solve_toolpath_resumable(&input, points / 2, &mut checkpoints, &mut |_, _| {
+        crate::solve_toolpath_resumable(&input, points / 4, &mut checkpoints, &mut |_, _| {
             lines += 1
         })
         .unwrap_err();
     assert_eq!(error, CamSolverError::TooManyPoints);
     assert_eq!(lines, 0);
     assert!(checkpoints.recorded.is_empty());
+}
+
+#[test]
+fn the_toolpath_is_made_up_to_the_limit_when_the_counted_points_exceed_it_slightly() {
+    let input = zigzag_dome_input();
+    let points = toolpath_points(&input) as usize;
+    // 数えた点の数が上限の 2 倍以下なら、作り始めて、上限を超えた走査ラインで止まる
+    let mut lines = 0;
+    let error = crate::solve_toolpath_resumable(
+        &input,
+        points * 2 / 3,
+        &mut MemoryCheckpoints::default(),
+        &mut |_, _| lines += 1,
+    )
+    .unwrap_err();
+    assert_eq!(error, CamSolverError::TooManyPoints);
+    assert!(lines > 0);
 }

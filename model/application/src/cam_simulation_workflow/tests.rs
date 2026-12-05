@@ -492,6 +492,8 @@ fn the_toolpath_size_of_an_operation_is_checked_before_the_calculation() {
     let mut check_with_stepover = |stepover: f64| {
         let mut content = operation_content();
         content.conditions.tool = Tool::ball_end_mill("BEM0.1".to_string(), 0.1, 30.0);
+        // ピックフィードはトレランス以上にする
+        content.conditions.tolerance_profile = ToleranceProfile::MoldFinish;
         let OperationSpec::Scanline(params) = &mut content.conditions.spec;
         params.stepover = stepover;
         machining

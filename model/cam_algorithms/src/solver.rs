@@ -68,6 +68,8 @@ impl CamSolverError {
 pub enum ScanlineInputError {
     /// ピックフィードが正の有限値でない
     StepoverNotPositive,
+    /// ピックフィードがトレランスより小さい（トレランスより細かく走査しても経路は変わらない）
+    StepoverFinerThanTolerance,
     /// ピックフィードが工具径を超える
     StepoverExceedsToolDiameter,
     /// 送りが正の有限値でない
@@ -81,6 +83,9 @@ impl ScanlineInputError {
     pub fn reason(self) -> &'static str {
         match self {
             Self::StepoverNotPositive => "scanline stepover must be positive and finite",
+            Self::StepoverFinerThanTolerance => {
+                "scanline stepover must not be finer than the tolerance"
+            }
             Self::StepoverExceedsToolDiameter => "scanline stepover must not exceed tool diameter",
             Self::FeedRateNotPositive => "scanline feed_rate must be positive and finite",
             Self::AngleNotFinite => "scanline angle must be finite",
@@ -214,7 +219,9 @@ impl CamSolverInput {
         }
 
         match self.operation {
-            OperationSpec::Scanline(params) => validate_scanline(&params, &self.tool)?,
+            OperationSpec::Scanline(params) => {
+                validate_scanline(&params, &self.tool, self.chord_tolerance)?
+            }
         }
 
         if let Some(MachiningBoundary::Rectangle(rectangle)) = &self.boundary {
@@ -447,9 +454,16 @@ fn rectangle_corners(min: [f64; 2], max: [f64; 2], frame: ScanFrame) -> [[f64; 2
     [min, [max[0], min[1]], max, [min[0], max[1]]].map(|corner| frame.to_scan(corner))
 }
 
-fn validate_scanline(params: &ScanlineParams, tool: &Tool<f64>) -> Result<(), CamSolverError> {
+/// 走査線の条件 `params` を、工具 `tool` とトレランス `tolerance` で確かめる
+fn validate_scanline(
+    params: &ScanlineParams,
+    tool: &Tool<f64>,
+    tolerance: f64,
+) -> Result<(), CamSolverError> {
     let error = if !is_positive_finite(params.stepover) {
         ScanlineInputError::StepoverNotPositive
+    } else if params.stepover < tolerance {
+        ScanlineInputError::StepoverFinerThanTolerance
     } else if params.stepover > tool.diameter() {
         ScanlineInputError::StepoverExceedsToolDiameter
     } else if !is_positive_finite(params.feed_rate) {
