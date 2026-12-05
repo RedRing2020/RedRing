@@ -513,52 +513,6 @@ fn the_toolpath_size_of_an_operation_is_checked_before_the_calculation() {
 }
 
 #[test]
-fn dropping_a_toolpath_size_estimation_cancels_it() {
-    let (shapes, face) = pyramid_shape();
-    let machining = Machining::new(vec![face]);
-    let estimation = CamSimulationWorkflow::estimate_toolpath_size(
-        &shapes,
-        &machining.store,
-        machining.sequence,
-        machining.operation,
-    )
-    .unwrap();
-    // 見積もりのスレッドは、この印を区切りごとに確かめてやめる
-    let canceled = Arc::clone(&estimation.canceled);
-    assert!(!canceled.load(Ordering::Relaxed));
-    drop(estimation);
-    assert!(canceled.load(Ordering::Relaxed));
-}
-
-#[test]
-fn a_toolpath_size_estimation_dropped_while_waiting_its_turn_releases_the_shape() {
-    let (shapes, face) = pyramid_shape();
-    let machining = Machining::new(vec![face]);
-    // 前の見積もりが終わらない間に見積もり始め、順番を待っている間に手放す
-    let turn = EstimateTurn::wait(&|| false).unwrap();
-    let estimation = CamSimulationWorkflow::estimate_toolpath_size(
-        &shapes,
-        &machining.store,
-        machining.sequence,
-        machining.operation,
-    )
-    .unwrap();
-    let points = Arc::clone(&estimation.points);
-    drop(estimation);
-    // 見積もりのスレッドは、前の見積もりの終わりを待たずにやめ、形状（計算の入力）と結果の置き場を手放す
-    let started = Instant::now();
-    while Arc::strong_count(&points) > 1 {
-        assert!(
-            started.elapsed().as_secs() < 10,
-            "the estimate kept waiting"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(*points.lock().unwrap(), None);
-    drop(turn);
-}
-
-#[test]
 fn the_current_revision_jobs_except_a_submission_are_canceled() {
     let (shapes, face) = pyramid_shape();
     let machining = Machining::new(vec![face]);

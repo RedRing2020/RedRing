@@ -1015,7 +1015,6 @@ impl CuttingSimulationSession {
                     Some(limits) => limits,
                     None => *limits.insert(workflow.toolpath_limits()?),
                 };
-                // 見積もりは 1 つずつ行う（大きな形状の見積もりを、同時にいくつも行わない）
                 let found = large_toolpath(
                     estimations,
                     document,
