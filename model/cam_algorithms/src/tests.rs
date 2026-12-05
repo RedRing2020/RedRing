@@ -1172,27 +1172,44 @@ fn toolpath_points(input: &CamSolverInput) -> u64 {
         .sum()
 }
 
+/// 取り消さずに見積もったツールパスの点の数
+fn estimated_points(input: &CamSolverInput) -> u64 {
+    estimate_toolpath_points(input, &|| false).unwrap().unwrap()
+}
+
 #[test]
 fn the_toolpath_points_are_estimated_before_the_calculation() {
     // 走査ラインが抜き出す数より少なければ、すべてのラインを数えるため、生成と同じ数になる
     let flat = solver_input(SolverGeometry::TriangleMesh(flat_square(0.0)));
-    assert_eq!(
-        estimate_toolpath_points(&flat).unwrap(),
-        toolpath_points(&flat)
-    );
+    assert_eq!(estimated_points(&flat), toolpath_points(&flat));
     // 走査ラインが多いときは、抜き出したラインから掛け戻す（曲面・走査線の角度があっても、桁が合う）
     let mut dome = solver_input(SolverGeometry::NurbsSurfaceSet(vec![dome_surface()]));
     let OperationSpec::Scanline(params) = &mut dome.operation;
     params.stepover = 0.6;
     params.angle_degrees = 30.0;
     let (estimate, actual) = (
-        estimate_toolpath_points(&dome).unwrap() as f64,
+        estimated_points(&dome) as f64,
         toolpath_points(&dome) as f64,
     );
     assert!(
         (0.8..1.25).contains(&(estimate / actual)),
         "{estimate} {actual}"
     );
+}
+
+#[test]
+fn a_canceled_estimate_stops_before_building_the_inverse_offset_shape() {
+    let input = solver_input(SolverGeometry::NurbsSurfaceSet(vec![dome_surface()]));
+    // 初めから取り消されていれば、三角形に分けずにやめる
+    assert_eq!(estimate_toolpath_points(&input, &|| true).unwrap(), None);
+    // 三角形に分けた後に取り消されれば、逆オフセット形状を作らずにやめる（確かめた回数で、どこでやめたかが分かる）
+    let checks = std::cell::Cell::new(0);
+    let canceled = || {
+        checks.set(checks.get() + 1);
+        checks.get() > 1
+    };
+    assert_eq!(estimate_toolpath_points(&input, &canceled).unwrap(), None);
+    assert_eq!(checks.get(), 2);
 }
 
 #[test]
@@ -1218,7 +1235,7 @@ fn x_samples_are_estimated_only_where_the_tool_touches_the_shape() {
     params.tool_range = ScanlineToolRange::GeometryExtent;
     // 抜き出したラインの X は約 128 万個のため、X の数で見積もる（当たらない所を数えると 50 倍になる）
     let (estimate, actual) = (
-        estimate_toolpath_points(&input).unwrap() as f64,
+        estimated_points(&input) as f64,
         toolpath_points(&input) as f64,
     );
     assert!(
@@ -1235,7 +1252,7 @@ fn a_toolpath_with_too_many_x_samples_is_estimated_without_finding_the_passes() 
     let OperationSpec::Scanline(params) = &mut input.operation;
     params.stepover = 2e-6;
     // 約 5e6 本 × 約 1e7 個
-    assert!(estimate_toolpath_points(&input).unwrap() > 10_000_000_000_000);
+    assert!(estimated_points(&input) > 10_000_000_000_000);
 }
 
 #[test]

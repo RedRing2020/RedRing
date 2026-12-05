@@ -6,8 +6,7 @@
 use geo_contracts::Triangle3DBoundaryAccess;
 
 use super::{
-    EdgeElement, InverseOffsetShape, VertexElement, cross,
-    default_orthogonality_dot_error_tolerance, dot, sub, tolerance,
+    InverseOffsetShape, cross, default_orthogonality_dot_error_tolerance, dot, sub, tolerance,
 };
 use crate::inverse_offset::CutterShape;
 use crate::solver::CamSolverError;
@@ -106,12 +105,24 @@ impl InverseOffsetShape {
         parts[slot(InverseOffsetPartKind::Vertex)].triangles = self
             .vertices
             .iter()
-            .flat_map(|vertex| vertex_triangles(vertex, radius, angle_step, sphere.as_ref()))
+            .flat_map(|vertex| {
+                let neighbors: Vec<[f64; 3]> = self.vertex_neighbors(vertex).collect();
+                vertex_triangles(
+                    (self.vertex_point(vertex), &neighbors),
+                    radius,
+                    angle_step,
+                    sphere.as_ref(),
+                )
+            })
             .collect();
         parts[slot(InverseOffsetPartKind::Edge)].triangles = self
             .edges
             .iter()
-            .flat_map(|edge| edge_triangles(edge, radius, angle_step))
+            .flat_map(|edge| {
+                let range: Vec<[f64; 3]> = self.edge_range(edge).collect();
+                let ball = matches!(self.shape, CutterShape::Ball { .. });
+                edge_triangles((self.edge_ends(edge), &range, ball), radius, angle_step)
+            })
             .collect();
         Ok(parts
             .into_iter()
@@ -198,16 +209,16 @@ impl Icosphere {
     }
 }
 
-/// 頂点の要素の三角形（ボール: 球面のうち範囲の部分、フラット: 工具の底が乗る頂点の高さの円板）
+/// 頂点 `center`（つながる辺のもう一方の端点 `neighbors`）の要素の三角形（ボール: 球面のうち範囲の部分、
+/// フラット: 工具の底が乗る頂点の高さの円板。`sphere` はボールだけ渡す）
 fn vertex_triangles(
-    vertex: &VertexElement,
+    (center, neighbors): ([f64; 3], &[[f64; 3]]),
     radius: f64,
     angle_step: f64,
     sphere: Option<&Icosphere>,
 ) -> Vec<[[f64; 3]; 3]> {
-    let center = vertex.point;
     let at = |direction: [f64; 3]| [0, 1, 2].map(|k| center[k] + radius * direction[k]);
-    let (Some(_), Some(sphere)) = (&vertex.sphere, sphere) else {
+    let Some(sphere) = sphere else {
         let count = divisions(std::f64::consts::TAU, angle_step);
         let rim = |k: usize| {
             let angle = std::f64::consts::TAU * k as f64 / count as f64;
@@ -217,8 +228,7 @@ fn vertex_triangles(
     };
     // 範囲: つながる辺の向き along ごとに dot(向き, along) <= 0（球の中心を通る平面の片側）。高さの計算の内積の余裕は
     // 境目の丸め誤差のためのもので、表示では持たない（持つと、範囲のない頂点にも余裕の幅の見えない細い三角形が残る）
-    let planes: Vec<[f64; 3]> = vertex
-        .neighbors
+    let planes: Vec<[f64; 3]> = neighbors
         .iter()
         .map(|&neighbor| normalized(sub(neighbor, center)))
         .collect();
@@ -268,21 +278,25 @@ fn clipped(polygon: &[[f64; 3]], plane: [f64; 3]) -> Vec<[f64; 3]> {
     result
 }
 
-/// 辺の要素の三角形（ボール: 円柱面のうち範囲の円弧の部分、フラット: 円板の縁のうち範囲の円弧を辺に沿って動かした面）
-fn edge_triangles(edge: &EdgeElement, radius: f64, angle_step: f64) -> Vec<[[f64; 3]; 3]> {
-    let [start, end] = edge.ends;
+/// 両端 `ends`・範囲を決める向き `range` の辺の要素の三角形（`ball` が真ならボール: 円柱面のうち範囲の円弧の部分、
+/// 偽ならフラット: 円板の縁のうち範囲の円弧を辺に沿って動かした面）
+fn edge_triangles(
+    ([start, end], range, ball): ([[f64; 3]; 2], &[[f64; 3]], bool),
+    radius: f64,
+    angle_step: f64,
+) -> Vec<[[f64; 3]; 3]> {
     let direction = sub(end, start);
     let length = dot(direction, direction).sqrt();
     if length <= tolerance() {
         return Vec::new();
     }
-    if edge.cylinder.is_none() {
+    if !ball {
         // 円板の縁のうち、辺の点から (x, y) への水平な向きが範囲の円弧を、辺の点の高さのまま辺に沿って動かした面
         // （斜円柱の一部。鉛直な辺は XY に面積を持たない）
         if direction[0].hypot(direction[1]) <= tolerance() {
             return Vec::new();
         }
-        let Some((from, span)) = edge_arc(&edge.range, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) else {
+        let Some((from, span)) = edge_arc(range, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) else {
             return Vec::new();
         };
         let count = divisions(span, angle_step);
@@ -319,7 +333,7 @@ fn edge_triangles(edge: &EdgeElement, radius: f64, angle_step: f64) -> Vec<[[f64
     };
     let first = normalized(cross(axis, helper));
     let second = cross(axis, first);
-    let Some((from, span)) = edge_arc(&edge.range, first, second) else {
+    let Some((from, span)) = edge_arc(range, first, second) else {
         return Vec::new();
     };
     let count = divisions(span, angle_step);

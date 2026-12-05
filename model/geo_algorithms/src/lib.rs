@@ -31,7 +31,7 @@ pub use face_triangulation::{
     AddedPoint, FaceRegion, FaceTriangulation, FaceTriangulationError, FaceTriangulationSettings,
     FaceVertex, LocalSteps, LoopPoint, TriangulationSurface,
 };
-pub use mesh_adjacency::{TriangleMeshAdjacency, TriangleMeshEdge, TriangleMeshOrientation};
+pub use mesh_adjacency::{TriangleMeshAdjacency, TriangleMeshOrientation};
 pub use mesh_concatenation::concatenate_triangle_meshes;
 pub use surface_discretization::{
     SurfaceTessellationError, TessellationLimits, tessellate_surfaces,

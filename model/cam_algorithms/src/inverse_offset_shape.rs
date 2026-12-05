@@ -43,41 +43,42 @@ use crate::solver::CamSolverError;
 pub use display::{InverseOffsetPart, InverseOffsetPartKind};
 
 /// 逆オフセット形状
+///
+/// 頂点・辺の要素は、製品形状の頂点の番号で持つ。球面・円柱面と辺の範囲を決める向きは持たず、使うときに頂点の位置と
+/// 工具の半径から作る（細かいメッシュでもメモリを抑える）。
 #[derive(Debug, Clone)]
 pub struct InverseOffsetShape {
     shape: CutterShape,
+    /// 製品形状の頂点
+    points: Vec<[f64; 3]>,
     faces: Vec<Triangle3D<f64>>,
     /// 面ごとの役割（高さを求める索引に入るか、外を決められなかった塊の面か）
     face_kinds: Vec<InverseOffsetPartKind>,
     /// 開いた塊の下を向く面を、上側（外向きと逆の向き）にずらした三角形
     upper_sides: Vec<Triangle3D<f64>>,
     vertices: Vec<VertexElement>,
+    /// 頂点の要素の、つながる辺のもう一方の端点（`points` の添字。要素ごとの範囲は `VertexElement::neighbors`）
+    vertex_neighbors: Vec<u32>,
     edges: Vec<EdgeElement>,
+    /// 辺の要素の、隣り合う面の辺にない頂点（`points` の添字。要素ごとの範囲は `EdgeElement::faces`）
+    edge_faces: Vec<u32>,
     /// 要素の XY 範囲の索引（`elements` の添字を返す）
     index: XyBucketIndex,
     elements: Vec<Element>,
-    /// 要素ごとの、最も低い点の高さ（鉛直線を表す半直線の始点を、要素ごとにそのすぐ下に置くため）と、要素が決める
-    /// 高さの上限（最も高い点の高さ）。要素は上限の高い順に並べる（升目の候補もこの順になり、評価を打ち切れる）
-    z_ranges: Vec<ZRange>,
+    /// 要素ごとの、要素が決める高さの上限（最も高い点の高さ）。要素は上限の高い順に並べる（升目の候補もこの順になり、
+    /// 評価を打ち切れる）
+    uppers: Vec<f64>,
     xy_min: [f64; 2],
     xy_max: [f64; 2],
 }
 
-/// 要素の高さの範囲
-#[derive(Debug, Clone, Copy)]
-struct ZRange {
-    /// 最も低い点の高さ
-    lowest: f64,
-    /// 要素が決める高さの上限
-    upper: f64,
-}
-
+/// 要素（それぞれの並びの添字）
 #[derive(Debug, Clone, Copy)]
 enum Element {
-    Face(usize),
-    UpperSide(usize),
-    Vertex(usize),
-    Edge(usize),
+    Face(u32),
+    UpperSide(u32),
+    Vertex(u32),
+    Edge(u32),
 }
 
 /// 三角形の外の決まり方
@@ -91,26 +92,22 @@ enum Outward {
     Open,
 }
 
-/// 頂点のオフセット
-#[derive(Debug, Clone)]
+/// 頂点のオフセット（ボールは球面、フラットは水平な円板）
+#[derive(Debug, Clone, Copy)]
 struct VertexElement {
-    point: [f64; 3],
-    /// ボールの球面（フラットは `None`）
-    sphere: Option<SphericalSurface3D<f64>>,
-    /// つながる辺の、もう一方の端点（球面を切り取る平面を決める）
-    neighbors: Vec<[f64; 3]>,
+    /// 頂点（`points` の添字）
+    point: u32,
+    /// つながる辺のもう一方の端点（球面を切り取る平面を決める）の、`vertex_neighbors` の範囲
+    neighbors: [u32; 2],
 }
 
-/// 辺のオフセット
-#[derive(Debug, Clone)]
+/// 辺のオフセット（ボールは円柱面、フラットは水平な円板の縁を辺に沿って動かした形）
+#[derive(Debug, Clone, Copy)]
 struct EdgeElement {
-    ends: [[f64; 3]; 2],
-    /// ボールの円柱面（フラットは `None`）
-    cylinder: Option<CylindricalSurface3D<f64>>,
-    /// 範囲を決める向き g（範囲は、どの g とも内積が 0 以下の向きの部分）。ボールは、隣り合う面ごとの、辺から面の
-    /// 内側へ向かう向き（辺に垂直。軸から離れる向きの範囲を決める）。フラットは水平な向き（辺の点から (x, y) への
-    /// 水平な向きの範囲を決める。`flat_edge_range`）
-    range: Vec<[f64; 3]>,
+    /// 両端（`points` の添字）
+    ends: [u32; 2],
+    /// 隣り合う面の、辺にない頂点（範囲を決める向きを作る。`edge_range`）の、`edge_faces` の範囲
+    faces: [u32; 2],
 }
 
 impl InverseOffsetShape {
@@ -118,7 +115,8 @@ impl InverseOffsetShape {
     ///
     /// # Errors
     ///
-    /// 工具の半径が正の有限値でない場合と、面積のある三角形がない場合。
+    /// 工具の半径が正の有限値でない場合、面積のある三角形がない場合、頂点・三角形が多すぎて要素に番号を付けられない
+    /// 場合。
     pub fn new(mesh: &TriangleMesh3D<f64>, shape: CutterShape) -> Result<Self, CamSolverError> {
         Self::build(mesh, shape, true)
     }
@@ -141,57 +139,62 @@ impl InverseOffsetShape {
             xy_min,
             xy_max,
         } = MeshTriangles::new(mesh)?;
+        // 要素（面・上側の面は三角形ごと、辺は三角形ごとに 3 つまで、頂点）の数まで、番号を u32 で表せる大きさ
+        if u32::try_from(vertices.len() + 6 * triangles.len()).is_err() {
+            return Err(CamSolverError::InvalidInput(
+                "geometry has too many triangles for the inverse offset shape".to_string(),
+            ));
+        }
         let adjacency = TriangleMeshAdjacency::from_triangles(vertices.len(), &triangles);
         let (triangles, outward) = orient_outward(mesh, &adjacency, triangles, &vertices)?;
         let normals: Vec<[f64; 3]> = triangles
             .iter()
             .map(|triangle| unit_normal(triangle.map(|vertex| vertices[vertex])))
             .collect();
-        let into_faces: Vec<Vec<[f64; 3]>> = adjacency
-            .edges()
-            .iter()
-            .map(|edge| {
-                let [start, end] = edge.vertices;
-                let direction = sub(vertices[end], vertices[start]);
-                edge.triangles
-                    .iter()
-                    .filter_map(|&triangle| {
-                        let &third = triangles[triangle]
-                            .iter()
-                            .find(|vertex| !edge.vertices.contains(vertex))?;
-                        Some(across(sub(vertices[third], vertices[start]), direction))
-                    })
-                    .collect()
-            })
-            .collect();
-        let kept_edges: Vec<bool> = adjacency
-            .edges()
-            .iter()
+        let kept_edges: Vec<bool> = (0..adjacency.edge_count())
             .map(|edge| {
                 !exclude_concave
-                    || !is_concave_or_flat(edge, &triangles, &vertices, &normals, &outward)
+                    || !is_concave_or_flat(
+                        adjacency.edge_vertices(edge),
+                        adjacency.edge_triangles(edge),
+                        (&triangles, &vertices),
+                        &normals,
+                        &outward,
+                    )
             })
             .collect();
 
+        let mut built = Self {
+            shape,
+            points: vertices,
+            faces: Vec::new(),
+            face_kinds: Vec::new(),
+            upper_sides: Vec::new(),
+            vertices: Vec::new(),
+            vertex_neighbors: Vec::new(),
+            edges: Vec::new(),
+            edge_faces: Vec::new(),
+            index: XyBucketIndex::from_bounds(0, |_| EMPTY_BOUNDS, radius, xy_min, xy_max),
+            elements: Vec::new(),
+            uppers: Vec::new(),
+            xy_min,
+            xy_max,
+        };
+        // 要素ごとの XY 範囲（索引に入れるまで持つ）
         let mut bounds = Vec::new();
-        let mut elements = Vec::new();
-        let mut z_ranges = Vec::new();
-        let mut faces = Vec::new();
-        let mut face_kinds = Vec::new();
-        let mut upper_sides = Vec::new();
         let flat = default_orthogonality_dot_error_tolerance::<f64>();
         for ((triangle, normal), &outward) in triangles.iter().zip(&normals).zip(&outward) {
-            let corners = triangle.map(|vertex| vertices[vertex]);
+            let corners = triangle.map(|vertex| built.points[vertex]);
             let Some(face) = offset_triangle(corners, *normal, shape) else {
                 continue;
             };
             // 上を向かない面（鉛直な面・アンダーカットの面）の要素は、高さを求める索引に入れない
             if normal[2] >= flat {
-                let element = Element::Face(faces.len());
-                push_face(&face, element, &mut bounds, &mut elements, &mut z_ranges);
+                let element = Element::Face(built.faces.len() as u32);
+                built.push_face(&face, element, &mut bounds);
             }
-            faces.push(face);
-            face_kinds.push(match outward {
+            built.faces.push(face);
+            built.face_kinds.push(match outward {
                 Outward::Unknown => InverseOffsetPartKind::UnorientedFace,
                 _ if normal[2] >= flat => InverseOffsetPartKind::IndexedFace,
                 _ => InverseOffsetPartKind::UnindexedFace,
@@ -200,9 +203,9 @@ impl InverseOffsetShape {
             if outward == Outward::Open && normal[2] <= -flat {
                 let reversed = normal.map(|component| -component);
                 if let Some(upper) = offset_triangle(corners, reversed, shape) {
-                    let element = Element::UpperSide(upper_sides.len());
-                    push_face(&upper, element, &mut bounds, &mut elements, &mut z_ranges);
-                    upper_sides.push(upper);
+                    let element = Element::UpperSide(built.upper_sides.len() as u32);
+                    built.push_face(&upper, element, &mut bounds);
+                    built.upper_sides.push(upper);
                 }
             }
         }
@@ -212,8 +215,9 @@ impl InverseOffsetShape {
             CutterShape::Ball { radius } => radius,
             CutterShape::Flat { .. } => 0.0,
         };
-        let mut vertex_elements = Vec::new();
-        for (vertex, &point) in vertices.iter().enumerate() {
+        // 要素ごとの、範囲を決める向き（作り直さないように使い回す）
+        let mut alongs: Vec<[f64; 3]> = Vec::new();
+        for (vertex, &point) in built.points.iter().enumerate() {
             let edges = adjacency.vertex_edges(vertex);
             if edges.is_empty() {
                 continue;
@@ -221,128 +225,134 @@ impl InverseOffsetShape {
             // 縁でなく、つながる辺がすべて凹（または平ら）の頂点は外す
             let interior = edges
                 .iter()
-                .all(|&edge| adjacency.edges()[edge].triangles.len() == 2);
-            if interior && edges.iter().all(|&edge| !kept_edges[edge]) {
+                .all(|&edge| adjacency.edge_triangles(edge as usize).len() == 2);
+            if interior && edges.iter().all(|&edge| !kept_edges[edge as usize]) {
                 continue;
             }
-            let neighbors: Vec<[f64; 3]> = edges
-                .iter()
-                .map(|&edge| {
-                    let [first, second] = adjacency.edges()[edge].vertices;
-                    vertices[if first == vertex { second } else { first }]
-                })
-                .collect();
-            let alongs: Vec<[f64; 3]> = neighbors
-                .iter()
-                .map(|&neighbor| sub(neighbor, point))
-                .collect();
+            let neighbors = edges.iter().map(|&edge| {
+                let [first, second] = adjacency.edge_vertices(edge as usize);
+                if first == vertex { second } else { first }
+            });
+            alongs.clear();
+            alongs.extend(
+                neighbors
+                    .clone()
+                    .map(|neighbor| sub(built.points[neighbor], point)),
+            );
             let center = [[point[0], point[1]]];
-            let (sphere, bound) = match shape {
+            let bound = match shape {
                 // ボールの頂点は、球面のうち範囲の向きの部分が効く
-                CutterShape::Ball { radius } => (
-                    Some(
-                        SphericalSurface3D::new_standard(point_of(point), radius)
-                            .expect("the tool radius is positive"),
-                    ),
-                    reach_bounds(&center, sphere_directions_xy(&alongs), radius),
-                ),
+                CutterShape::Ball { radius } => {
+                    reach_bounds(&center, sphere_directions_xy(&alongs), radius)
+                }
                 // フラットの頂点は、範囲に真上の向きがある（工具の底が頂点に乗る）場合だけ円板になる。それ以外の範囲は
                 // 工具の底の縁が頂点に接する円弧（面積がない）で、つながる辺の要素の端と同じため外す
                 CutterShape::Flat { .. } => {
-                    if !in_range([0.0, 0.0, 1.0], &alongs) {
+                    if !in_range([0.0, 0.0, 1.0], alongs.iter().copied()) {
                         continue;
                     }
-                    (None, xy_bounds(&center, radius))
+                    xy_bounds(&center, radius)
                 }
             };
             bounds.push(bound);
-            elements.push(Element::Vertex(vertex_elements.len()));
-            z_ranges.push(ZRange {
-                lowest: point[2] - radius,
-                upper: point[2] + rise,
-            });
-            vertex_elements.push(VertexElement {
-                point,
-                sphere,
-                neighbors,
+            built
+                .elements
+                .push(Element::Vertex(built.vertices.len() as u32));
+            built.uppers.push(point[2] + rise);
+            let start = built.vertex_neighbors.len() as u32;
+            built
+                .vertex_neighbors
+                .extend(neighbors.map(|neighbor| neighbor as u32));
+            built.vertices.push(VertexElement {
+                point: vertex as u32,
+                neighbors: [start, built.vertex_neighbors.len() as u32],
             });
         }
 
-        let mut edge_elements = Vec::new();
-        for ((edge, kept), into_faces) in adjacency.edges().iter().zip(&kept_edges).zip(into_faces)
-        {
-            if !kept {
-                continue;
-            }
-            let ends = edge.vertices.map(|vertex| vertices[vertex]);
-            let direction = sub(ends[1], ends[0]);
-            let range = match shape {
-                CutterShape::Ball { .. } => into_faces,
-                CutterShape::Flat { .. } => flat_edge_range(direction, &into_faces),
-            };
-            let segment = ends.map(|p| [p[0], p[1]]);
+        for (edge, _) in kept_edges.iter().enumerate().filter(|(_, kept)| **kept) {
+            let ends = adjacency.edge_vertices(edge);
+            let [start, end] = ends.map(|vertex| built.points[vertex]);
             // ボールの辺は、辺に垂直で範囲にある向きに、フラットの辺は、範囲にある水平な向きに、半径だけ離れた所が効く
-            let (cylinder, bound) = match shape {
-                CutterShape::Ball { radius } => {
-                    // 長さのない辺は、端点の球で決まる
+            let (first, second) = match shape {
+                CutterShape::Ball { .. } => {
+                    // 長さのない辺は、端点の球で決まる（円柱面を作れない）
+                    let direction = sub(end, start);
                     let Some(axis) = Direction3D::new(direction[0], direction[1], direction[2])
                     else {
                         continue;
                     };
                     let reference = perpendicular(axis);
                     let [first, along] = [reference, axis].map(|d| [d.x(), d.y(), d.z()]);
-                    let second = cross(along, first);
-                    (
-                        Some(
-                            CylindricalSurface3D::new(point_of(ends[0]), axis, reference, radius)
-                                .expect("the tool radius is positive"),
-                        ),
-                        reach_bounds(
-                            &segment,
-                            circle_directions_xy(first, second, &range),
-                            radius,
-                        ),
-                    )
+                    (first, cross(along, first))
                 }
-                CutterShape::Flat { .. } => (
-                    None,
-                    reach_bounds(
-                        &segment,
-                        circle_directions_xy([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &range),
-                        radius,
-                    ),
-                ),
+                CutterShape::Flat { .. } => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
             };
-            bounds.push(bound);
-            elements.push(Element::Edge(edge_elements.len()));
-            z_ranges.push(ZRange {
-                lowest: ends[0][2].min(ends[1][2]) - radius,
-                upper: ends[0][2].max(ends[1][2]) + rise,
-            });
-            edge_elements.push(EdgeElement {
-                ends,
-                cylinder,
-                range,
-            });
+            let first_face = built.edge_faces.len() as u32;
+            built.edge_faces.extend(
+                adjacency
+                    .edge_triangles(edge)
+                    .iter()
+                    .filter_map(|&triangle| {
+                        triangles[triangle as usize]
+                            .into_iter()
+                            .find(|vertex| !ends.contains(vertex))
+                    })
+                    .map(|third| third as u32),
+            );
+            let element = EdgeElement {
+                ends: ends.map(|vertex| vertex as u32),
+                faces: [first_face, built.edge_faces.len() as u32],
+            };
+            alongs.clear();
+            alongs.extend(built.edge_range(&element));
+            let segment = [start, end].map(|p| [p[0], p[1]]);
+            bounds.push(reach_bounds(
+                &segment,
+                circle_directions_xy(first, second, &alongs),
+                radius,
+            ));
+            built.elements.push(Element::Edge(built.edges.len() as u32));
+            built.uppers.push(start[2].max(end[2]) + rise);
+            built.edges.push(element);
         }
+        // 作るときだけ使うものを、索引を作る前に手放す
+        drop((adjacency, triangles, normals, outward, kept_edges, alongs));
 
-        // 上限の高い順に並べてから索引に入れる（升目の候補も同じ順になる）
-        let mut sorted: Vec<_> = bounds.into_iter().zip(elements).zip(z_ranges).collect();
-        sorted.sort_by(|(_, first), (_, second)| second.upper.total_cmp(&first.upper));
-        let ((bounds, elements), z_ranges): ((Vec<_>, Vec<_>), Vec<_>) = sorted.into_iter().unzip();
-        Ok(Self {
-            shape,
-            faces,
-            face_kinds,
-            upper_sides,
-            vertices: vertex_elements,
-            edges: edge_elements,
-            index: XyBucketIndex::from_bounds(&bounds, radius, xy_min, xy_max),
-            elements,
-            z_ranges,
+        // 上限の高い順（同じ上限は作った順）に並べてから索引に入れる（升目の候補も同じ順になる）
+        let mut order: Vec<u32> = (0..built.elements.len() as u32).collect();
+        order.sort_unstable_by(|&first, &second| {
+            built.uppers[second as usize]
+                .total_cmp(&built.uppers[first as usize])
+                .then(first.cmp(&second))
+        });
+        built.elements = order.iter().map(|&k| built.elements[k as usize]).collect();
+        built.uppers = order.iter().map(|&k| built.uppers[k as usize]).collect();
+        built.index = XyBucketIndex::from_bounds(
+            order.len(),
+            |element| bounds[order[element] as usize],
+            radius,
             xy_min,
             xy_max,
-        })
+        );
+        Ok(built)
+    }
+
+    /// 面の要素を加える（XY の範囲は、`face_height` が高さを返す、面の縁から許容誤差までを含める）
+    fn push_face(
+        &mut self,
+        face: &Triangle3D<f64>,
+        element: Element,
+        bounds: &mut Vec<([f64; 2], [f64; 2])>,
+    ) {
+        let corners = [face.vertex_a(), face.vertex_b(), face.vertex_c()];
+        bounds.push(xy_bounds(&corners.map(|p| [p.x(), p.y()]), tolerance()));
+        self.elements.push(element);
+        self.uppers.push(
+            corners
+                .map(|p| p.z())
+                .into_iter()
+                .fold(f64::NEG_INFINITY, f64::max),
+        );
     }
 
     pub fn shape(&self) -> CutterShape {
@@ -392,9 +402,9 @@ impl InverseOffsetShape {
         let mut highest: Option<(f64, usize)> = None;
         let mut evaluated = 0;
         for &element in self.index.candidates(x, y) {
+            let element = element as usize;
             if cut_off
-                && highest
-                    .is_some_and(|(height, _)| height >= self.z_ranges[element].upper + tolerance())
+                && highest.is_some_and(|(height, _)| height >= self.uppers[element] + tolerance())
             {
                 break;
             }
@@ -410,17 +420,31 @@ impl InverseOffsetShape {
 
     /// (x, y) の鉛直線と要素 `element` の交点のうち最も高い点の高さ
     fn element_height(&self, element: usize, x: f64, y: f64) -> Option<f64> {
-        // 半直線の始点は要素ごとに、その要素のすぐ下に置く（ほかの要素の高さで、交点の高さが桁落ちしない）
+        // 半直線の始点は要素ごとに、その要素の最も低い点のすぐ下に置く（ほかの要素の高さで、交点の高さが桁落ちしない）
+        let radius = self.shape.radius();
+        let lowest = match self.elements[element] {
+            Element::Face(face) => lowest_corner(&self.faces[face as usize]),
+            Element::UpperSide(face) => lowest_corner(&self.upper_sides[face as usize]),
+            Element::Vertex(vertex) => {
+                self.vertex_point(&self.vertices[vertex as usize])[2] - radius
+            }
+            Element::Edge(edge) => {
+                let [start, end] = self.edge_ends(&self.edges[edge as usize]);
+                start[2].min(end[2]) - radius
+            }
+        };
         let ray = Ray3D::new(
-            Point3D::new(x, y, self.z_ranges[element].lowest - 1.0),
+            Point3D::new(x, y, lowest - 1.0),
             Vector3D::new(0.0, 0.0, 1.0),
         )
         .expect("the vertical direction is not zero");
         match self.elements[element] {
-            Element::Face(face) => face_height(&self.faces[face], x, y, &ray),
-            Element::UpperSide(face) => face_height(&self.upper_sides[face], x, y, &ray),
-            Element::Vertex(vertex) => self.vertex_height(vertex, x, y, &ray),
-            Element::Edge(edge) => self.edge_height(edge, x, y, &ray),
+            Element::Face(face) => face_height(&self.faces[face as usize], x, y, &ray),
+            Element::UpperSide(face) => face_height(&self.upper_sides[face as usize], x, y, &ray),
+            Element::Vertex(vertex) => {
+                self.vertex_height(&self.vertices[vertex as usize], x, y, &ray)
+            }
+            Element::Edge(edge) => self.edge_height(&self.edges[edge as usize], x, y, &ray),
         }
     }
 
@@ -429,60 +453,104 @@ impl InverseOffsetShape {
         self.tip_height_at(x, y).map(|z| Point3D::new(x, y, z))
     }
 
-    fn vertex_height(&self, vertex: usize, x: f64, y: f64, ray: &Ray3D<f64>) -> Option<f64> {
-        let VertexElement {
-            point,
-            sphere,
-            neighbors,
-        } = &self.vertices[vertex];
-        match sphere {
+    /// 頂点の要素の頂点の位置
+    fn vertex_point(&self, vertex: &VertexElement) -> [f64; 3] {
+        self.points[vertex.point as usize]
+    }
+
+    /// 頂点の要素の、つながる辺のもう一方の端点の位置
+    fn vertex_neighbors(&self, vertex: &VertexElement) -> impl Iterator<Item = [f64; 3]> + '_ {
+        let [first, last] = vertex.neighbors.map(|k| k as usize);
+        self.vertex_neighbors[first..last]
+            .iter()
+            .map(|&neighbor| self.points[neighbor as usize])
+    }
+
+    /// 辺の要素の両端の位置
+    fn edge_ends(&self, edge: &EdgeElement) -> [[f64; 3]; 2] {
+        edge.ends.map(|end| self.points[end as usize])
+    }
+
+    /// 辺の要素の範囲を決める向き g（範囲は、どの g とも内積が 0 以下の向きの部分）
+    ///
+    /// ボールは、隣り合う面ごとの、辺から面の内側へ向かう向き（辺に垂直。軸から離れる向きの範囲を決める）。フラットは
+    /// 水平な向き（辺の点から (x, y) への水平な向きの範囲を決める。`flat_edge_range`）。
+    fn edge_range(&self, edge: &EdgeElement) -> impl Iterator<Item = [f64; 3]> + Clone + '_ {
+        let [start, end] = self.edge_ends(edge);
+        let direction = sub(end, start);
+        let [first, last] = edge.faces.map(|k| k as usize);
+        let into_faces = self.edge_faces[first..last]
+            .iter()
+            .map(move |&third| across(sub(self.points[third as usize], start), direction));
+        // ボールは面の内側への向きのまま、フラットは水平な向きにする
+        let flat = matches!(self.shape, CutterShape::Flat { .. });
+        let horizontal = flat.then(|| flat_edge_range(direction, into_faces.clone()));
+        let ball = (!flat).then_some(into_faces);
+        ball.into_iter()
+            .flatten()
+            .chain(horizontal.into_iter().flatten())
+    }
+
+    fn vertex_height(
+        &self,
+        vertex: &VertexElement,
+        x: f64,
+        y: f64,
+        ray: &Ray3D<f64>,
+    ) -> Option<f64> {
+        let point = self.vertex_point(vertex);
+        match self.shape {
             // 球面のうち、つながる辺に垂直な平面（頂点を通る）の、辺と反対の側の部分
-            Some(sphere) => highest(sphere.intersection(ray, tolerance()), |center| {
-                let outward = sub(center, *point);
-                neighbors.iter().all(|&neighbor| {
-                    let along = sub(neighbor, *point);
-                    dot(outward, along) <= range_slack(outward, along)
+            CutterShape::Ball { radius } => {
+                let sphere = SphericalSurface3D::new_standard(point_of(point), radius)
+                    .expect("the tool radius is positive");
+                highest(sphere.intersection(ray, tolerance()), |center| {
+                    let outward = sub(center, point);
+                    self.vertex_neighbors(vertex).all(|neighbor| {
+                        let along = sub(neighbor, point);
+                        dot(outward, along) <= range_slack(outward, along)
+                    })
                 })
-            }),
-            None => {
-                let radius = self.shape.radius();
+            }
+            CutterShape::Flat { radius } => {
                 ((x - point[0]).hypot(y - point[1]) <= radius).then_some(point[2])
             }
         }
     }
 
-    fn edge_height(&self, edge: usize, x: f64, y: f64, ray: &Ray3D<f64>) -> Option<f64> {
-        let EdgeElement {
-            ends: [start, end],
-            cylinder,
-            range,
-        } = &self.edges[edge];
-        let direction = sub(*end, *start);
+    fn edge_height(&self, edge: &EdgeElement, x: f64, y: f64, ray: &Ray3D<f64>) -> Option<f64> {
+        let [start, end] = self.edge_ends(edge);
+        let direction = sub(end, start);
         let length_squared = dot(direction, direction);
-        match cylinder {
+        match self.shape {
             // 円柱面のうち、軸への垂線の足が辺の中にあり、軸から離れる向きが隣り合うどの面の側にも向かない部分（辺が
-            // 最も近い点になる範囲）
-            Some(_) if length_squared == 0.0 => None,
-            Some(cylinder) => highest(cylinder.intersection(ray, tolerance()), |center| {
-                let along = dot(sub(center, *start), direction) / length_squared;
-                if !(0.0..=1.0).contains(&along) {
-                    return false;
-                }
-                let foot = [0, 1, 2].map(|k| start[k] + along * direction[k]);
-                let outward = sub(center, foot);
-                in_range(outward, range)
-            }),
+            // 最も近い点になる範囲）。長さのない辺は、作るときに外す
+            CutterShape::Ball { radius } => {
+                let axis = Direction3D::new(direction[0], direction[1], direction[2])?;
+                let cylinder =
+                    CylindricalSurface3D::new(point_of(start), axis, perpendicular(axis), radius)
+                        .expect("the tool radius is positive");
+                highest(cylinder.intersection(ray, tolerance()), |center| {
+                    let along = dot(sub(center, start), direction) / length_squared;
+                    if !(0.0..=1.0).contains(&along) {
+                        return false;
+                    }
+                    let foot = [0, 1, 2].map(|k| start[k] + along * direction[k]);
+                    let outward = sub(center, foot);
+                    in_range(outward, self.edge_range(edge))
+                })
+            }
             // 円板を辺に沿って動かした形のうち範囲の部分: XY に投影した辺と、(x, y) を中心とする半径 r1 の円の交点の
             // うち、交点から (x, y) への向きが範囲にある点の高さ。辺の高さは辺に沿って線形に変わるため、円の内側の部分の
             // 最も高い点は交点か端点（端点が最も高い場合は、頂点の範囲に真上の向きがあり頂点の円板で決まるか、頂点に
             // つながる辺・面の要素がより高い）
-            None => {
+            CutterShape::Flat { radius } => {
                 let projected = LineSegment2D::new(
                     Point2D::new(start[0], start[1]),
                     Point2D::new(end[0], end[1]),
                 )?;
-                let circle = Circle2D::new(Point2D::new(x, y), self.shape.radius())
-                    .expect("the tool radius is positive");
+                let circle =
+                    Circle2D::new(Point2D::new(x, y), radius).expect("the tool radius is positive");
                 let horizontal_squared = direction[0] * direction[0] + direction[1] * direction[1];
                 // 交点は端点から許容誤差まで辺の外を含むため、辺の中に収めて高さを求める（辺の外へ延ばさない）
                 let height = |point: Point2D<f64>| {
@@ -499,12 +567,22 @@ impl InverseOffsetShape {
                 };
                 points
                     .iter()
-                    .filter(|point| in_range([x - point.x(), y - point.y(), 0.0], range))
+                    .filter(|point| {
+                        in_range([x - point.x(), y - point.y(), 0.0], self.edge_range(edge))
+                    })
                     .map(|&point| height(point))
                     .reduce(f64::max)
             }
         }
     }
+}
+
+/// 三角形の頂点の最も低い高さ
+fn lowest_corner(face: &Triangle3D<f64>) -> f64 {
+    [face.vertex_a(), face.vertex_b(), face.vertex_c()]
+        .map(|p| p.z())
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// 面の要素と、(x, y) の鉛直線 `ray` の交点の高さ
@@ -557,24 +635,6 @@ fn offset_triangle(
     Triangle3D::new(a, b, c)
 }
 
-/// 面の要素を索引に入れる（XY の範囲は、`face_height` が高さを返す、面の縁から許容誤差までを含める）
-fn push_face(
-    face: &Triangle3D<f64>,
-    element: Element,
-    bounds: &mut Vec<([f64; 2], [f64; 2])>,
-    elements: &mut Vec<Element>,
-    z_ranges: &mut Vec<ZRange>,
-) {
-    let corners = [face.vertex_a(), face.vertex_b(), face.vertex_c()];
-    bounds.push(xy_bounds(&corners.map(|p| [p.x(), p.y()]), tolerance()));
-    elements.push(element);
-    let heights = corners.map(|p| p.z());
-    z_ranges.push(ZRange {
-        lowest: heights.into_iter().fold(f64::INFINITY, f64::min),
-        upper: heights.into_iter().fold(f64::NEG_INFINITY, f64::max),
-    });
-}
-
 /// 交点のうち、`in_range` を満たす最も高い点の高さ
 fn highest(
     result: geo_algorithms::IntersectionResult<f64>,
@@ -606,10 +666,10 @@ fn range_slack(first: [f64; 3], second: [f64; 3]) -> f64 {
 }
 
 /// 向き `direction` が範囲にあるか（範囲を決めるどの向き g とも、内積が余裕を含めて 0 以下）
-fn in_range(direction: [f64; 3], range: &[[f64; 3]]) -> bool {
+fn in_range(direction: [f64; 3], range: impl IntoIterator<Item = [f64; 3]>) -> bool {
     range
-        .iter()
-        .all(|&bound| dot(direction, bound) <= range_slack(direction, bound))
+        .into_iter()
+        .all(|bound| dot(direction, bound) <= range_slack(direction, bound))
 }
 
 /// フラットの辺の範囲を決める水平な向き（`into_faces` は、隣り合う面ごとの、辺から面の内側へ向かう向き）
@@ -620,23 +680,22 @@ fn in_range(direction: [f64; 3], range: &[[f64; 3]]) -> bool {
 /// の向きのため、w の条件 w·t <= 0（t は面の内側への向き）は h の条件 h·(a_z t − t_z a)_xy <= 0 に、上下の成分の
 /// 条件は h·a_xy <= 0（h は下りの向き）になる。水平な辺で、隣り合う面ベクトルの間に真上の向きがある場合（尾根）は、
 /// 工具の底が辺に乗るため、すべての h を範囲にする（空の列を返す）
-fn flat_edge_range(direction: [f64; 3], into_faces: &[[f64; 3]]) -> Vec<[f64; 3]> {
+fn flat_edge_range(
+    direction: [f64; 3],
+    into_faces: impl Iterator<Item = [f64; 3]> + Clone,
+) -> impl Iterator<Item = [f64; 3]> + Clone {
     let up = [0.0, 0.0, 1.0];
     let a = if direction[2] < 0.0 {
         direction.map(|component| -component)
     } else {
         direction
     };
-    if a[2] <= range_slack(a, up) && in_range(up, into_faces) {
-        return Vec::new();
-    }
+    let ridge = a[2] <= range_slack(a, up) && in_range(up, into_faces.clone());
     // 長さのない向き（鉛直な辺の上下の条件、水平な面の内側への向き）は条件にならない
     into_faces
-        .iter()
-        .map(|&t| [a[2] * t[0] - t[2] * a[0], a[2] * t[1] - t[2] * a[1], 0.0])
+        .map(move |t| [a[2] * t[0] - t[2] * a[0], a[2] * t[1] - t[2] * a[1], 0.0])
         .chain([[a[0], a[1], 0.0]])
-        .filter(|bound| bound[0] != 0.0 || bound[1] != 0.0)
-        .collect()
+        .filter(move |bound| !ridge && (bound[0] != 0.0 || bound[1] != 0.0))
 }
 
 /// 三角形 `[a, b, c]` の、頂点の順（右ねじ）の単位法線
@@ -704,10 +763,11 @@ fn orient_outward(
     }
     // 縁の辺・3 つ以上の面の辺がある塊は開いている
     let mut open = vec![false; orientation.orientable.len()];
-    for edge in adjacency.edges() {
-        if edge.triangles.len() != 2 {
-            for &triangle in &edge.triangles {
-                open[orientation.components[triangle]] = true;
+    for edge in 0..adjacency.edge_count() {
+        let edge_triangles = adjacency.edge_triangles(edge);
+        if edge_triangles.len() != 2 {
+            for &triangle in edge_triangles {
+                open[orientation.components[triangle as usize]] = true;
             }
         }
     }
@@ -736,15 +796,16 @@ fn orient_outward(
 /// （面の要素は辺から離れる向きにずれ、間を辺の要素が埋めるため。フラットは面ごとに工具の半径だけずれるため、ほぼ
 /// 平らな凸の辺でも間が大きく開く）。外向きの法線で決めるため、工具の向きによらない。
 fn is_concave_or_flat(
-    edge: &geo_algorithms::TriangleMeshEdge,
-    triangles: &[[usize; 3]],
-    vertices: &[[f64; 3]],
+    edge: [usize; 2],
+    edge_triangles: &[u32],
+    (triangles, vertices): (&[[usize; 3]], &[[f64; 3]]),
     normals: &[[f64; 3]],
     outward: &[Outward],
 ) -> bool {
-    let [first, second] = edge.triangles[..] else {
+    let &[first, second] = edge_triangles else {
         return false;
     };
+    let (first, second) = (first as usize, second as usize);
     if outward[first] == Outward::Unknown || outward[second] == Outward::Unknown {
         return false;
     }
@@ -758,14 +819,11 @@ fn is_concave_or_flat(
     }
     let Some(&other) = triangles[second]
         .iter()
-        .find(|vertex| !edge.vertices.contains(vertex))
+        .find(|vertex| !edge.contains(vertex))
     else {
         return false;
     };
-    let side = dot(
-        sub(vertices[other], vertices[edge.vertices[0]]),
-        normals[first],
-    );
+    let side = dot(sub(vertices[other], vertices[edge[0]]), normals[first]);
     // 法線が逆を向く（面が 90 度より深く折り返す）辺で、もう一方の面が同じ平面にある場合は、裏表の面が重なる厚みの
     // ない縁のため、凸として残す
     if dot(normals[first], normals[second]) < 0.0 {
@@ -832,7 +890,7 @@ fn directions_xy(candidates: &[[f64; 3]], range: &[[f64; 3]]) -> Option<([f64; 2
             (norm > 0.0).then(|| candidate.map(|component| component / norm))
         })
         .flat_map(|unit| [unit, unit.map(|component| -component)])
-        .filter(|&unit| in_range(unit, range))
+        .filter(|&unit| in_range(unit, range.iter().copied()))
         .fold(None, |bounds, unit| {
             let [x, y] = [unit[0], unit[1]];
             Some(match bounds {

@@ -115,13 +115,18 @@ pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// 三角形の XY 範囲（工具半径で拡張）を登録する一様バケット索引
+///
+/// 升目ごとの番号は 1 本の並びに続けて持ち、升目ごとの並びの始まりで分ける（範囲が多くても、升目ごとに別の領域を
+/// 確保して伸ばさない）。番号は `u32` で持つ。
 #[derive(Debug, Clone)]
 pub(crate) struct XyBucketIndex {
     origin: [f64; 2],
     cell_size: f64,
     columns: usize,
     rows: usize,
-    buckets: Vec<Vec<usize>>,
+    /// 升目ごとの、番号の並びの始まり（`items` の添字。最後に全体の数）
+    starts: Vec<usize>,
+    items: Vec<u32>,
 }
 
 impl XyBucketIndex {
@@ -137,35 +142,44 @@ impl XyBucketIndex {
         xy_min: [f64; 2],
         xy_max: [f64; 2],
     ) -> Self {
-        let bounds: Vec<([f64; 2], [f64; 2])> = triangles
-            .iter()
-            .map(|tri| {
-                let [a, b, c] = tri.map(|vi| vertices[vi]);
-                (
-                    [
-                        a[0].min(b[0]).min(c[0]) - radius,
-                        a[1].min(b[1]).min(c[1]) - radius,
-                    ],
-                    [
-                        a[0].max(b[0]).max(c[0]) + radius,
-                        a[1].max(b[1]).max(c[1]) + radius,
-                    ],
-                )
-            })
-            .collect();
-        Self::from_bounds(&bounds, radius, xy_min, xy_max)
+        let bound = |triangle: usize| {
+            let [a, b, c] = triangles[triangle].map(|vi| vertices[vi]);
+            (
+                [
+                    a[0].min(b[0]).min(c[0]) - radius,
+                    a[1].min(b[1]).min(c[1]) - radius,
+                ],
+                [
+                    a[0].max(b[0]).max(c[0]) + radius,
+                    a[1].max(b[1]).max(c[1]) + radius,
+                ],
+            )
+        };
+        Self::from_bounds(triangles.len(), bound, radius, xy_min, xy_max)
     }
 
-    /// XY 範囲 `bounds`（min, max）の列を登録する。索引の範囲は形状の XY 範囲を `radius` だけ広げた範囲とし、升目は
-    /// 長い辺で `MAX_CELLS_PER_AXIS` 個に分ける。ただし、登録の数が 1 つあたり `MAX_ENTRIES_PER_ITEM` を超える場合は、
-    /// 超えなくなるまで升目の幅を 2 倍にする（工具の半径に比べて形状が小さく、大きな範囲が多くの升目にかかる場合）。
-    /// min が max より大きい空の範囲は登録しない
+    /// 番号 0〜`count` − 1 の XY 範囲 `bound(番号)`（min, max）を登録する。索引の範囲は形状の XY 範囲を `radius` だけ
+    /// 広げた範囲とし、升目は長い辺で `MAX_CELLS_PER_AXIS` 個に分ける。ただし、登録の数が 1 つあたり
+    /// `MAX_ENTRIES_PER_ITEM` を超える場合は、超えなくなるまで升目の幅を 2 倍にする（工具の半径に比べて形状が小さく、
+    /// 大きな範囲が多くの升目にかかる場合）。min が max より大きい空の範囲は登録しない
+    ///
+    /// # Panics
+    ///
+    /// `count` が `u32` で表せない場合。
     pub(crate) fn from_bounds(
-        bounds: &[([f64; 2], [f64; 2])],
+        count: usize,
+        bound: impl Fn(usize) -> ([f64; 2], [f64; 2]),
         radius: f64,
         xy_min: [f64; 2],
         xy_max: [f64; 2],
     ) -> Self {
+        u32::try_from(count).expect("the index numbers fit in u32");
+        let bounds = || {
+            (0..count)
+                .map(&bound)
+                .enumerate()
+                .filter(|(_, (min, max))| min[0] <= max[0] && min[1] <= max[1])
+        };
         let origin = [xy_min[0] - radius, xy_min[1] - radius];
         let span_x = xy_max[0] - xy_min[0] + 2.0 * radius;
         let span_y = xy_max[1] - xy_min[1] + 2.0 * radius;
@@ -173,17 +187,15 @@ impl XyBucketIndex {
         let mut cell_size = span / Self::MAX_CELLS_PER_AXIS as f64;
         // 升目の幅 `cell` での登録の数（範囲ごとに、かかる升目の数の上限）
         let entries = |cell: f64| -> f64 {
-            bounds
-                .iter()
-                .filter(|(min, max)| min[0] <= max[0] && min[1] <= max[1])
-                .map(|(min, max)| {
+            bounds()
+                .map(|(_, (min, max))| {
                     ((max[0] - min[0]) / cell + 2.0).min(Self::MAX_CELLS_PER_AXIS as f64 + 1.0)
                         * ((max[1] - min[1]) / cell + 2.0)
                             .min(Self::MAX_CELLS_PER_AXIS as f64 + 1.0)
                 })
                 .sum()
         };
-        let budget = (Self::MAX_ENTRIES_PER_ITEM * bounds.len().max(1)) as f64;
+        let budget = (Self::MAX_ENTRIES_PER_ITEM * count.max(1)) as f64;
         while cell_size < span && entries(cell_size) > budget {
             cell_size *= 2.0;
         }
@@ -194,23 +206,38 @@ impl XyBucketIndex {
             cell_size,
             columns,
             rows,
-            buckets: vec![Vec::new(); columns * rows],
+            starts: vec![0; columns * rows + 1],
+            items: Vec::new(),
         };
-
-        for (item, (min, max)) in bounds.iter().enumerate() {
-            if min[0] > max[0] || min[1] > max[1] {
-                continue;
-            }
+        // 範囲がかかる升目の番号
+        let cells = |index: &Self, (min, max): ([f64; 2], [f64; 2])| {
             let (c0, r0) = index.cell_of(min[0], min[1]);
             let (c1, r1) = index.cell_of(max[0], max[1]);
-            for row in r0..=r1 {
-                for column in c0..=c1 {
-                    index.buckets[row * columns + column].push(item);
-                }
+            (r0..=r1).flat_map(move |row| (c0..=c1).map(move |column| row * columns + column))
+        };
+        // 升目ごとの数を数えてから、範囲の番号の順に置く（升目ごとの並びは番号の小さい順）
+        for (_, item_bound) in bounds() {
+            for cell in cells(&index, item_bound) {
+                index.starts[cell + 1] += 1;
             }
         }
-
+        for cell in 1..index.starts.len() {
+            index.starts[cell] += index.starts[cell - 1];
+        }
+        let mut next = index.starts[..columns * rows].to_vec();
+        index.items = vec![0; index.starts[columns * rows]];
+        for (item, item_bound) in bounds() {
+            for cell in cells(&index, item_bound) {
+                index.items[next[cell]] = item as u32;
+                next[cell] += 1;
+            }
+        }
         index
+    }
+
+    /// 升目 `cell` の番号
+    fn bucket(&self, cell: usize) -> &[u32] {
+        &self.items[self.starts[cell]..self.starts[cell + 1]]
     }
 
     fn cell_of(&self, x: f64, y: f64) -> (usize, usize) {
@@ -222,18 +249,18 @@ impl XyBucketIndex {
         )
     }
 
-    pub(crate) fn candidates(&self, x: f64, y: f64) -> &[usize] {
+    pub(crate) fn candidates(&self, x: f64, y: f64) -> &[u32] {
         let (column, row) = self.cell_of(x, y);
-        &self.buckets[row * self.columns + column]
+        self.bucket(row * self.columns + column)
     }
 
     /// XY 範囲 `min`〜`max` にかかる升目の候補（重複を除き、番号の小さい順）
-    pub(crate) fn candidates_within(&self, min: [f64; 2], max: [f64; 2]) -> Vec<usize> {
+    pub(crate) fn candidates_within(&self, min: [f64; 2], max: [f64; 2]) -> Vec<u32> {
         let (c0, r0) = self.cell_of(min[0], min[1]);
         let (c1, r1) = self.cell_of(max[0], max[1]);
-        let mut items: Vec<usize> = (r0..=r1)
+        let mut items: Vec<u32> = (r0..=r1)
             .flat_map(|row| (c0..=c1).map(move |column| row * self.columns + column))
-            .flat_map(|cell| self.buckets[cell].iter().copied())
+            .flat_map(|cell| self.bucket(cell).iter().copied())
             .collect();
         items.sort_unstable();
         items.dedup();
@@ -244,7 +271,7 @@ impl XyBucketIndex {
     ///
     /// 環ごとに、索引の中の升目の中身と、環の升目と (x, y) の XY の距離の下限（`(ring - 1)` × 升目の幅）を返す。
     /// 索引のすべての升目を返した後は終わる。
-    pub(crate) fn rings(&self, x: f64, y: f64) -> impl Iterator<Item = (f64, Vec<&[usize]>)> {
+    pub(crate) fn rings(&self, x: f64, y: f64) -> impl Iterator<Item = (f64, Vec<&[u32]>)> {
         let column = ((x - self.origin[0]) / self.cell_size).floor() as i64;
         let row = ((y - self.origin[1]) / self.cell_size).floor() as i64;
         let (columns, rows) = (self.columns as i64, self.rows as i64);
@@ -257,9 +284,9 @@ impl XyBucketIndex {
         (0..=last).map(move |ring| {
             let bucket = |c: i64, r: i64| {
                 ((0..columns).contains(&c) && (0..rows).contains(&r))
-                    .then(|| self.buckets[(r * columns + c) as usize].as_slice())
+                    .then(|| self.bucket((r * columns + c) as usize))
             };
-            let cells: Vec<&[usize]> = if ring == 0 {
+            let cells: Vec<&[u32]> = if ring == 0 {
                 bucket(column, row).into_iter().collect()
             } else {
                 // 環の上下の辺（角を含む）と左右の辺（角を除く）
@@ -282,7 +309,7 @@ mod tests {
     use super::XyBucketIndex;
 
     fn entries(index: &XyBucketIndex) -> usize {
-        index.buckets.iter().map(Vec::len).sum()
+        index.items.len()
     }
 
     #[test]
@@ -294,7 +321,8 @@ mod tests {
                 ([x - 10.0, y - 10.0], [x + 10.0, y + 10.0])
             })
             .collect();
-        let index = XyBucketIndex::from_bounds(&bounds, 10.0, [0.0, 0.0], [1.0, 1.0]);
+        let index =
+            XyBucketIndex::from_bounds(bounds.len(), |k| bounds[k], 10.0, [0.0, 0.0], [1.0, 1.0]);
         assert!(entries(&index) <= XyBucketIndex::MAX_ENTRIES_PER_ITEM * bounds.len());
         // どの範囲も、中の点の候補に入る
         assert_eq!(index.candidates(0.5, 0.5).len(), bounds.len());
@@ -309,10 +337,11 @@ mod tests {
             })
             .collect();
         bounds.push(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
-        let index = XyBucketIndex::from_bounds(&bounds, 1.0, [0.0, 0.0], [10.0, 10.0]);
+        let index =
+            XyBucketIndex::from_bounds(bounds.len(), |k| bounds[k], 1.0, [0.0, 0.0], [10.0, 10.0]);
         // 升目は長い辺を 256 個に分けた幅のまま（形状を半径だけ広げた 12 を 256 個に分ける）
         assert!(index.cell_size < 0.1);
         assert_eq!(index.candidates(3.005, 4.005), &[43]);
-        assert!(index.buckets.iter().all(|bucket| !bucket.contains(&100)));
+        assert!(!index.items.contains(&100));
     }
 }

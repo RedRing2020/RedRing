@@ -303,13 +303,29 @@ fn solve(
 /// 計算を始める前に、入力契約から生成するツールパスの点の数を見積もる（生成と同じ形状・工具・範囲で、走査ラインを
 /// 抜き出して数える。桁が合う程度）
 ///
+/// 形状を三角形に分ける前と後、逆オフセット形状を作った後に `canceled` を確かめ、真なら見積もりをやめて `None` を
+/// 返す（三角形の多い形状では、三角形に分けることと逆オフセット形状を作ることに時間とメモリが要るため）。
+///
 /// # Errors
 ///
 /// 入力の誤り、形状の三角形への分割の失敗、未対応の工具、範囲が空の場合。
-pub fn estimate_toolpath_points(input: &CamSolverInput) -> Result<u64, CamSolverError> {
+pub fn estimate_toolpath_points(
+    input: &CamSolverInput,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Option<u64>, CamSolverError> {
+    if canceled() {
+        return Ok(None);
+    }
     let OperationSpec::Scanline(params) = input.operation;
     let frame = ScanFrame::from_degrees(params.angle_degrees);
-    let (cutter, work_bounds) = build_cutter(input, frame)?;
+    let (mesh, shape) = cutter_input(input)?;
+    if canceled() {
+        return Ok(None);
+    }
+    let (cutter, work_bounds) = cutter_from_mesh(mesh, shape, frame)?;
+    if canceled() {
+        return Ok(None);
+    }
     let region = machining_region(
         &cutter,
         work_bounds,
@@ -317,7 +333,7 @@ pub fn estimate_toolpath_points(input: &CamSolverInput) -> Result<u64, CamSolver
         input.boundary,
         params.tool_range,
     )?;
-    estimate_scanline_points(&cutter, &params, &region, input.chord_tolerance)
+    estimate_scanline_points(&cutter, &params, &region, input.chord_tolerance).map(Some)
 }
 
 /// 入力を確かめ、ツールパス生成と同じ形状と工具で逆オフセット形状を作る（加工の座標。走査線の角度によらない）
@@ -340,19 +356,39 @@ fn build_cutter(
     input: &CamSolverInput,
     frame: ScanFrame,
 ) -> Result<(InverseOffsetShape, XyBounds), CamSolverError> {
+    let (mesh, shape) = cutter_input(input)?;
+    cutter_from_mesh(mesh, shape, frame)
+}
+
+/// 入力を確かめ、形状の三角形メッシュと工具の形を求める
+fn cutter_input(
+    input: &CamSolverInput,
+) -> Result<(Cow<'_, TriangleMesh3D<f64>>, CutterShape), CamSolverError> {
     input.validate()?;
     let mesh = input
         .geometry
         .triangle_mesh(input.chord_tolerance, input.tessellation_limits)?;
-    let shape = cutter_shape(&input.tool)?;
+    Ok((mesh, cutter_shape(&input.tool)?))
+}
+
+/// 形状の三角形メッシュ `mesh` を走査線の向きの座標 `frame` へ回して、工具の形 `shape` で逆オフセット形状を作る。
+/// 加工の座標での形状の XY 範囲（min, max）も返す（回したメッシュは、元のメッシュを手放してから逆オフセット形状に
+/// する）
+fn cutter_from_mesh(
+    mesh: Cow<'_, TriangleMesh3D<f64>>,
+    shape: CutterShape,
+    frame: ScanFrame,
+) -> Result<(InverseOffsetShape, XyBounds), CamSolverError> {
     if frame.is_identity() {
         let cutter = InverseOffsetShape::new(&mesh, shape)?;
         let work_bounds = cutter.xy_bounds();
         return Ok((cutter, work_bounds));
     }
     // 逆オフセット形状の XY 範囲と同じく、面積のない三角形を除いた範囲
-    let triangles = MeshTriangles::new(&mesh)?;
-    let work_bounds = (triangles.xy_min, triangles.xy_max);
+    let work_bounds = {
+        let triangles = MeshTriangles::new(&mesh)?;
+        (triangles.xy_min, triangles.xy_max)
+    };
     let vertices = mesh
         .vertices()
         .iter()
@@ -363,6 +399,7 @@ fn build_cutter(
         .collect();
     let rotated = TriangleMesh3D::new(vertices, mesh.indices().to_vec())
         .map_err(|error| invalid(&error.to_string()))?;
+    drop(mesh);
     Ok((InverseOffsetShape::new(&rotated, shape)?, work_bounds))
 }
 

@@ -13,6 +13,7 @@ use geo_algorithms::{LineSegment2D, Point2D, Triangle3D};
 use geo_contracts::{LineSegment2DConstructor, Triangle3DBoundaryAccess};
 
 use super::{EdgeElement, Element, InverseOffsetShape, VertexElement, dot, sub, tolerance};
+use crate::inverse_offset::CutterShape;
 
 impl InverseOffsetShape {
     /// 走査線 y の上の、工具先端の 2 点 `start`・`end`（[x, z]）を結ぶ弦から、CL の面（工具先端が通る面）が上に出る
@@ -38,17 +39,20 @@ impl InverseOffsetShape {
         let lowest = z0.min(z1) + offset;
         let mut best: Option<(f64, f64)> = None;
         for element in self.index.candidates_within([x0, y], [x1, y]) {
+            let element = element as usize;
             // 候補は上限の高い順のため、上に出る量の上限（要素の上限 − 弦の最も低い所）が今の最大以下になれば、残りの
             // 候補はそれより上に出ない
-            let upper = self.z_ranges[element].upper + tolerance() - lowest;
+            let upper = self.uppers[element] + tolerance() - lowest;
             if best.is_some_and(|(_, rise)| rise >= upper) {
                 break;
             }
             let found = match self.elements[element] {
-                Element::Face(face) => face_rise(&self.faces[face], y, &chord),
-                Element::UpperSide(face) => face_rise(&self.upper_sides[face], y, &chord),
-                Element::Vertex(vertex) => self.vertex_rise(vertex, y, &chord),
-                Element::Edge(edge) => self.edge_rise(edge, y, &chord),
+                Element::Face(face) => face_rise(&self.faces[face as usize], y, &chord),
+                Element::UpperSide(face) => face_rise(&self.upper_sides[face as usize], y, &chord),
+                Element::Vertex(vertex) => {
+                    self.vertex_rise(&self.vertices[vertex as usize], y, &chord)
+                }
+                Element::Edge(edge) => self.edge_rise(&self.edges[edge as usize], y, &chord),
             };
             if let Some(found) = found
                 && best.is_none_or(|(_, rise)| found.1 > rise)
@@ -59,11 +63,11 @@ impl InverseOffsetShape {
         best
     }
 
-    fn vertex_rise(&self, vertex: usize, y: f64, chord: &Chord) -> Option<(f64, f64)> {
-        let VertexElement { point, sphere, .. } = &self.vertices[vertex];
+    fn vertex_rise(&self, vertex: &VertexElement, y: f64, chord: &Chord) -> Option<(f64, f64)> {
+        let point = self.vertex_point(vertex);
         let radius = self.shape.radius();
         let w = y - point[1];
-        if sphere.is_none() {
+        if matches!(self.shape, CutterShape::Flat { .. }) {
             // 頂点の高さの水平な円板を切った線分
             if w.abs() > radius {
                 return None;
@@ -81,18 +85,14 @@ impl InverseOffsetShape {
         maximize(conic, radius, objective, &bounds).map(|([u, _], rise)| (point[0] + u, rise))
     }
 
-    fn edge_rise(&self, edge: usize, y: f64, chord: &Chord) -> Option<(f64, f64)> {
-        let EdgeElement {
-            ends: [start, end],
-            cylinder,
-            ..
-        } = &self.edges[edge];
+    fn edge_rise(&self, edge: &EdgeElement, y: f64, chord: &Chord) -> Option<(f64, f64)> {
+        let [start, end] = self.edge_ends(edge);
         let radius = self.shape.radius();
-        let d = sub(*end, *start);
+        let d = sub(end, start);
         let w = y - start[1];
         let mut bounds = chord.interval_bounds(start[0]);
-        let (conic, objective) = if cylinder.is_some() {
-            // 円柱面を持つ辺は長さがある（長さのない辺は、作るときに外す）
+        let (conic, objective) = if matches!(self.shape, CutterShape::Ball { .. }) {
+            // ボールの辺は長さがある（長さのない辺は、作るときに外す）
             let length_squared = dot(d, d);
             let n = d.map(|component| component / length_squared.sqrt());
             // 辺の始点からの差 q = (u, w, v) の、軸からの距離の 2 乗 |q|² − (q·n)² = r²（n は辺の単位の向き）
