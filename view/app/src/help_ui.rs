@@ -238,9 +238,6 @@ impl Notice {
                 OperationStatus::Submitted { .. }
                 | OperationStatus::Resumed
                 | OperationStatus::Redone { .. }
-                | OperationStatus::LargeToolpathDeclined
-                | OperationStatus::Estimating
-                | OperationStatus::EstimateAbandoned
                 | OperationStatus::Stopped
                 | OperationStatus::EarlierConditionsCanceled
                 | OperationStatus::SequenceSubmitted { .. }
