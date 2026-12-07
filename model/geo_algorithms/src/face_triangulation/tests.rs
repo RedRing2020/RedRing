@@ -777,6 +777,31 @@ fn a_hole_through_a_corner_of_the_outer_loop_is_not_joined() {
 }
 
 #[test]
+fn a_hole_through_a_corner_and_across_the_outer_loop_is_not_joined() {
+    // 穴が外側のループの角 (0, 0) を通り、下の辺と (5, 0) で交わり、右の辺の外にも細く出る。(5, 0) でつなぐと、右に
+    // 出た部分（幅 1/3）は交わりとして分けて捨てるが、角は同じ位置の点で接するだけで、外に出た三角形
+    // (0, 0)・(5, 0)・(5, −1)（幅約 0.45）を、幅を確かめずに残す
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(
+            4,
+            [
+                (0.0, 0.0),
+                (5.0, 5.0),
+                (11.0, 5.0),
+                (11.0, 4.5),
+                (5.0, 4.5),
+                (5.0, -1.0),
+            ],
+        ),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.4);
+    assert!(region.has_crossings());
+}
+
+#[test]
 fn a_hole_larger_than_the_outer_loop_is_not_joined() {
     // 穴のループが外側のループのほとんどを覆い、左の辺（u = 0.004）だけが外側のループの中を通る。つなぐと面積が負に
     // なり、外側のループの中の細い部分を、外に出た部分として捨ててしまう

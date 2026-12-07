@@ -419,13 +419,25 @@ impl FaceRegion {
     /// [`FaceRegion::split_at_crossing`] で分けると、面の部分と、穴のうち外側のループの外に出た部分（逆の向き）に分かれ、
     /// 後の方が細ければ捨てる。交わる点の足し方は、[`FaceRegion::split_at_crossing`] と同じ。
     ///
-    /// 一方の辺の端の点が、もう一方の辺の上にある（辺が点で接する）ときと、つないだ多角形の辺がもう交わらないとき
-    /// （ほかの所では、2 つの多角形が同じ位置の点で接するだけのとき）は、つながない（交わりが残らないと、外に出た部分の
-    /// 幅を確かめずに残すため）。外側のループと穴が交われば、ほかの交わる点でつなぎ、その接触は同じ多角形の交わり
-    /// として分ける。
+    /// 一方の辺の端の点が、もう一方の辺の上にある（辺が点で接する）ときと、2 つの多角形が同じ位置の点を持つときは、
+    /// つながない。同じ位置の点は、つないだ多角形の中で交わりとみなさないので、その点で外に出た部分の幅を確かめずに
+    /// 残すため。外側のループと穴が交われば、ほかの交わる点でつなぎ、辺が点で接する所は同じ多角形の交わりとして分ける。
     fn join_at_crossing(&mut self, first: &Edge, second: &Edge) -> bool {
         let segments = ((first.from, first.to), (second.from, second.to));
         if end_on_other(segments.0, segments.1).is_some() {
+            return false;
+        }
+        let position = |point: &RegionPoint| {
+            // −0 と 0 を同じ位置にする（辺の交わりは、座標を == で比べる）
+            let (u, v) = self.position(point.uv);
+            ((u + 0.0).to_bits(), (v + 0.0).to_bits())
+        };
+        let positions: HashSet<(u64, u64)> =
+            self.polygons[first.polygon].iter().map(position).collect();
+        if self.polygons[second.polygon]
+            .iter()
+            .any(|point| positions.contains(&position(point)))
+        {
             return false;
         }
         let Some(crossing) = intersection(segments.0, segments.1) else {
@@ -452,9 +464,6 @@ impl FaceRegion {
             first.polygon.min(second.polygon),
             first.polygon.max(second.polygon),
         );
-        if find_crossing(&self.polygon_edges(kept, &joined), |_, _| Some(())).is_none() {
-            return false;
-        }
         self.polygons[kept] = joined;
         self.polygons.remove(removed);
         self.added.push(point.uv);
