@@ -138,24 +138,41 @@ fn expected_parts() -> Vec<Expected> {
         min: [-38.0, -38.0, -8.0],
         max: [38.0, 38.0, 8.0],
     };
-    // 大半径 −30・小半径 50 のトーラスの内側（レモン形）。軸から ρ(z) = √(50² − z²) − 30 の回転体で、
-    // |z| ≤ c の部分の体積は π ∫ ρ² dz、側面の面積は 2π · 50 ∫ (1 − 30 / √(50² − z²)) dz
-    let (lemon_major, lemon_minor) = (30.0_f64, 50.0_f64);
-    let lemon_volume = |c: f64| {
-        let root = (lemon_minor * lemon_minor - c * c).sqrt();
-        PI * (2.0 * c * (lemon_minor * lemon_minor + lemon_major * lemon_major)
+    // 大半径 −R・小半径 r のトーラスの内側（レモン形）。軸から ρ(z) = √(r² − z²) − R の回転体で、
+    // |z| ≤ c の部分の体積は π ∫ ρ² dz、側面の面積は 2π r ∫ (1 − R / √(r² − z²)) dz
+    let lemon_volume = |major: f64, minor: f64, c: f64| {
+        let root = (minor * minor - c * c).sqrt();
+        PI * (2.0 * c * (minor * minor + major * major)
             - 2.0 * c * c * c / 3.0
-            - 2.0 * lemon_major * (c * root + lemon_minor * lemon_minor * (c / lemon_minor).asin()))
+            - 2.0 * major * (c * root + minor * minor * (c / minor).asin()))
     };
-    let lemon_side_area =
-        |c: f64| 2.0 * PI * lemon_minor * (2.0 * c - 2.0 * lemon_major * (c / lemon_minor).asin());
+    let lemon_side_area = |major: f64, minor: f64, c: f64| {
+        2.0 * PI * minor * (2.0 * c - 2.0 * major * (c / minor).asin())
+    };
+    // 大半径 R・小半径 r（R < r）のトーラスの外側（りんご形）の全体。断面の円の |v| ≤ v₀（cos v₀ = −R / r）の
+    // 弧を回したもので、体積は π ∫ ρ² dz = π r ∫ (R + r cos v)² cos v dv（軸の近くのくぼみは、cos v < 0 の弧が
+    // 引く）、面積は 2π r ∫ (R + r cos v) dv
+    let apple = |major: f64, minor: f64| {
+        let pole = (-major / minor).acos();
+        let (sin, cos) = (pole.sin(), pole.cos());
+        let volume = PI
+            * minor
+            * (2.0 * major * major * sin
+                + 2.0 * major * minor * (pole + sin * cos)
+                + minor * minor * (2.0 * sin - 2.0 * sin * sin * sin / 3.0));
+        let area = 2.0 * PI * minor * (2.0 * major * pole + 2.0 * minor * sin);
+        (volume, area)
+    };
+    let (apple_volume, apple_area) = apple(30.0, 50.0);
+    // 空洞のレモン形（大半径 30・小半径 40）の先は z = ±√(40² − 30²)
+    let void_tip = 700.0_f64.sqrt();
     vec![
         // 樽: 側面を半周ずつ 2 つの面にし、上と下を平面でふさぐ（端の円の半径 10）
         Expected {
             file: "barrel.step",
             faces: 4,
-            volume: lemon_volume(30.0),
-            area: lemon_side_area(30.0) + 2.0 * PI * 100.0,
+            volume: lemon_volume(30.0, 50.0, 30.0),
+            area: lemon_side_area(30.0, 50.0, 30.0) + 2.0 * PI * 100.0,
             min: [-20.0, -20.0, -30.0],
             max: [20.0, 20.0, 30.0],
         },
@@ -163,10 +180,20 @@ fn expected_parts() -> Vec<Expected> {
         Expected {
             file: "spindle.step",
             faces: 2,
-            volume: lemon_volume(40.0),
-            area: lemon_side_area(40.0),
+            volume: lemon_volume(30.0, 50.0, 40.0),
+            area: lemon_side_area(30.0, 50.0, 40.0),
             min: [-20.0, -20.0, -40.0],
             max: [20.0, 20.0, 40.0],
+        },
+        // DEGENERATE_TOROIDAL_SURFACE の外側（りんご形。軸の上のくぼみは z = ±40、上と下の端は z = ±50）に、
+        // 内側（レモン形）の空洞
+        Expected {
+            file: "apple_with_lemon_void.step",
+            faces: 4,
+            volume: apple_volume - lemon_volume(30.0, 40.0, void_tip),
+            area: apple_area + lemon_side_area(30.0, 40.0, void_tip),
+            min: [-80.0, -80.0, -50.0],
+            max: [80.0, 80.0, 50.0],
         },
         Expected {
             file: "block.step",
@@ -311,4 +338,56 @@ fn a_wrong_face_flag_is_corrected_by_its_loops_and_keeps_the_volume() {
             correct.area,
         );
     }
+}
+
+#[test]
+fn degenerate_tori_keep_their_shape_through_the_model_file() {
+    use crate::model_tolerance::ModelTolerance;
+    use crate::product_shape::ProductShapeStore;
+    use crate::space_model_file::{
+        SpaceModel, SpaceModelSaveInfo, read_space_model, write_space_model,
+    };
+    // 外側（りんご形）と内側（レモン形）を、保存して読み直しても、三角形にした形と面の向きが同じ
+    let (shells, _) = read_shells(&fixture("apple_with_lemon_void.step"), "part.step").unwrap();
+    let mut store = ProductShapeStore::new();
+    for shell in shells {
+        store
+            .add_shell(shell.brep, shell.placement, Some(shell.source))
+            .unwrap();
+    }
+    let model = SpaceModel::new(
+        ModelTolerance::DEFAULT,
+        store,
+        crate::machining_sequence::MachiningSequenceStore::new(),
+    );
+    let info = SpaceModelSaveInfo {
+        program_version: "test".to_string(),
+        saved_at_ms: 0,
+    };
+    let mut written = Vec::new();
+    write_space_model(&mut written, &model, &info).unwrap();
+    let (loaded, _) = read_space_model(&mut written.as_slice()).unwrap();
+
+    let (before, after) = (model.shapes.shell_records(), loaded.shapes.shell_records());
+    let ([before], [after]) = (before.as_slice(), after.as_slice()) else {
+        panic!("one shell is saved and loaded");
+    };
+    let (mesh_before, mesh_after) = (
+        triangulate_brep(&before.brep, CHORD_TOLERANCE),
+        triangulate_brep(&after.brep, CHORD_TOLERANCE),
+    );
+    assert_eq!(mesh_after.points, mesh_before.points);
+    assert_eq!(mesh_after.faces.len(), mesh_before.faces.len());
+    for position in 0..mesh_before.faces.len() {
+        let (a, b) = (
+            mesh_after.face_within_tolerance(position).unwrap(),
+            mesh_before.face_within_tolerance(position).unwrap(),
+        );
+        assert_eq!((&a.vertices, &a.triangles), (&b.vertices, &b.triangles));
+        assert_eq!(a.normals, b.normals);
+    }
+    // 開いて何も変えずに保存し直すと、同じバイト列になる
+    let mut rewritten = Vec::new();
+    write_space_model(&mut rewritten, &loaded, &info).unwrap();
+    assert_eq!(rewritten, written);
 }

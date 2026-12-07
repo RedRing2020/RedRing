@@ -266,6 +266,51 @@ fn analytic_surfaces_keep_their_shape() {
     );
 }
 
+#[test]
+fn degenerate_toroidal_surfaces_become_the_selected_portion() {
+    let mut builder = Builder::new();
+    let frame = builder.placement([0.0, 0.0, 1.0], Some([0.0, 0.0, 1.0]), None);
+    let degenerate = |builder: &mut Builder, major_radius, minor_radius, select_outer| {
+        builder.add(Record::DegenerateToroidalSurface {
+            placement: frame,
+            major_radius,
+            minor_radius,
+            select_outer,
+        })
+    };
+    let outer = degenerate(&mut builder, 3.0, 5.0, true);
+    let inner = degenerate(&mut builder, 3.0, 5.0, false);
+    // 大半径が小半径以上なら、内側の部分はない
+    let empty_inner = degenerate(&mut builder, 5.0, 5.0, false);
+    let geometries = builder.convert();
+
+    // 外側（りんご形）は、そのままの大半径で、法線も STEP と同じ
+    let outer = &geometries.surfaces[&outer];
+    let SurfaceRef::Torus(outer_torus) = &outer.surface else {
+        panic!("the outer portion is a torus");
+    };
+    assert_eq!(outer_torus.major_radius(), 3.0);
+    assert_eq!(outer.sense, Sense::Same);
+    // 配置の原点の高さで、軸から 8 の点が面の上
+    assert!(outer_torus.distance_to_point(Point3D::new(8.0, 0.0, 1.0)) < 1.0e-12);
+
+    // 内側（レモン形）は、大半径を負にした型で、パラメータを付け替えるので法線は STEP と逆
+    let inner = &geometries.surfaces[&inner];
+    let SurfaceRef::Torus(inner_torus) = &inner.surface else {
+        panic!("the inner portion is a torus");
+    };
+    assert_eq!(inner_torus.major_radius(), -3.0);
+    assert_eq!(inner_torus.minor_radius(), 5.0);
+    assert_eq!(inner.sense, Sense::Reversed);
+    // 配置の原点の高さで、軸から 5 − 3 = 2 の点が面の上
+    assert!(inner_torus.distance_to_point(Point3D::new(2.0, 0.0, 1.0)) < 1.0e-12);
+
+    assert_eq!(
+        reason(&geometries, empty_inner),
+        Some(GeometryError::InvalidShape)
+    );
+}
+
 /// de Boor の方法で、ノットベクトル `knots`・同次座標の制御点 `points` の B-spline の点を直接求める（両端を固定
 /// していないものの、元の形の点）
 fn de_boor(degree: usize, knots: &[f64], points: &[[f64; 4]], t: f64) -> [f64; 3] {

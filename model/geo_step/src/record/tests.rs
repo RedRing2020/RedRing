@@ -321,6 +321,43 @@ fn rational_b_splines_are_read_from_complex_entities() {
 }
 
 #[test]
+fn degenerate_toroidal_surfaces_keep_the_selected_portion() {
+    // 外側（.T.）と内側（.F.）の旗を持ち、半径はファイルの単位から mm に直す
+    for (flag, select_outer) in [(".T.", true), (".F.", false)] {
+        let data = INCH_DEGREE.to_string()
+            + &SOLID.replace(
+                "CONICAL_SURFACE('',%13,10.,ANGLE)",
+                &format!("DEGENERATE_TOROIDAL_SURFACE('',%13,1.,2.,{flag})"),
+            );
+        let records = read(step_file(&data));
+        assert_eq!(
+            records.geometry[&23],
+            Geometry::DegenerateToroidalSurface {
+                placement: 13,
+                major_radius: 25.4,
+                minor_radius: 50.8,
+                select_outer,
+            }
+        );
+    }
+    // どちらの部分かの旗がなければ、読まない
+    let data = MM_RADIAN.to_string()
+        + &SOLID.replace(
+            "CONICAL_SURFACE('',%13,10.,ANGLE)",
+            "DEGENERATE_TOROIDAL_SURFACE('',%13,1.,2.,$)",
+        );
+    let records = read(step_file(&data));
+    assert!(
+        records
+            .skipped
+            .iter()
+            .any(|skipped| skipped.id == 23 && skipped.reason == SkipReason::Malformed),
+        "{:?}",
+        records.skipped
+    );
+}
+
+#[test]
 fn broken_elements_are_skipped_and_the_rest_is_read() {
     let data = MM_RADIAN.to_string()
         + &SOLID

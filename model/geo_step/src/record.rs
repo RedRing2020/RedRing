@@ -168,6 +168,14 @@ pub enum Geometry {
         major_radius: f64,
         minor_radius: f64,
     },
+    /// 管が軸と交わるトーラス（小半径が大半径以上）の一方の部分。`select_outer` が真なら外側（りんご形）、
+    /// 偽なら内側（レモン形）
+    DegenerateToroidalSurface {
+        placement: u64,
+        major_radius: f64,
+        minor_radius: f64,
+        select_outer: bool,
+    },
     BSplineSurface(BSplineSurface),
     SurfaceOfLinearExtrusion {
         curve: u64,
@@ -713,6 +721,19 @@ impl Reader<'_, '_> {
                         placement,
                         major_radius: len(2)?,
                         minor_radius: len(3)?,
+                    },
+                );
+                vec![placement]
+            }
+            "DEGENERATE_TOROIDAL_SURFACE" => {
+                let placement = r(1)?;
+                self.geometry(
+                    id,
+                    Geometry::DegenerateToroidalSurface {
+                        placement,
+                        major_radius: len(2)?,
+                        minor_radius: len(3)?,
+                        select_outer: flag(4).ok_or_else(malformed)?,
                     },
                 );
                 vec![placement]
