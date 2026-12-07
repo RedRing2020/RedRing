@@ -224,6 +224,13 @@ impl FaceRegion {
         })
     }
 
+    /// 多角形の辺どうしが交わるか（両端が境界の点の辺のほか、切れ目・極の線と、交わりで分けた辺も含む）
+    ///
+    /// 交わるかは、[`FaceRegion::crossing_edges`] と同じに決める。
+    pub fn has_crossings(&self) -> bool {
+        find_crossing(&self.edges(), |_, _| Some(())).is_some()
+    }
+
     /// 交わる多角形の辺のうち、両端が境界の点の辺（頂点の番号の組）
     ///
     /// 辺どうしが端の点のほかで交わるか接すれば、交わるとする。三角形分割と同じ座標（格子の間隔で割った (u, v)）と、
@@ -412,9 +419,10 @@ impl FaceRegion {
     /// [`FaceRegion::split_at_crossing`] で分けると、面の部分と、穴のうち外側のループの外に出た部分（逆の向き）に分かれ、
     /// 後の方が細ければ捨てる。交わる点の足し方は、[`FaceRegion::split_at_crossing`] と同じ。
     ///
-    /// 一方の辺の端の点が、もう一方の辺の上にある（辺が点で接する）ときは、つながない（その点でつなぐと交わりが残ら
-    /// ず、外に出た部分の幅を確かめずに残すため）。外側のループと穴が交われば、ほかの交わる点でつなぎ、その接触は同じ
-    /// 多角形の交わりとして分ける。
+    /// 一方の辺の端の点が、もう一方の辺の上にある（辺が点で接する）ときと、つないだ多角形の辺がもう交わらないとき
+    /// （ほかの所では、2 つの多角形が同じ位置の点で接するだけのとき）は、つながない（交わりが残らないと、外に出た部分の
+    /// 幅を確かめずに残すため）。外側のループと穴が交われば、ほかの交わる点でつなぎ、その接触は同じ多角形の交わり
+    /// として分ける。
     fn join_at_crossing(&mut self, first: &Edge, second: &Edge) -> bool {
         let segments = ((first.from, first.to), (second.from, second.to));
         if end_on_other(segments.0, segments.1).is_some() {
@@ -444,6 +452,9 @@ impl FaceRegion {
             first.polygon.min(second.polygon),
             first.polygon.max(second.polygon),
         );
+        if find_crossing(&self.polygon_edges(kept, &joined), |_, _| Some(())).is_none() {
+            return false;
+        }
         self.polygons[kept] = joined;
         self.polygons.remove(removed);
         self.added.push(point.uv);

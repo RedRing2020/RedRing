@@ -758,6 +758,22 @@ fn a_hole_crossing_the_outer_loop_widely_is_kept() {
     let mut region = region(&loops, &Plane, &settings).unwrap();
     region.remove_thin_crossings(&Plane, |_| 0.01);
     assert!(!region.crossing_edges().is_empty());
+    assert!(region.has_crossings());
+}
+
+#[test]
+fn a_hole_through_a_corner_of_the_outer_loop_is_not_joined() {
+    // 三角形の穴が、外側のループの角 (0, 0) を通り、下の辺と (5, 0) で交わる。(5, 0) でつなぐと、ほかは同じ位置の
+    // 点で接するだけで交わりが残らず、外に出た三角形 (0, 0)・(5, 0)・(5, −1) の幅を確かめずに残す
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(4, [(0.0, 0.0), (5.0, 5.0), (5.0, -1.0)]),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.has_crossings());
+    assert!(!region.crossing_edges().is_empty());
 }
 
 #[test]
