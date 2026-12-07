@@ -93,6 +93,11 @@ pub fn read_step_file(
     let size = std::fs::metadata(path).map_err(file_error)?.len();
     let limits = geo_step::syntax::Limits::default();
     if size > limits.max_bytes as u64 {
+        tracing::warn!(
+            size,
+            limit = limits.max_bytes,
+            "STEP file exceeds the limit of the file size"
+        );
         return Err(TaskFailure::Failed(ProductShapeError::Step(
             StepImportError::TooLarge,
         )));

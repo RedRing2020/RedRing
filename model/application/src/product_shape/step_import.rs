@@ -49,8 +49,8 @@ pub const OCCURRENCE_NAMES_KEY: &str = "step.occurrence_names";
 /// STEP ファイルを読めない理由
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepImportError {
-    /// ファイルが、構文の段の上限（大きさ・エンティティの数・引数の数・入れ子の深さ・複合のエンティティの部分の
-    /// 数）を超える
+    /// ファイルが、構文の段の上限（大きさ・エンティティの表のメモリの量・入れ子の深さ・複合のエンティティの部分の
+    /// 数）を超える（超えた上限は、ログに出す）
     TooLarge,
     /// 構文の誤り
     Syntax(SyntaxError),
@@ -216,10 +216,12 @@ pub(crate) fn read_step(
     .map_err(|error| match error.kind {
         SyntaxErrorKind::Cancelled => TaskFailure::Cancelled,
         SyntaxErrorKind::TooLarge
-        | SyntaxErrorKind::TooManyEntities
-        | SyntaxErrorKind::TooManyParameters
+        | SyntaxErrorKind::TableTooLarge
         | SyntaxErrorKind::TooDeep
-        | SyntaxErrorKind::TooManyRecords => TaskFailure::Failed(StepImportError::TooLarge),
+        | SyntaxErrorKind::TooManyRecords => {
+            tracing::warn!(limit = ?error.kind, line = error.line, "STEP file exceeds a limit of the syntax");
+            TaskFailure::Failed(StepImportError::TooLarge)
+        }
         _ => TaskFailure::Failed(StepImportError::Syntax(error)),
     })?;
 

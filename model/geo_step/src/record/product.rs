@@ -101,7 +101,7 @@ impl Reader<'_, '_> {
         let mut used = BTreeSet::new();
         for (&id, entity) in &file.entities {
             self.steps.step()?;
-            match entity.records.as_slice() {
+            match entity.records() {
                 [record] => self.product_record(id, record, &index, &mut priorities, &mut used),
                 records => {
                     if self.product_complex(id, records) {
@@ -122,7 +122,7 @@ impl Reader<'_, '_> {
             .values()
             .flat_map(|representation| representation.items.iter().copied())
             .filter_map(|item| {
-                let record = file.entities.get(&item)?.records.first()?;
+                let record = file.entities.get(&item)?.records().first()?;
                 Some((item, at(record, 0).and_then(text)?.to_string()))
             })
             .collect();
@@ -141,11 +141,11 @@ impl Reader<'_, '_> {
         let mut dependent = Vec::new();
         for (&id, entity) in &file.entities {
             self.steps.step()?;
-            let [record] = entity.records.as_slice() else {
+            let [record] = entity.records() else {
                 continue;
             };
             let reference_at = |index: usize| at(record, index).and_then(reference);
-            match record.name.as_str() {
+            match &*record.name {
                 "PRODUCT_DEFINITION_SHAPE" => match reference_at(2) {
                     Some(definition) => {
                         definitions.insert(id, definition);
@@ -199,17 +199,17 @@ impl Reader<'_, '_> {
     ) {
         let file = self.file;
         let malformed = |reader: &mut Self| reader.skip(id, SkipReason::Malformed);
-        match record.name.as_str() {
+        match &*record.name {
             "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
                 // 製品の定義 → 版（`PRODUCT_DEFINITION_FORMATION` など） → 製品
                 let product = at(record, 2)
                     .and_then(reference)
                     .and_then(|formation| file.entities.get(&formation))
-                    .and_then(|formation| formation.records.first())
+                    .and_then(|formation| formation.records().first())
                     .and_then(|formation| at(formation, 2).and_then(reference))
                     .and_then(|product| file.entities.get(&product))
-                    .and_then(|product| product.records.first())
-                    .filter(|product| product.name == "PRODUCT");
+                    .and_then(|product| product.records().first())
+                    .filter(|product| &*product.name == "PRODUCT");
                 let Some(product) = product else {
                     malformed(self);
                     return;
@@ -315,13 +315,8 @@ impl Reader<'_, '_> {
             self.file
                 .entities
                 .get(&id)
-                .and_then(|entity| entity.records.first())
-                .filter(|record| {
-                    matches!(
-                        record.name.as_str(),
-                        "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM"
-                    )
-                })
+                .and_then(|entity| entity.records().first())
+                .filter(|record| matches!(&*record.name, "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM"))
                 .and_then(|record| at(record, 2).and_then(reference))
                 .unwrap_or(id)
         };
@@ -329,8 +324,8 @@ impl Reader<'_, '_> {
             .file
             .entities
             .get(&item)
-            .and_then(|entity| entity.records.first())
-            .filter(|record| record.name == "PRESENTATION_LAYER_ASSIGNMENT")
+            .and_then(|entity| entity.records().first())
+            .filter(|record| &*record.name == "PRESENTATION_LAYER_ASSIGNMENT")
             .and_then(|record| at(record, 2).and_then(references));
         match layer {
             Some(assigned) => assigned.into_iter().map(styled_target).collect(),
@@ -366,7 +361,7 @@ impl Reader<'_, '_> {
             .entities
             .get(&relation)
             .ok_or(SkipReason::MissingReference)?
-            .records;
+            .records();
         let base = part(records, "REPRESENTATION_RELATIONSHIP").ok_or(SkipReason::Malformed)?;
         let with = part(records, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
             .ok_or(SkipReason::Malformed)?;
@@ -381,9 +376,9 @@ impl Reader<'_, '_> {
         let record = file
             .entities
             .get(&transformation)
-            .and_then(|entity| entity.records.first())
+            .and_then(|entity| entity.records().first())
             .ok_or(SkipReason::MissingReference)?;
-        let transformation = match record.name.as_str() {
+        let transformation = match &*record.name {
             "ITEM_DEFINED_TRANSFORMATION" => {
                 let item_1 = reference_at(record, 2)?;
                 let item_2 = reference_at(record, 3)?;
@@ -437,7 +432,7 @@ impl Reader<'_, '_> {
             .file
             .entities
             .get(&representation)
-            .and_then(|entity| entity.records.first())
+            .and_then(|entity| entity.records().first())
             .ok_or(SkipReason::MissingReference)?;
         let context = at(record, 2)
             .and_then(reference)
@@ -463,11 +458,11 @@ impl Reader<'_, '_> {
             .file
             .entities
             .get(&id)
-            .and_then(|entity| entity.records.first())
+            .and_then(|entity| entity.records().first())
         else {
             return;
         };
-        match record.name.as_str() {
+        match &*record.name {
             "COLOUR_RGB" => {
                 if let (Some(red), Some(green), Some(blue)) = (
                     at(record, 1).and_then(real),
@@ -517,7 +512,7 @@ fn collect_references(parameter: &Parameter, targets: &mut Vec<u64>) {
                 collect_references(item, targets);
             }
         }
-        Parameter::Typed { value, .. } => collect_references(value, targets),
+        Parameter::Typed(typed) => collect_references(&typed.value, targets),
         _ => {}
     }
 }
