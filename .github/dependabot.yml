@@ -15,6 +15,12 @@ updates:
       include: "scope"
     # 互換のある更新（マイナー・パッチ）は 1 つの PR にまとめ、PR とレビューの数を抑える
     groups:
+      # egui の一式は、同じ版にそろえないとビルドできないため、版の上がり方によらず 1 つの PR にまとめる
+      # （先に書いたグループが優先される）
+      egui:
+        patterns:
+          - "egui*"
+          - "eframe"
       cargo-minor-and-patch:
         update-types:
           - "minor"
