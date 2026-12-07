@@ -1051,7 +1051,6 @@ dependencies = [
  "bytemuck",
  "ecolor 0.37.0",
  "emath 0.37.0",
- "epaint_default_fonts 0.37.0",
  "font-types",
  "harfrust 0.12.0",
  "log",
@@ -1077,7 +1076,7 @@ dependencies = [
  "bytemuck",
  "ecolor 0.38.0",
  "emath 0.38.0",
- "epaint_default_fonts 0.38.0",
+ "epaint_default_fonts",
  "font-types",
  "harfrust 0.15.0",
  "log",
@@ -1092,12 +1091,6 @@ dependencies = [
  "unicode-segmentation",
  "vello_cpu 0.4.0",
 ]
-
-[[package]]
-name = "epaint_default_fonts"
-version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfc1cc505827f4c23eedc297975a0fd038268d41293f389dd8ff3b574aefab19"
 
 [[package]]
 name = "epaint_default_fonts"
@@ -2015,7 +2008,7 @@ name = "job_manager_app"
 version = "0.1.0"
 dependencies = [
  "eframe",
- "egui 0.37.0",
+ "egui 0.38.0",
  "fontdb",
  "jiff",
  "job_ipc",
@@ -3172,7 +3165,7 @@ version = "0.2.0"
 dependencies = [
  "analysis",
  "bytemuck",
- "egui 0.37.0",
+ "egui 0.38.0",
  "egui-wgpu 0.37.0",
  "egui-winit 0.37.0",
  "egui_extras",
