@@ -10,7 +10,7 @@ license = "MIT"
 # 純粋な数値計算のため、外部クレートに依存しない
 
 [dev-dependencies]
-approx = "0.5"
+approx = "0.7"
 
 [features]
 default = []
