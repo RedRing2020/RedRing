@@ -28,7 +28,7 @@ bytemuck = { version = "1.24", features = ["derive"] }
 egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
 egui_extras = { version = "0.37.0", default-features = false }
 egui-wgpu = "0.37.0"
-egui-winit = "0.37.0"
+egui-winit = "0.38.0"
 fontdb = "0.24"
 rfd = "0.18.0"
 serde = { version = "1.0", features = ["derive"] }

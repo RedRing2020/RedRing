@@ -801,7 +801,7 @@ dependencies = [
  "document-features",
  "egui 0.38.0",
  "egui-wgpu 0.38.0",
- "egui-winit 0.38.0",
+ "egui-winit",
  "egui_glow",
  "glutin",
  "glutin-winit",
@@ -905,30 +905,6 @@ dependencies = [
 
 [[package]]
 name = "egui-winit"
-version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4e449f4c4a2a60c7ccb4ba7fa4078417bfe1f9ddc03b5e05ce75748e33a70de"
-dependencies = [
- "arboard",
- "block2 0.6.2",
- "bytemuck",
- "egui 0.37.0",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-ui-kit 0.3.2",
- "profiling",
- "raw-window-handle",
- "smithay-clipboard",
- "web-time",
- "webbrowser",
- "windows-sys 0.61.2",
- "winit",
-]
-
-[[package]]
-name = "egui-winit"
 version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "716ad746afba4b2d6ce5983692f33289f0b2d262fcf9a6ba08f10a420c0aa8bf"
@@ -944,7 +920,9 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "profiling",
  "raw-window-handle",
+ "smithay-clipboard",
  "web-time",
+ "webbrowser",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -3174,7 +3152,7 @@ dependencies = [
  "bytemuck",
  "egui 0.37.0",
  "egui-wgpu 0.37.0",
- "egui-winit 0.37.0",
+ "egui-winit",
  "egui_extras",
  "fontdb",
  "logging_foundation",
