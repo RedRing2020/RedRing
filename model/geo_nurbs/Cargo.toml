@@ -17,7 +17,7 @@ geo_contracts = { path = "../geo_contracts" }
 geo_core = { path = "../geo_core" }
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7.0"
 
 [lints]
 workspace = true
