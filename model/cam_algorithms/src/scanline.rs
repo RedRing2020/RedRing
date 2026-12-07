@@ -180,27 +180,6 @@ const ESTIMATE_MAX_SAMPLES: f64 = 200_000.0;
 /// X の数で見積もるときに、工具が形状に接触するかを確かめる、走査ライン 1 本あたりの X の数
 const ESTIMATE_CONTACT_PROBES: usize = 1024;
 
-/// 範囲 `region` のスキャン加工のパスの点の数を、工具の半径 `radius` の間隔で走査ラインの上に置く X の数で粗く
-/// 見積もる（形状を見ない。走査ラインを抜き出して数え、全体の走査ラインの数との割合で掛け戻す）
-///
-/// 工具が形状に接触しない所の X も数え、トレランスに収めるために足す点は数えない。
-///
-/// # Errors
-///
-/// 範囲が空の場合。
-pub(crate) fn coarse_scanline_points(
-    params: &ScanlineParams,
-    region: &ScanRegion,
-    radius: f64,
-) -> Result<u64, CamSolverError> {
-    let (sampled, scale) = sample_lines(params, region)?;
-    let xs: f64 = sampled
-        .iter()
-        .map(|&(_, x_min, x_max)| line_xs(x_min, x_max, radius))
-        .sum();
-    Ok((xs * scale) as u64)
-}
-
 /// 走査線の向きの座標の逆オフセット形状 `cutter` の、範囲 `region` のスキャン加工のパスの点の数を、トレランス
 /// `tolerance` で見積もる
 ///

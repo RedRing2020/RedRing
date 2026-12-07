@@ -4,7 +4,6 @@ use std::ops::RangeInclusive;
 
 use super::product_shapes::product_mesh_list;
 use super::{AppState, SnapshotShadedColorSettings};
-use crate::machining_conditions_messages::resolve_machining_conditions_text;
 use crate::machining_conditions_ui::OperationStatus;
 use render::mesh_list::MeshListItem;
 use render::vertex_3d::{MeshVertex, convert_vertex_data_to_mesh_vertices};
@@ -12,13 +11,10 @@ use stage::MeshStage;
 use viewmodel::cutting_animation::{CuttingAnimation, DeviationClass, StockBlockMesh};
 use viewmodel::cutting_simulation_session::SequenceSubmissionError;
 use viewmodel::cutting_simulation_session::{
-    CuttingSimulationSessionError, LargeToolpath, RedoOutcome, SequenceOutcome, StopOutcome,
-    SubmissionKind, SubmitOutcome,
+    CuttingSimulationSessionError, RedoOutcome, StopOutcome, SubmissionKind, SubmitOutcome,
 };
-use viewmodel::failure_message_mapper::{cutting_simulation_failure_message, format_gb};
+use viewmodel::failure_message_mapper::cutting_simulation_failure_message;
 use viewmodel::mesh_converter::WireframeVertex;
-use viewmodel::message_catalog::UiLocale;
-use winit::window::Window;
 
 /// 取り込んだ直後のコマ送りで、ツールパスの全長を分ける数
 const FRAME_STEP_DIVISIONS: f64 = 100.0;
@@ -28,46 +24,6 @@ const STOCK_BLOCK_KEYS: RangeInclusive<u64> = (1 << 63)..=u64::MAX;
 
 /// 素材の面の分類の、キーの中の位置（分類ごとのキーは続いた範囲になる）
 const CLASS_SHIFT: u32 = 60;
-
-/// ツールパスが大きくなる工程 `large` を出して、計算するかを確かめる（計算するなら `true`）
-fn confirm_large_toolpaths(window: &Window, locale: UiLocale, large: &[LargeToolpath]) -> bool {
-    let text = |key, args: &[(&str, String)]| resolve_machining_conditions_text(locale, key, args);
-    let operations = large
-        .iter()
-        .map(|item| {
-            text(
-                if item.near_limit {
-                    "conditions.confirm.large_toolpath_item_near_limit"
-                } else {
-                    "conditions.confirm.large_toolpath_item"
-                },
-                &[
-                    ("position", item.position.to_string()),
-                    ("operation", item.operation.clone()),
-                    ("gb", format_gb(item.memory_gb)),
-                ],
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    // ボタンは OS の標準の「OK・キャンセル」（Windows の標準の画面は、ボタンの名前を変えられないため）
-    let answer = rfd::MessageDialog::new()
-        .set_parent(window)
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title(crate::app::APP_TITLE)
-        .set_description(text(
-            "conditions.confirm.large_toolpath",
-            &[("operations", operations)],
-        ))
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show();
-    tracing::info!(
-        ?large,
-        ?answer,
-        "Asked whether to calculate large toolpaths"
-    );
-    answer == rfd::MessageDialogResult::Ok
-}
 
 /// 素材の面の分類の、キーの中の番号
 fn class_index(class: DeviationClass) -> u64 {
@@ -101,82 +57,13 @@ fn stock_class_color(colors: &SnapshotShadedColorSettings, class: DeviationClass
     }
 }
 
-/// ツールパスの大きさを見積もっている間に頼まれた計算
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PendingSubmission {
-    /// 選んだ工程の計算
-    Operation,
-    /// 選んだ工程の再計算
-    Redo,
-    /// 手順のすべての工程の計算
-    Sequence,
-}
-
 impl AppState {
-    /// ツールパスの大きさを見積もり終えるのを待ってから、計算 `submission` をもう一度頼む（待つ間は画面を止めない）
-    fn wait_for_estimate(&mut self, submission: PendingSubmission) {
-        tracing::info!(
-            ?submission,
-            "Estimating the toolpath size before the calculation"
-        );
-        self.pending_submission = Some(submission);
-        // 全工程を計算で工程ごとに見積もるときも、見積もっていることは続けて出さない
-        if !matches!(
-            self.notice,
-            crate::help_ui::Notice::Operation(OperationStatus::Estimating)
-        ) {
-            self.set_operation_status(OperationStatus::Estimating);
-        }
-    }
-
-    /// ツールパスの大きさを見積もり終えたら、見積もっている間に頼まれた計算をもう一度頼む（条件の編集のダイアログを
-    /// 開いている間は頼まない。キャンセルしたら頼み、条件を変えて適用したら頼まない）
-    pub(crate) fn resume_pending_submission(&mut self) {
-        let Some(submission) = self.pending_submission else {
-            return;
-        };
-        if self.is_condition_dialog_open() {
-            return;
-        }
-        // 頼まれた計算の工程の、今の改訂の見積もりだけを待つ（やめた工程・前の条件の見積もりは待たない）
-        let operations: Vec<_> = match submission {
-            PendingSubmission::Operation | PendingSubmission::Redo => {
-                vec![self.document.selected_operation()]
-            }
-            PendingSubmission::Sequence => self
-                .document
-                .operations()
-                .into_iter()
-                .map(|item| item.id)
-                .collect(),
-        };
-        if self
-            .cutting_simulation
-            .estimating(&self.document, &operations)
-        {
-            return;
-        }
-        self.pending_submission = None;
-        let submitted = match submission {
-            PendingSubmission::Operation => self.submit_cutting_simulation(),
-            PendingSubmission::Redo => self.redo_cutting_simulation(),
-            PendingSubmission::Sequence => self.submit_sequence(),
-        };
-        if submitted {
-            // 投入した計算の状態を、すぐに読み直す
-            self.job_status_read_at = None;
-        }
-    }
-
     /// 加工手順の加工の対象で、選んだ加工工程を投入する（実行しない。今の条件の計算が計算待ち・計算中・計算済みなら
     /// 投入しない。今の条件の CL があれば、切削シミュレーションだけ）
     ///
     /// 投入できたかを返す。
     pub(crate) fn submit_cutting_simulation(&mut self) -> bool {
-        let (window, locale) = (&self.window, self.ui_locale);
-        let kind = match self.cutting_simulation.submit(&self.document, |large| {
-            confirm_large_toolpaths(window, locale, large)
-        }) {
+        let kind = match self.cutting_simulation.submit(&self.document) {
             Ok(SubmitOutcome::Submitted(kind)) => Ok(kind),
             Ok(SubmitOutcome::AlreadyCalculated) => {
                 // 押した後に読んだ状態が、計算待ち・計算中・計算済みだった（ボタンは最後に読んだ状態で決めるため）
@@ -186,14 +73,6 @@ impl AppState {
                 self.set_operation_status(OperationStatus::AlreadyCalculated);
                 // 押したときに読んだ状態を、すぐ表とボタンに出す
                 self.job_status_read_at = None;
-                return false;
-            }
-            Ok(SubmitOutcome::Declined) => {
-                self.set_operation_status(OperationStatus::LargeToolpathDeclined);
-                return false;
-            }
-            Ok(SubmitOutcome::Estimating) => {
-                self.wait_for_estimate(PendingSubmission::Operation);
                 return false;
             }
             Err(error) => Err(error),
@@ -221,18 +100,7 @@ impl AppState {
     ///
     /// 投入できたかを返す。
     pub(crate) fn redo_cutting_simulation(&mut self) -> bool {
-        let (window, locale) = (&self.window, self.ui_locale);
-        let result = match self.cutting_simulation.redo(&mut self.document, |large| {
-            confirm_large_toolpaths(window, locale, large)
-        }) {
-            Ok(RedoOutcome::Declined) => {
-                self.set_operation_status(OperationStatus::LargeToolpathDeclined);
-                return false;
-            }
-            Ok(RedoOutcome::Estimating) => {
-                self.wait_for_estimate(PendingSubmission::Redo);
-                return false;
-            }
+        let result = match self.cutting_simulation.redo(&mut self.document) {
             Ok(RedoOutcome::Waiting) => {
                 // 押した後に読んだ状態が計算待ちだった（ボタンは最後に読んだ状態で決めるため）
                 tracing::info!("The machining operation is already waiting for the calculation");
@@ -259,21 +127,8 @@ impl AppState {
 
     /// 加工手順のすべての加工工程を投入する（実行しない）。1 つでも投入できたかを返す
     pub(crate) fn submit_sequence(&mut self) -> bool {
-        let (window, locale) = (&self.window, self.ui_locale);
-        match self
-            .cutting_simulation
-            .submit_sequence(&self.document, |large| {
-                confirm_large_toolpaths(window, locale, large)
-            }) {
-            Ok(SequenceOutcome::Declined) => {
-                self.set_operation_status(OperationStatus::LargeToolpathDeclined);
-                false
-            }
-            Ok(SequenceOutcome::Estimating) => {
-                self.wait_for_estimate(PendingSubmission::Sequence);
-                false
-            }
-            Ok(SequenceOutcome::Submitted(submission)) => {
+        match self.cutting_simulation.submit_sequence(&self.document) {
+            Ok(submission) => {
                 tracing::info!(
                     submitted = submission.submitted,
                     simulation_only = submission.simulation_only,

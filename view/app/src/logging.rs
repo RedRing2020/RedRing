@@ -16,8 +16,8 @@ const LOG_FILE_NAME: &str = "redring.log";
 
 /// デフォルトのログフィルタ設定
 ///
-/// wgpu/Vulkan関連は警告のみ、フレーム高頻度層はwarnで抑制。計算の前の確かめ（ツールパスの大きさの見積もりと
-/// かかった時間）は `application=info` で残す。
+/// wgpu/Vulkan関連は警告のみ、フレーム高頻度層はwarnで抑制。アプリの処理の記録（STEP の読み込みで飛ばした・直した
+/// 要素、取り除いた CL など）は `application=info` で残す。
 /// 必要時は RUST_LOG で明示的に詳細化する。
 const DEFAULT_LOG_FILTER: &str = "warn,\
     wgpu=warn,wgpu_hal=warn,wgpu_core=warn,naga=warn,\

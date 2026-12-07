@@ -17,24 +17,21 @@ mod tests;
 /// 逆オフセット形状の表示用の三角形と、その種類
 pub use cam_algorithms::{InverseOffsetPart, InverseOffsetPartKind};
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use cam_algorithms::{
     CamSolverError, CamSolverInput, InverseOffsetShape, ScanlineInputError, SolverGeometry,
-    build_inverse_offset_shape, estimate_toolpath_points,
+    build_inverse_offset_shape,
 };
 use cam_core::{CoordinateFrame, LengthUnit, StockMargins};
 use cam_entity::{MachiningOperation, MachiningSequence};
 use cam_sim::{
     CuttingSimulationInput, CuttingSimulationInputError, SnapshotInterval,
-    cutting_simulation_input_errors, stock_around_product, toolpath_memory_bytes,
+    cutting_simulation_input_errors, stock_around_product,
 };
 /// 軸に平行な直方体の型（素材の形に使う）
 pub use geo_algorithms::Aabb3D;
 use geo_algorithms::TessellationLimits;
 use job_domain::{CamJobSource, CamJobStatus};
-/// ツールパスの大きさの、計算の前に確かめる目安と上限
-pub use job_ipc::ToolpathLimits;
 /// 計算の失敗の理由と、その種類
 pub use job_ipc::{JobFailure, JobFailureReason};
 
@@ -331,8 +328,6 @@ pub enum CamSimulationWorkflowError {
     JobStore(String),
     /// 加工工程の今の条件の CL を、空間モデルに取り込んでいない
     NoCurrentImportedToolpath,
-    /// 見積もったツールパスが、ツールパス生成のメモリの上限を超える
-    ToolpathTooLarge(ToolpathEstimate),
 }
 
 impl fmt::Display for CamSimulationWorkflowError {
@@ -376,11 +371,6 @@ impl fmt::Display for CamSimulationWorkflowError {
             Self::NoCurrentImportedToolpath => {
                 write!(f, "no imported toolpath of the current conditions")
             }
-            Self::ToolpathTooLarge(estimate) => write!(
-                f,
-                "the estimated toolpath ({} points, {} bytes) exceeds the memory limit",
-                estimate.points, estimate.memory_bytes
-            ),
         }
     }
 }
@@ -559,76 +549,6 @@ impl CamSimulationWorkflow {
         results
     }
 
-    /// ツールパスの大きさの、計算の前に確かめる目安と上限（ジョブマネージャーが、起動のときに設定から決めたもの。
-    /// 動いていなければ起動して問い合わせる）
-    ///
-    /// # Errors
-    ///
-    /// ジョブマネージャーに問い合わせられない場合。
-    pub fn toolpath_limits(&self) -> Result<ToolpathLimits, CamSimulationWorkflowError> {
-        self.jobs.toolpath_limits()
-    }
-
-    /// 保管先 `sequences` の加工手順 `sequence_id` の加工工程 `operation_id` のツールパスの大きさを、計算を始める前に
-    /// 別のスレッドで見積もり始める（待たない。見積もりは [`ToolpathSizeEstimation::size`] で受け取る）
-    ///
-    /// 計算の入力は、このスレッドで組み立てて確かめる。見積もりは、形状を三角形に分けず、逆オフセット形状も作らない
-    /// 粗い見積もりとする（桁が合う程度。外れて大きくなるツールパスは、計算が点を作り始める前に数えて止める）。
-    ///
-    /// # Errors
-    ///
-    /// 投入前の確認（[`Self::check_operation`]）の誤り。
-    pub fn estimate_toolpath_size(
-        shapes: &ProductShapeStore,
-        sequences: &MachiningSequenceStore,
-        sequence_id: MachiningSequenceId,
-        operation_id: MachiningOperationId,
-    ) -> Result<ToolpathSizeEstimation, CamSimulationWorkflowError> {
-        let (request, _) = resolve_operation_request(shapes, sequences, sequence_id, operation_id)?;
-        let points = Arc::new(Mutex::new(None));
-        let estimated = Arc::clone(&points);
-        let estimate = move || {
-            let started = std::time::Instant::now();
-            // 見積もりの途中で panic しても、見積もれなかったとして結果を残す（見積もり中のままにしない）
-            let estimated_points = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                estimate_toolpath_points(&request.solver_input)
-            }));
-            let result = match estimated_points {
-                Err(_) => {
-                    tracing::warn!(
-                        "The toolpath size estimate panicked, calculating without asking"
-                    );
-                    None
-                }
-                Ok(Ok(points)) => {
-                    tracing::info!(
-                        points,
-                        memory_bytes = toolpath_memory_bytes(points),
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        "Estimated the toolpath size before the calculation"
-                    );
-                    Some(points)
-                }
-                Ok(Err(error)) => {
-                    tracing::warn!(
-                        "Cannot estimate the toolpath size, calculating without asking: {error}"
-                    );
-                    None
-                }
-            };
-            *estimated.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
-        };
-        if let Err(error) = std::thread::Builder::new()
-            .name("toolpath-estimate".to_string())
-            .spawn(estimate)
-        {
-            // スレッドを作れなければ、見積もらずに計算してよいとする（計算すれば、計算の失敗として理由が分かる）
-            tracing::warn!("Cannot start a thread to estimate the toolpath size: {error}");
-            *points.lock().unwrap_or_else(PoisonError::into_inner) = Some(None);
-        }
-        Ok(ToolpathSizeEstimation { points })
-    }
-
     /// 保管先 `sequences` の加工手順 `sequence_id` の加工工程 `operation_id` から、投入したときのツールパス生成と同じ逆オフセット形状を
     /// 作り、角度 `angle_step`（ラジアン）のきざみで種類ごとの表示用の三角形にする
     ///
@@ -726,28 +646,6 @@ impl CamSimulationWorkflow {
         }
         let submission_id = self.jobs.submit(segments)?;
         Ok(CamSimulationSubmission { submission_id })
-    }
-
-    /// [`Self::submit_operations`] で `operations` を投入するときに、ツールパス生成から計算する工程（加工の順。前の
-    /// 区間から一緒に置く工程を含む。計算の状態は、ジョブマネージャーに今問い合わせる）
-    ///
-    /// # Errors
-    ///
-    /// 保管していない加工手順・加工手順にない加工工程の場合、CL を今の条件の CL にする工程が今の条件の CL を
-    /// 取り込んでいない場合、ジョブマネージャーがない・状態を読めない場合。
-    pub fn operations_to_solve(
-        &mut self,
-        sequences: &MachiningSequenceStore,
-        toolpaths: &ImportedToolpathStore,
-        sequence_id: MachiningSequenceId,
-        operations: &[(MachiningOperationId, SegmentToolpathSource)],
-    ) -> Result<Vec<MachiningOperationId>, CamSimulationWorkflowError> {
-        Ok(self
-            .plan_segments(sequences, toolpaths, sequence_id, operations)?
-            .into_iter()
-            .filter(|planned| planned.toolpath == PlannedToolpath::Solve)
-            .map(|planned| planned.operation_id)
-            .collect())
     }
 
     /// [`Self::submit_operations`] で置く区間（加工の順）を、計算の状態をジョブマネージャーに今問い合わせて決める
@@ -1519,100 +1417,6 @@ fn is_active(status: CamJobStatus) -> bool {
 fn can_finish(job: &SimulationJob) -> bool {
     let ended = |status| matches!(status, CamJobStatus::Failed | CamJobStatus::Canceled);
     !ended(job.status) && !ended(job.toolpath_status)
-}
-
-/// 計算を始める前に見積もったツールパスの大きさ（桁が合う程度）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ToolpathEstimate {
-    /// パスの点の数
-    pub points: u64,
-    /// 生成に使うメモリ（バイト）
-    pub memory_bytes: u64,
-    /// ツールパス生成に使ってよいメモリの上限（バイト）
-    pub limit_bytes: u64,
-}
-
-impl ToolpathEstimate {
-    /// 生成に使うメモリ（GB）
-    pub fn memory_gb(&self) -> f64 {
-        self.memory_bytes as f64 / 1e9
-    }
-
-    /// 生成に使うメモリが、メモリの上限に近いか（上限の 8 割以上。見積もりの幅のため、計算しても途中で上限を
-    /// 超えて止まることがある）
-    pub fn is_near_limit(&self) -> bool {
-        self.memory_bytes >= self.limit_bytes / 10 * 8
-    }
-}
-
-/// 別のスレッドで見積もっている、計算を始める前のツールパスの大きさ
-/// （[`CamSimulationWorkflow::estimate_toolpath_size`]）
-#[derive(Debug)]
-pub struct ToolpathSizeEstimation {
-    /// 見積もったパスの点の数（見積もっている間は `None`。見積もれなければ `Some(None)`）
-    points: Arc<Mutex<Option<Option<u64>>>>,
-}
-
-impl ToolpathSizeEstimation {
-    /// 見積もり終えたか
-    pub fn is_finished(&self) -> bool {
-        self.points
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
-    }
-
-    /// 見積もり終えていれば、確かめる目安と上限 `limits`（[`CamSimulationWorkflow::toolpath_limits`]）で、確かめずに
-    /// 計算してよいか・確かめてから計算するか（見積もっている間は `None`）
-    ///
-    /// 見積もれなかったときは、確かめずに計算してよいとする（計算すれば、計算の失敗として理由が分かる）。
-    ///
-    /// # Errors
-    ///
-    /// 見積もったツールパスがメモリの上限を超える場合。
-    pub fn size(
-        &self,
-        limits: ToolpathLimits,
-    ) -> Option<Result<ToolpathSize, CamSimulationWorkflowError>> {
-        let points = *self.points.lock().unwrap_or_else(PoisonError::into_inner);
-        points.map(|points| {
-            points.map_or(Ok(ToolpathSize::Normal), |points| {
-                toolpath_size(points, limits)
-            })
-        })
-    }
-}
-
-/// 見積もったツールパスの大きさで決める、計算の始め方
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolpathSize {
-    /// 確かめずに計算してよい
-    Normal,
-    /// 確かめる目安を超えるため、確かめてから計算する
-    Large(ToolpathEstimate),
-}
-
-/// 点 `points` 個のツールパスの、確かめる目安とメモリの上限 `limits` での計算の始め方
-///
-/// # Errors
-///
-/// メモリの見積もりがツールパス生成のメモリの上限を超える場合。
-fn toolpath_size(
-    points: u64,
-    limits: ToolpathLimits,
-) -> Result<ToolpathSize, CamSimulationWorkflowError> {
-    let estimate = ToolpathEstimate {
-        points,
-        memory_bytes: toolpath_memory_bytes(points),
-        limit_bytes: limits.limit_bytes,
-    };
-    if estimate.memory_bytes > limits.limit_bytes {
-        Err(CamSimulationWorkflowError::ToolpathTooLarge(estimate))
-    } else if estimate.memory_bytes >= limits.confirm_bytes {
-        Ok(ToolpathSize::Large(estimate))
-    } else {
-        Ok(ToolpathSize::Normal)
-    }
 }
 
 /// 保管先 `sequences` の加工手順 `sequence_id` の加工工程 `operation_id` から、ツールパス生成から切削シミュレーション

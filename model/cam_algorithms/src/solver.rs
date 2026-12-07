@@ -21,7 +21,7 @@ use crate::inverse_offset::{CutterShape, MeshTriangles};
 use crate::inverse_offset_shape::InverseOffsetShape;
 use crate::process_template::{TemplateFailure, validate_rectangle_boundary};
 use crate::scan_frame::{ScanFrame, ScanRegion};
-use crate::scanline::{coarse_scanline_points, generate_scanline_toolpath};
+use crate::scanline::generate_scanline_toolpath;
 
 /// solver の失敗分類。
 ///
@@ -305,50 +305,6 @@ fn solve(
         checkpoints,
         progress,
     )
-}
-
-/// 計算を始める前に、入力契約から生成するツールパスの点の数を粗く見積もる（桁が合う程度）
-///
-/// 形状を三角形に分けず、逆オフセット形状も作らない。形状の境界ボックス（曲面は制御点を包む箱）と加工範囲から、
-/// 生成と同じ走査ラインの範囲を決め、走査ラインの数 × 1 本あたりの X の数（工具の半径の間隔）を数える。工具が形状に
-/// 接触しない所の X も数え、トレランスに収めるために足す点は数えない。
-///
-/// # Errors
-///
-/// 入力の誤り、未対応の工具、範囲が空の場合。
-pub fn estimate_toolpath_points(input: &CamSolverInput) -> Result<u64, CamSolverError> {
-    input.validate()?;
-    let OperationSpec::Scanline(params) = input.operation;
-    let frame = ScanFrame::from_degrees(params.angle_degrees);
-    let aabb = input
-        .geometry
-        .aabb()
-        .ok_or_else(|| invalid("geometry must have an extent"))?;
-    let (min, max) = (aabb.min(), aabb.max());
-    let work_bounds = ([min.x(), min.y()], [max.x(), max.y()]);
-    let radius = input.tool.radius();
-    let region = machining_region(
-        (scan_bounds(work_bounds, frame), radius),
-        work_bounds,
-        frame,
-        input.boundary,
-        params.tool_range,
-    )?;
-    coarse_scanline_points(&params, &region, radius)
-}
-
-/// 加工の座標の XY 範囲 `bounds` を走査線の向きの座標 `frame` へ回した長方形を囲む、その座標の XY 範囲
-fn scan_bounds((min, max): XyBounds, frame: ScanFrame) -> XyBounds {
-    let corners = rectangle_corners(min, max, frame);
-    corners
-        .iter()
-        .skip(1)
-        .fold((corners[0], corners[0]), |(lo, hi), c| {
-            (
-                [lo[0].min(c[0]), lo[1].min(c[1])],
-                [hi[0].max(c[0]), hi[1].max(c[1])],
-            )
-        })
 }
 
 /// 入力を確かめ、ツールパス生成と同じ形状と工具で逆オフセット形状を作る（加工の座標。走査線の角度によらない）
