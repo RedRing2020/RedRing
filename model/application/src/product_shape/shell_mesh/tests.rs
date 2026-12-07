@@ -1,11 +1,12 @@
 use std::collections::HashMap;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use super::*;
 use crate::product_shape::test_fixtures::{
-    BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep, extruded_arch_brep,
-    extruded_ellipse_brep, plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
-    sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
+    BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep,
+    disk_with_near_hole_brep, extruded_arch_brep, extruded_ellipse_brep, plate_with_hole_brep,
+    seamed_sphere_brep, sliver_face_brep, sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep,
+    torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -334,6 +335,37 @@ fn a_thin_crossing_is_removed_within_the_tolerance_of_its_own_edges() {
 }
 
 #[test]
+fn an_edge_is_not_divided_again_finer_than_its_own_tolerance() {
+    // 外側の円（半径 10）を許容弦誤差 0.05 で分けた弦は、真ん中で円から約 0.048 内に入り、そこへ隙間 0.01 で近づく
+    // 穴の円と交わる
+    let chord_tolerance: f64 = 0.05;
+    let step = TAU / (TAU / (2.0 * (1.0 - chord_tolerance / 10.0).acos())).ceil();
+    let disk = |gap: f64, outer_tolerance: f64| {
+        triangulate_brep(
+            &disk_with_near_hole_brep(step / 2.0, gap, outer_tolerance),
+            chord_tolerance,
+        )
+    };
+    // 面の三角形の頂点のうち、外側の円の上の点の数
+    let outer_points = |mesh: &ShellMesh| {
+        let face = mesh.face_within_tolerance(0).unwrap();
+        face.vertices
+            .iter()
+            .filter(|&&index| {
+                (mesh.points[index as usize].distance_to(Point3D::origin()) - 10.0).abs() < 1.0e-9
+            })
+            .count()
+    };
+    // 穴が離れていて交わらない面の、外側の円の点の数（初めに分けた点）
+    let divided_once = outer_points(&disk(2.0, chord_tolerance));
+    // 外側の円の稜線の許容誤差（0.05）が、半分にした許容弦誤差（0.025）より大きいので、分け直さない。穴のうち外側の
+    // ループの外に出た細い部分を捨てて、三角形に分ける
+    assert_eq!(outer_points(&disk(0.01, chord_tolerance)), divided_once);
+    // 稜線の許容誤差が小さければ、分け直して交わりをなくす
+    assert!(outer_points(&disk(0.01, 1.0e-6)) > divided_once);
+}
+
+#[test]
 fn a_face_whose_loop_has_no_area_has_no_triangles() {
     // 2 本の直線の稜線は、点に分けると両端だけになり、弦が重なる（面積のないループ）
     let mesh = triangulate_brep(&sliver_face_brep(), 0.01);
@@ -484,4 +516,47 @@ fn a_point_exactly_on_the_pole_gets_its_other_side_before_the_points_beyond() {
             (2, 0.5 + PI, PI - (pole + 0.2)),
         ]
     );
+}
+
+#[test]
+fn a_point_on_the_pole_inside_an_edge_becomes_a_pole_line() {
+    // 南極を通る経線の稜線の、途中の点が極にちょうど重なり、パラメータ曲線は、極の点に前の側の u（π）を与え、極の
+    // 先の点を u = 2π で返す
+    let pole = -std::f64::consts::FRAC_PI_2;
+    let at = |vertex: usize, u: f64, v: f64| LoopPoint {
+        vertex,
+        uv: Point2D::new(u, v),
+        point: Point3D::new(0.0, 0.0, 0.0),
+    };
+    let points = [
+        at(0, PI, pole + 0.4),
+        at(1, PI, pole + 0.2),
+        at(2, PI, pole),
+        at(3, TAU, pole + 0.2),
+        at(4, TAU, pole + 0.4),
+    ];
+    let uv: Vec<(usize, f64, f64)> = pole_lines_inside_use(&points, &[pole, -pole])
+        .iter()
+        .map(|point| (point.vertex, point.uv.x(), point.uv.y()))
+        .collect();
+    // 極の点は、極の線の上の、前の点の u と次の点の u の 2 点（同じ頂点）になる
+    assert_eq!(
+        uv,
+        vec![
+            (0, PI, pole + 0.4),
+            (1, PI, pole + 0.2),
+            (2, PI, pole),
+            (2, TAU, pole),
+            (3, TAU, pole + 0.2),
+            (4, TAU, pole + 0.4),
+        ]
+    );
+    // 極を通っても u が変わらなければ（極を越えて v が続くパラメータ曲線。前と次の点の u が丸め誤差だけ違っても）、
+    // 極の点はそのまま
+    let straight = [
+        at(0, 0.5, pole + 0.2),
+        at(1, 0.5, pole + 1.0e-14),
+        at(2, 0.5 + f64::EPSILON, pole - 0.2),
+    ];
+    assert_eq!(pole_lines_inside_use(&straight, &[pole]), straight.to_vec());
 }

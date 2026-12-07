@@ -56,6 +56,58 @@ fn triangulation_scale(
 /// 細い交わりの部分の幅を求めるときに、法線と 3 次元の点を測る点の数の上限
 const MAX_WIDTH_SAMPLES: usize = 100_000;
 
+/// 同じ境界の頂点の 2 つの (u, v) を、同じ位置とみなす三角形分割の座標の差の上限（u・v のそれぞれ。格子の刻みが 1）
+const SAME_VERTEX_POSITION_TOLERANCE: f64 = 1.0e-9;
+
+/// 範囲の多角形 `polygons` の、同じ境界の頂点の点のうち、三角形分割の座標（倍率 `scale`）で
+/// [`SAME_VERTEX_POSITION_TOLERANCE`] 以内の違う (u, v) にある点を、その頂点の先に出た点の (u, v) にそろえる
+///
+/// ループが同じ頂点を 2 回通る面（穴の角に、小さな四角の穴が頂点で接する形など）では、頂点の (u, v) を、その頂点
+/// から始まる 2 つの稜線の使用のパラメータ曲線で別々に求めるので、丸め誤差だけ違う。違う位置のままでは、その頂点に
+/// 集まる辺が、端の点を共有せずに交わるか接する。周期の分だけ違う点（継ぎ目の左右）と、極の線の上で u の違う点は、
+/// 離れているのでそろえない。そろえて同じ点が続けば、1 つにする。
+fn same_vertex_positions(
+    polygons: Vec<Vec<RegionPoint>>,
+    scale: (f64, f64),
+) -> Vec<Vec<RegionPoint>> {
+    let position = |uv: Point2D<f64>| {
+        (
+            super::triangulation_coordinate(uv.x(), scale.0),
+            super::triangulation_coordinate(uv.y(), scale.1),
+        )
+    };
+    // 頂点ごとの、先に出た点の (u, v)（違う位置ごとに 1 つ）
+    let mut seen: HashMap<usize, Vec<Point2D<f64>>> = HashMap::new();
+    polygons
+        .into_iter()
+        .map(|polygon| {
+            let polygon = polygon
+                .into_iter()
+                .map(|point| {
+                    let FaceVertex::Boundary(vertex) = point.vertex else {
+                        return point;
+                    };
+                    let positions = seen.entry(vertex).or_default();
+                    let (a, b) = position(point.uv);
+                    let same = positions.iter().copied().find(|&uv| {
+                        let (c, d) = position(uv);
+                        (a - c).abs() <= SAME_VERTEX_POSITION_TOLERANCE
+                            && (b - d).abs() <= SAME_VERTEX_POSITION_TOLERANCE
+                    });
+                    match same {
+                        Some(uv) => RegionPoint { uv, ..point },
+                        None => {
+                            positions.push(point.uv);
+                            point
+                        }
+                    }
+                })
+                .collect();
+            without_repeats(polygon)
+        })
+        .collect()
+}
+
 /// 範囲の多角形の点
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct RegionPoint {
@@ -141,6 +193,7 @@ impl FaceRegion {
             // 刻みが小さすぎて、逆数が有限の値にならない
             return Err(FaceTriangulationError::Evaluation);
         }
+        let polygons = same_vertex_positions(polygons, scale);
         let boundary_points = loops
             .iter()
             .flatten()
@@ -189,9 +242,12 @@ impl FaceRegion {
     /// - 片方が逆の向きか面積がなければ、面の外に出た部分なので、平均の幅（3 次元の面積の 2 倍を周の長さで割った
     ///   値）が、交わる 2 本の辺の端の点（4 点）を `max_width` に渡して得る上限以下なら捨てる
     ///
-    /// 交わる点は、足した点として、残す部分に入れる。幅が広い・交わる点が決まらない（辺が平行）交わりと、違う
-    /// 多角形の辺の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てる部分の中でまだ辺が交わる
-    /// 交わりは、ほかの交わりで多角形を分けた後に確かめ直し、そのときも中で交われば残す。捨てた部分の境界の点は、
+    /// 外側のループと穴のループが、稜線の許容誤差の中で近づいて交わる所は、向きの違う 2 つの多角形を交わる点で 1 つに
+    /// つなぎ（[`FaceRegion::join_at_crossing`]）、残りの交わりを同じ多角形の交わりとして分ける。
+    ///
+    /// 交わる点は、足した点として、残す部分に入れる。幅が広い・交わる点が決まらない（辺が平行）交わりと、向きの
+    /// 同じ多角形（穴どうし）の辺の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てる部分の
+    /// 中でまだ辺が交わる交わりは、ほかの交わりで多角形を分けた後に確かめ直し、そのときも中で交われば残す。捨てた部分の境界の点は、
     /// この面の三角形の頂点にならない（隣の面とは、捨てた部分の幅の程度で離れる）。
     pub fn remove_thin_crossings(
         &mut self,
@@ -204,20 +260,32 @@ impl FaceRegion {
         let mut splits = 0;
         loop {
             let edges = self.edges();
+            let areas: Vec<f64> = self
+                .polygons
+                .iter()
+                .map(|polygon| self.signed_area(polygon))
+                .collect();
             let found = find_crossing(&edges, |first, second| {
                 let (first, second) = (first.min(second), first.max(second));
                 let pair = [edges[first].vertices, edges[second].vertices];
                 // 多角形の点の並びが変わっても、同じ 2 本の辺の組は同じ組とする
                 let key = [pair[0].min(pair[1]), pair[0].max(pair[1])];
-                (edges[first].polygon == edges[second].polygon && !kept.contains(&key))
-                    .then_some((first, second, pair, key))
+                let polygons = (edges[first].polygon, edges[second].polygon);
+                let handled =
+                    polygons.0 == polygons.1 || areas[polygons.0] * areas[polygons.1] < 0.0;
+                (handled && !kept.contains(&key)).then_some((first, second, pair, key))
             });
             let Some((first, second, pair, key)) = found else {
                 return;
             };
             let [[a, b], [c, d]] = pair;
             let max_width = max_width([a, b, c, d]);
-            if self.split_at_crossing(&edges[first], &edges[second], surface, max_width) {
+            let changed = if edges[first].polygon == edges[second].polygon {
+                self.split_at_crossing(&edges[first], &edges[second], surface, max_width)
+            } else {
+                self.join_at_crossing(&edges[first], &edges[second])
+            };
+            if changed {
                 // 形が変わったので、分けなかった組も確かめ直す（捨てる部分の中の交わりを分けた後は、捨てられる
                 // ことがある）
                 kept.clear();
@@ -311,6 +379,58 @@ impl FaceRegion {
                 self.polygons[first.polygon] = rest;
             }
         }
+        if matches!(point.vertex, FaceVertex::Added(_)) {
+            self.added.push(point.uv);
+        }
+        true
+    }
+
+    /// 向きの違う 2 つの多角形の辺 `first` と `second` の交わる点で、2 つの多角形を 1 つにつなぐ（つないだか）
+    ///
+    /// 交わる点から `first` の多角形を 1 周して交わる点に戻り、続けて `second` の多角形を 1 周する多角形にする
+    /// （交わる点で自分に接する。符号つきの面積は 2 つの和）。外側のループと穴のループ（向きが違う）が交われば、交わる
+    /// 点は偶数あるので、つないだ多角形の中に、残りの交わりが同じ多角形の辺の交わりとして残る。それを
+    /// [`FaceRegion::split_at_crossing`] で分けると、面の部分と、穴のうち外側のループの外に出た部分（逆の向き）に分かれ、
+    /// 後の方が細ければ捨てる。端の点の接触と、交わる点の足し方は、[`FaceRegion::split_at_crossing`] と同じ。
+    fn join_at_crossing(&mut self, first: &Edge, second: &Edge) -> bool {
+        let segments = ((first.from, first.to), (second.from, second.to));
+        let (one, other) = (
+            &self.polygons[first.polygon],
+            &self.polygons[second.polygon],
+        );
+        let ends = [
+            one[first.index],
+            one[(first.index + 1) % one.len()],
+            other[second.index],
+            other[(second.index + 1) % other.len()],
+        ];
+        let point = match end_on_other(segments.0, segments.1) {
+            Some(end) => ends[end],
+            None => {
+                let Some(crossing) = intersection(segments.0, segments.1) else {
+                    return false;
+                };
+                RegionPoint {
+                    vertex: FaceVertex::Added(self.added.len()),
+                    uv: Point2D::new(crossing.0 / self.scale.0, crossing.1 / self.scale.1),
+                }
+            }
+        };
+        let joined = without_repeats(
+            std::iter::once(point)
+                .chain(one[first.index + 1..].iter().copied())
+                .chain(one[..=first.index].iter().copied())
+                .chain(std::iter::once(point))
+                .chain(other[second.index + 1..].iter().copied())
+                .chain(other[..=second.index].iter().copied())
+                .collect(),
+        );
+        let (kept, removed) = (
+            first.polygon.min(second.polygon),
+            first.polygon.max(second.polygon),
+        );
+        self.polygons[kept] = joined;
+        self.polygons.remove(removed);
         if matches!(point.vertex, FaceVertex::Added(_)) {
             self.added.push(point.uv);
         }
