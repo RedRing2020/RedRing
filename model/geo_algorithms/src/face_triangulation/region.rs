@@ -270,7 +270,7 @@ impl FaceRegion {
     /// つなぎ（[`FaceRegion::join_at_crossing`]）、残りの交わりを同じ多角形の交わりとして分ける。
     ///
     /// 交わる点は、足した点として、残す部分に入れる。幅が広い・交わる点が決まらない（辺が平行）交わりと、向きの
-    /// 同じ多角形（穴どうし）の辺の交わりと、つなぐと面積が負になる（穴の方が大きい）多角形の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てる部分の
+    /// 同じ多角形（穴どうし）の辺の交わりと、つなぐと面積が 0 以下になる（穴の方が大きいか、同じ大きさ）多角形の交わりは、そのまま残す（[`FaceRegion::crossing_edges`] が返す）。捨てる部分の
     /// 中でまだ辺が交わる交わりは、ほかの交わりで多角形を分けた後に確かめ直し、そのときも中で交われば残す。捨てた部分の境界の点は、
     /// この面の三角形の頂点にならない（隣の面とは、捨てた部分の幅の程度で離れる）。
     pub fn remove_thin_crossings(
@@ -295,8 +295,8 @@ impl FaceRegion {
                 // 多角形の点の並びが変わっても、同じ 2 本の辺の組は同じ組とする
                 let key = [pair[0].min(pair[1]), pair[0].max(pair[1])];
                 let polygons = (edges[first].polygon, edges[second].polygon);
-                // 範囲は多角形の左にあるので、外側のループは正、穴は負の面積。つないだ面積が負（穴の方が大きい）なら、
-                // 分けた部分のどちらが面の外に出た部分か決まらないので、つながない
+                // 範囲は多角形の左にあるので、外側のループは正、穴は負の面積。つないだ面積が 0 以下（穴の方が大きいか、
+                // 同じ大きさ）なら、分けた部分のどちらが面の外に出た部分か決まらないので、つながない
                 let (one, other) = (areas[polygons.0], areas[polygons.1]);
                 let handled = polygons.0 == polygons.1 || (one * other < 0.0 && one + other > 0.0);
                 (handled && !kept.contains(&key)).then_some((first, second, pair, key))
@@ -419,9 +419,10 @@ impl FaceRegion {
     /// [`FaceRegion::split_at_crossing`] で分けると、面の部分と、穴のうち外側のループの外に出た部分（逆の向き）に分かれ、
     /// 後の方が細ければ捨てる。交わる点の足し方は、[`FaceRegion::split_at_crossing`] と同じ。
     ///
-    /// 一方の辺の端の点が、もう一方の辺の上にある（辺が点で接する）ときと、2 つの多角形が同じ位置の点を持つときは、
-    /// つながない。同じ位置の点は、つないだ多角形の中で交わりとみなさないので、その点で外に出た部分の幅を確かめずに
-    /// 残すため。外側のループと穴が交われば、ほかの交わる点でつなぎ、辺が点で接する所は同じ多角形の交わりとして分ける。
+    /// 一方の辺の端の点が、もう一方の辺の上にある（辺が点で接する）ときと、2 つの多角形が同じ位置の点を持つときと、
+    /// 交わる点がどちらかの多角形の点と同じ位置のときは、つながない。同じ位置の点は、つないだ多角形の中で交わりと
+    /// みなさないので、その点で外に出た部分の幅を確かめずに残すため。外側のループと穴が交われば、ほかの交わる点で
+    /// つなぎ、辺が点で接する所は同じ多角形の交わりとして分ける。
     fn join_at_crossing(&mut self, first: &Edge, second: &Edge) -> bool {
         let segments = ((first.from, first.to), (second.from, second.to));
         if end_on_other(segments.0, segments.1).is_some() {
@@ -432,14 +433,13 @@ impl FaceRegion {
             let (u, v) = self.position(point.uv);
             ((u + 0.0).to_bits(), (v + 0.0).to_bits())
         };
-        let positions: HashSet<(u64, u64)> =
+        let mut positions: HashSet<(u64, u64)> =
             self.polygons[first.polygon].iter().map(position).collect();
-        if self.polygons[second.polygon]
-            .iter()
-            .any(|point| positions.contains(&position(point)))
-        {
+        let others: Vec<(u64, u64)> = self.polygons[second.polygon].iter().map(position).collect();
+        if others.iter().any(|other| positions.contains(other)) {
             return false;
         }
+        positions.extend(others);
         let Some(crossing) = intersection(segments.0, segments.1) else {
             return false;
         };
@@ -447,6 +447,9 @@ impl FaceRegion {
             vertex: FaceVertex::Added(self.added.len()),
             uv: Point2D::new(crossing.0 / self.scale.0, crossing.1 / self.scale.1),
         };
+        if positions.contains(&position(&point)) {
+            return false;
+        }
         let (one, other) = (
             &self.polygons[first.polygon],
             &self.polygons[second.polygon],
