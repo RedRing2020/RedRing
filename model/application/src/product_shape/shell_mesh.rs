@@ -1,11 +1,11 @@
 //! シェルの B-rep を、隣の面と境界の頂点をそろえた三角形に分ける（設計: TRIMMED_FACE_TESSELLATION_DESIGN.md 4〜8 章）
 //!
 //! 前の段（B-rep の全体）: 稜線を 1 回ずつ点に分け（端は頂点の点）、面ごとにパラメータ曲線で (u, v) の多角形に
-//! し、切れ目を入れた範囲を作って、多角形の辺の交わりを確かめる。交われば、その辺を含む稜線を細かく分け直して、
-//! 作り直す（回数の上限まで。稜線の許容誤差より細かくは分け直さない）。
+//! し、切れ目を入れた範囲を作って、多角形の辺の交わりを確かめる。交われば、稜線が接する所や、穴のループが外側の
+//! ループに近づく所で交わった細い部分を除き、交わる辺を含む稜線を細かく分け直して、作り直す（回数の上限まで。
+//! 細い部分を除いても交わりが残る辺の稜線のほかは、稜線の許容誤差より細かくは分け直さない）。
 //!
-//! 後の段（面ごと）: 分け直しても交わる面は、稜線が接する所や、穴のループが外側のループに近づく所で交わった
-//! 細い部分を除き（除けなければ、三角形にできない面とする）、範囲を三角形に分け、面の向きに合わせて三角形の
+//! 後の段（面ごと）: 交わりが残る面は三角形にできない面とし、ほかの面は、範囲を三角形に分け、面の向きに合わせて三角形の
 //! 回りと頂点の法線をそろえる。頂点と稜線の点は B-rep の全体で通しの番号を持ち、隣り合う面の三角形は、境界で同じ
 //! 番号を使う。
 //!
@@ -39,7 +39,7 @@ const MAX_FACE_POINTS: usize = 2_000_000;
 /// 面の内側に点を足す繰り返しの回数の上限（届いた面は、そこまでの三角形で終える）
 const MAX_REFINEMENT_PASSES: usize = 64;
 /// (u, v) の多角形が交わるとき、稜線を分け直す回数の上限（1 回ごとに、その稜線の許容弦誤差を半分にする。稜線の許容
-/// 誤差より小さくなるときは分け直さない）
+/// 誤差より小さくなるときは、細い部分を除いても交わりが残る辺の稜線のほかは分け直さない）
 const MAX_RESPLITS: usize = 4;
 
 /// 面を三角形にできない理由
@@ -161,21 +161,31 @@ fn triangulate_brep_within(
         .map(|&face| prepare_face(brep, face, &edges, &mut points, &settings))
         .collect();
     // 交わる辺を含む稜線を、許容弦誤差を半分にして分け直し、その稜線を使う面だけを作り直す。半分にした許容弦誤差が
-    // 稜線の許容誤差より小さくなる稜線は、分け直さない（稜線は曲面から稜線の許容誤差まで離れてよいので、それより
-    // 細かく分けても、パラメータ曲線で写した点が稜線の許容誤差の程度で揺れて、交わりは消えない。かえって、揺れた点の
-    // 間の辺が交わる所を増やす）
+    // 稜線の許容誤差より小さくなる稜線は、細い部分を捨てても交わりが残る辺の稜線のほかは、分け直さない（稜線は曲面
+    // から稜線の許容誤差まで離れてよいので、それより細かく分けても、パラメータ曲線で写した点が稜線の許容誤差の程度で
+    // 揺れて、交わりは消えない。かえって、揺れた点の間の辺が交わる所を増やす。細い部分を捨てても残る交わり（穴どうし
+    // が、弦のたるみの程度に近づく所など）は、分け直すほかに除けない）
     let mut divisors: HashMap<EdgeIndex, f64> = HashMap::new();
     for _ in 0..MAX_RESPLITS {
-        let crossing: HashSet<EdgeIndex> = prepared
-            .iter()
-            .filter_map(|face| face.as_ref().ok())
-            .flat_map(|face| &face.crossing)
-            .filter_map(|&[a, b]| edges.segments.get(&(a.min(b), a.max(b))).copied())
-            .collect();
+        let (mut crossing, mut remaining) = (HashSet::new(), HashSet::new());
+        for face in prepared.iter().filter_map(|face| face.as_ref().ok()) {
+            for (pairs, found) in [
+                (&face.crossing, &mut crossing),
+                (&face.remaining, &mut remaining),
+            ] {
+                found.extend(
+                    pairs
+                        .iter()
+                        .filter_map(|&[a, b]| edges.segments.get(&(a.min(b), a.max(b))).copied()),
+                );
+            }
+        }
         let mut affected = HashSet::new();
         for edge in crossing {
             let divisor = divisors.entry(edge).or_insert(1.0);
-            if settings.chord_tolerance / (*divisor * 2.0) < brep.edge(edge).tolerance() {
+            if settings.chord_tolerance / (*divisor * 2.0) < brep.edge(edge).tolerance()
+                && !remaining.contains(&edge)
+            {
                 continue;
             }
             *divisor *= 2.0;
@@ -298,8 +308,8 @@ struct Prepared<'a> {
     region: Option<FaceRegion>,
     /// 交わる (u, v) の多角形の辺（境界の点の番号の組）
     crossing: Vec<[usize; 2]>,
-    /// 稜線の許容誤差（稜線の隣り合う 2 点の番号の組（小さい順）ごとと、点の番号ごと（その点を持つ稜線の最大））
-    tolerances: EdgeTolerances,
+    /// 交わりのうち、細い部分を捨てても残る辺（境界の点の番号の組。残れば、面を三角形に分けられない）
+    remaining: Vec<[usize; 2]>,
 }
 
 /// 稜線の許容誤差（稜線の隣り合う 2 点の番号の組（小さい順）ごとと、点の番号ごと（その点を持つ稜線の最大））
@@ -440,7 +450,7 @@ fn prepare_face<'a>(
     }
     let surface = FaceSurface::new(surface, &loops);
     // どのループも面積のない面は、三角形を持たない（ループのない面は、閉じた曲面の全体）
-    let region = if loops.is_empty() && !brep.face(face).loops().is_empty() {
+    let mut region = if loops.is_empty() && !brep.face(face).loops().is_empty() {
         None
     } else {
         Some(FaceRegion::new(&loops, &surface, settings).map_err(ShellFaceError::Triangulation)?)
@@ -448,13 +458,25 @@ fn prepare_face<'a>(
     let crossing = region
         .as_ref()
         .map_or_else(Vec::new, FaceRegion::crossing_edges);
+    // 交わる所のうち、稜線が接する所や、穴のループが外側のループに近づく所で、稜線の許容誤差と点の間の弦のずれの
+    // 中で交わった細い部分を捨てる。許容誤差は、交わる 2 本の辺の稜線のものを使う
+    let remaining = match region.as_mut() {
+        Some(region) if !crossing.is_empty() => {
+            region.remove_thin_crossings(&surface, |[a, b, c, d]| {
+                tolerances.of_edge([a, b]).max(tolerances.of_edge([c, d]))
+                    + settings.chord_tolerance
+            });
+            region.crossing_edges()
+        }
+        _ => Vec::new(),
+    };
     Ok(Prepared {
         face,
         surface,
         loops,
         region,
         crossing,
-        tolerances,
+        remaining,
     })
 }
 
@@ -590,17 +612,8 @@ impl Prepared<'_> {
                 boundary_deviation_accepted: false,
             });
         };
-        if !self.crossing.is_empty() {
-            // 稜線を分け直しても交わる所のうち、稜線が接する所や、穴のループが外側のループに近づく所で、稜線の
-            // 許容誤差と点の間の弦のずれの中で交わった細い部分を捨てる。許容誤差は、交わる 2 本の辺の稜線のものを使う
-            let tolerances = &self.tolerances;
-            region.remove_thin_crossings(&self.surface, |[a, b, c, d]| {
-                tolerances.of_edge([a, b]).max(tolerances.of_edge([c, d]))
-                    + settings.chord_tolerance
-            });
-            if !region.crossing_edges().is_empty() {
-                return Err(ShellFaceError::Crossing);
-            }
+        if !self.remaining.is_empty() {
+            return Err(ShellFaceError::Crossing);
         }
         let triangulation = region
             .triangulate(&self.surface, settings)

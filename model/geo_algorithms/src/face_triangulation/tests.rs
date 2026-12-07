@@ -760,6 +760,38 @@ fn a_hole_crossing_the_outer_loop_widely_is_kept() {
     assert!(!region.crossing_edges().is_empty());
 }
 
+#[test]
+fn a_hole_larger_than_the_outer_loop_is_not_joined() {
+    // 穴のループが外側のループのほとんどを覆い、左の辺（u = 0.004）だけが外側のループの中を通る。つなぐと面積が負に
+    // なり、外側のループの中の細い部分を、外に出た部分として捨ててしまう
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(
+            4,
+            [(0.004, -1.0), (0.004, 11.0), (11.0, 11.0), (11.0, -1.0)],
+        ),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_hole_touching_the_outer_loop_from_outside_at_a_point_is_not_joined() {
+    // 外側のループの外にある三角形の穴の先が、外側のループの上の辺に点で接する。その点でつなぐと交わりが残らず、
+    // 外に出た三角形の幅を確かめずに残す
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(4, [(5.0, 10.0), (4.0, 12.0), (6.0, 12.0)]),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(!region.crossing_edges().is_empty());
+}
+
 /// u の向きに高く山なりに曲がる曲面（z = 1000 u (1.5 − u)）
 struct TallArch;
 

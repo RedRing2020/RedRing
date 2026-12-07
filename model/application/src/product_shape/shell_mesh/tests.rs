@@ -1,12 +1,12 @@
 use std::collections::HashMap;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use super::*;
 use crate::product_shape::test_fixtures::{
     BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep,
-    disk_with_near_hole_brep, extruded_arch_brep, extruded_ellipse_brep, plate_with_hole_brep,
-    seamed_sphere_brep, sliver_face_brep, sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep,
-    torus_brep,
+    disk_with_near_hole_brep, extruded_arch_brep, extruded_ellipse_brep,
+    holes_near_each_other_brep, plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep,
+    sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -363,6 +363,20 @@ fn an_edge_is_not_divided_again_finer_than_its_own_tolerance() {
     assert_eq!(outer_points(&disk(0.01, chord_tolerance)), divided_once);
     // 稜線の許容誤差が小さければ、分け直して交わりをなくす
     assert!(outer_points(&disk(0.01, 1.0e-6)) > divided_once);
+}
+
+#[test]
+fn holes_crossing_each_other_are_divided_again_finer_than_the_edge_tolerance() {
+    // 穴の円弧（半径 10）を許容弦誤差 0.05 で分けた弦は、真ん中で円弧から約 0.048 内に入り、そこへ隙間 0.01 で近づく
+    // 別の穴の円と交わる。穴どうしの交わりは細い部分として捨てられないので、円弧の稜線の許容誤差（0.05）が、半分に
+    // した許容弦誤差（0.025）より大きくても、分け直して交わりをなくす
+    let chord_tolerance: f64 = 0.05;
+    let step = FRAC_PI_2 / (FRAC_PI_2 / (2.0 * (1.0 - chord_tolerance / 10.0).acos())).ceil();
+    let mesh = triangulate_brep(
+        &holes_near_each_other_brep(3.5 * step, 0.01, chord_tolerance),
+        chord_tolerance,
+    );
+    assert!(!mesh.face_within_tolerance(0).unwrap().triangles.is_empty());
 }
 
 #[test]
