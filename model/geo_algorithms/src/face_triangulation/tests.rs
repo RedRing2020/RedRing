@@ -667,6 +667,189 @@ fn a_face_pinched_at_a_point_on_an_edge_is_split_at_that_point() {
     assert!((area - 10.0).abs() < 1e-9, "area {area}");
 }
 
+#[test]
+fn a_hole_loop_through_the_same_vertex_twice_is_triangulated() {
+    // 穴のループが、四角い穴の角 (6, 6) を 2 回通り、そこに小さな四角の穴が頂点で接する。頂点の (u, v) は、その頂点
+    // から始まる 2 つの稜線の使用で別々に求めるので、2 回目は丸め誤差だけ違い、(2, 6) からの辺の上に来る
+    let shifted = 6.0 - 4.0 * f64::EPSILON;
+    let outer = ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    let hole = vec![
+        LoopPoint {
+            vertex: 4,
+            uv: Point2D::new(2.0, 2.0),
+            point: unplaced(),
+        },
+        LoopPoint {
+            vertex: 5,
+            uv: Point2D::new(2.0, 6.0),
+            point: unplaced(),
+        },
+        LoopPoint {
+            vertex: 6,
+            uv: Point2D::new(6.0, 6.0),
+            point: unplaced(),
+        },
+        LoopPoint {
+            vertex: 7,
+            uv: Point2D::new(6.0, 7.0),
+            point: unplaced(),
+        },
+        LoopPoint {
+            vertex: 8,
+            uv: Point2D::new(7.0, 7.0),
+            point: unplaced(),
+        },
+        LoopPoint {
+            vertex: 9,
+            uv: Point2D::new(7.0, 6.0),
+            point: unplaced(),
+        },
+        LoopPoint {
+            vertex: 6,
+            uv: Point2D::new(shifted, 6.0),
+            point: unplaced(),
+        },
+        LoopPoint {
+            vertex: 10,
+            uv: Point2D::new(6.0, 2.0),
+            point: unplaced(),
+        },
+    ];
+    let loops = vec![outer, hole];
+    let settings = settings(0.01);
+    let region = region(&loops, &Plane, &settings).unwrap();
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    let area = plane_area(&loops, &result);
+    assert!((area - (100.0 - 16.0 - 1.0)).abs() < 1e-9, "area {area}");
+}
+
+#[test]
+fn a_hole_crossing_the_outer_loop_thinly_is_cut_at_the_outer_loop() {
+    // 穴のループが、外側のループの上の辺（v = 10）を 0.004 だけ越える（稜線が許容誤差の中で近づいて交わる）
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(4, [(4.0, 6.0), (4.0, 10.004), (6.0, 10.004), (6.0, 6.0)]),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&Plane, &settings).unwrap();
+    // 外側のループの外に出た穴の点は、三角形の頂点にならない
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    for vertex in [5, 6] {
+        assert!(!used.contains(&FaceVertex::Boundary(vertex)));
+    }
+    // 穴が外側のループの上の辺まで届く形（穴の外側のループの中の部分 2 × 4 を除く）
+    let area = plane_area(&loops, &result);
+    assert!((area - (100.0 - 8.0)).abs() < 1e-9, "area {area}");
+}
+
+#[test]
+fn a_hole_crossing_the_outer_loop_widely_is_kept() {
+    // 穴のループが、外側のループの上の辺を 1 だけ越える（細くないので捨てない）
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(4, [(4.0, 6.0), (4.0, 11.0), (6.0, 11.0), (6.0, 6.0)]),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(!region.crossing_edges().is_empty());
+    assert!(region.has_crossings());
+}
+
+#[test]
+fn a_hole_through_a_corner_of_the_outer_loop_is_not_joined() {
+    // 三角形の穴が、外側のループの角 (0, 0) を通り、下の辺と (5, 0) で交わる。(5, 0) でつなぐと、ほかは同じ位置の
+    // 点で接するだけで交わりが残らず、外に出た三角形 (0, 0)・(5, 0)・(5, −1) の幅を確かめずに残す
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(4, [(0.0, 0.0), (5.0, 5.0), (5.0, -1.0)]),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.has_crossings());
+    assert!(!region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_hole_through_a_corner_and_across_the_outer_loop_is_not_joined() {
+    // 穴が外側のループの角 (0, 0) を通り、下の辺と (5, 0) で交わり、右の辺の外にも細く出る。(5, 0) でつなぐと、右に
+    // 出た部分（幅 1/3）は交わりとして分けて捨てるが、角は同じ位置の点で接するだけで、外に出た三角形
+    // (0, 0)・(5, 0)・(5, −1)（幅約 0.45）を、幅を確かめずに残す
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(
+            4,
+            [
+                (0.0, 0.0),
+                (5.0, 5.0),
+                (11.0, 5.0),
+                (11.0, 4.5),
+                (5.0, 4.5),
+                (5.0, -1.0),
+            ],
+        ),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.4);
+    assert!(region.has_crossings());
+}
+
+#[test]
+fn a_hole_crossing_the_outer_loop_at_its_own_point_is_not_joined() {
+    // 穴の辺 (3, −1)–(1, 1) が、外側のループの下の辺と、穴の点 (2, 0) と同じ位置で交わる。そこでつなぐと、足した点と
+    // 穴の点が同じ位置に残り、交わりとみなさないので、交わりが残らない（三角形分割では同じ位置の違う点として断る）
+    let loops = vec![
+        ring(0, [(-5.0, 0.0), (5.0, 0.0), (5.0, 5.0), (-5.0, 5.0)]),
+        ring(
+            4,
+            [(1.0, 1.0), (3.0, 1.0), (2.0, 0.0), (4.0, -1.0), (3.0, -1.0)],
+        ),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(region.has_crossings());
+}
+
+#[test]
+fn a_hole_larger_than_the_outer_loop_is_not_joined() {
+    // 穴のループが外側のループのほとんどを覆い、左の辺（u = 0.004）だけが外側のループの中を通る。つなぐと面積が負に
+    // なり、外側のループの中の細い部分を、外に出た部分として捨ててしまう
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(
+            4,
+            [(0.004, -1.0), (0.004, 11.0), (11.0, 11.0), (11.0, -1.0)],
+        ),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+#[test]
+fn a_hole_touching_the_outer_loop_from_outside_at_a_point_is_not_joined() {
+    // 外側のループの外にある三角形の穴の先が、外側のループの上の辺に点で接する。その点でつなぐと交わりが残らず、
+    // 外に出た三角形の幅を確かめずに残す
+    let loops = vec![
+        ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        ring(4, [(5.0, 10.0), (4.0, 12.0), (6.0, 12.0)]),
+    ];
+    let settings = settings(0.01);
+    let mut region = region(&loops, &Plane, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&Plane, |_| 0.01);
+    assert!(!region.crossing_edges().is_empty());
+}
+
 /// u の向きに高く山なりに曲がる曲面（z = 1000 u (1.5 − u)）
 struct TallArch;
 

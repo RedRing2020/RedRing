@@ -736,6 +736,176 @@ pub(crate) fn thin_tip_brep(tip_tolerance: f64, side_tolerance: f64) -> Brep<f64
     brep
 }
 
+/// 試験の B-rep: z = 0 の平面の上の、中心 (0, 0)・半径 10 の円の稜線を外側のループ、半径 5 の円の稜線を穴のループ
+/// とする面 1 つ。穴の中心は、角度 `angle` の向きに、外側の円との隙間が `gap` になる所に置く。外側の円の稜線の許容
+/// 誤差は `outer_tolerance`（穴の円の稜線と頂点の許容誤差は、B-rep の全体の許容誤差）
+pub(crate) fn disk_with_near_hole_brep(angle: f64, gap: f64, outer_tolerance: f64) -> Brep<f64> {
+    use geo_contracts::{Circle3DConstructor, Circle3DEvaluation, Plane3DConstructor};
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{EdgeUse, Point3D, TopoCircle3D, TopoPlane3D, TopologyToleranceSettings};
+    let mut brep = Brep::new(TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let distance = 10.0 - 5.0 - gap;
+    let mut circle = |center: Point3D<f64>, radius: f64, tolerance: f64| {
+        let circle = TopoCircle3D::new_xy_plane(center, radius).unwrap();
+        let vertex = brep
+            .add_vertex(circle.point_at_parameter(0.0), tolerance)
+            .unwrap();
+        brep.add_edge(
+            vertex,
+            vertex,
+            CurveRef::Circle(circle),
+            (0.0, std::f64::consts::TAU),
+            tolerance,
+        )
+        .unwrap()
+    };
+    let outer = circle(Point3D::new(0.0, 0.0, 0.0), 10.0, outer_tolerance);
+    let hole = circle(
+        Point3D::new(distance * angle.cos(), distance * angle.sin(), 0.0),
+        5.0,
+        BREP_TOLERANCE,
+    );
+    let plane = SurfaceRef::Plane(
+        TopoPlane3D::from_three_points(
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    );
+    // 外側のループは z のまわりの反時計回り、穴のループは時計回り
+    brep.add_face(
+        plane,
+        true,
+        vec![
+            vec![EdgeUse {
+                edge: outer,
+                forward: true,
+            }],
+            vec![EdgeUse {
+                edge: hole,
+                forward: false,
+            }],
+        ],
+    )
+    .unwrap();
+    brep
+}
+
+/// 試験の B-rep: z = 0 の平面の上の、中心 (0, 0)・半径 20 の円の稜線を外側のループとし、穴のループを 2 つ持つ面
+/// 1 つ。1 つ目の穴は、中心 (0, 0)・半径 10 の円の、パラメータ 0 から π/2 までの円弧と、円弧の両端から半径 15 まで
+/// 外へ延ばした直線と、その先を結ぶ直線の稜線で囲む（円弧の外の側）。2 つ目の穴は、半径 2 の円で、中心を円弧の
+/// パラメータ `angle` の向きに、円弧との隙間が `gap` になる所（円弧の内の側）に置く。円弧の稜線と、その両端の頂点の許容誤差は `arc_tolerance`（ほかは、B-rep
+/// の全体の許容誤差）
+pub(crate) fn holes_near_each_other_brep(angle: f64, gap: f64, arc_tolerance: f64) -> Brep<f64> {
+    use geo_contracts::{
+        Circle3DConstructor, Circle3DEvaluation, InfiniteLine3DConstructor, Plane3DConstructor,
+    };
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{
+        EdgeUse, Point3D, TopoCircle3D, TopoInfiniteLine3D, TopoPlane3D, TopologyToleranceSettings,
+    };
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let mut brep = Brep::new(TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let forward = |edge| EdgeUse {
+        edge,
+        forward: true,
+    };
+    let mut circle = |center: Point3D<f64>, radius: f64| {
+        let circle = TopoCircle3D::new_xy_plane(center, radius).unwrap();
+        let vertex = brep
+            .add_vertex(circle.point_at_parameter(0.0), BREP_TOLERANCE)
+            .unwrap();
+        brep.add_edge(
+            vertex,
+            vertex,
+            CurveRef::Circle(circle),
+            (0.0, TAU),
+            BREP_TOLERANCE,
+        )
+        .unwrap()
+    };
+    let origin = Point3D::new(0.0, 0.0, 0.0);
+    let outer = circle(origin, 20.0);
+    let arc_circle = TopoCircle3D::new_xy_plane(origin, 10.0).unwrap();
+    // 円弧のパラメータ `parameter` の向きの、中心からの距離 `distance` の点
+    let at = |parameter: f64, distance: f64| {
+        let point = arc_circle.point_at_parameter(parameter);
+        Point3D::new(
+            point.x() * distance / 10.0,
+            point.y() * distance / 10.0,
+            0.0,
+        )
+    };
+    let small = circle(at(angle, 10.0 - 2.0 - gap), 2.0);
+    let corners = [
+        at(0.0, 10.0),
+        at(FRAC_PI_2, 10.0),
+        at(FRAC_PI_2, 15.0),
+        at(0.0, 15.0),
+    ];
+    let vertices: Vec<_> = corners
+        .iter()
+        .enumerate()
+        .map(|(index, &point)| {
+            let tolerance = if index < 2 {
+                arc_tolerance
+            } else {
+                BREP_TOLERANCE
+            };
+            brep.add_vertex(point, tolerance).unwrap()
+        })
+        .collect();
+    let arc = brep
+        .add_edge(
+            vertices[0],
+            vertices[1],
+            CurveRef::Circle(arc_circle),
+            (0.0, FRAC_PI_2),
+            arc_tolerance,
+        )
+        .unwrap();
+    let mut hole = vec![forward(arc)];
+    for from in 1..4 {
+        let to = (from + 1) % 4;
+        let line = TopoInfiniteLine3D::from_two_points(corners[from], corners[to]).unwrap();
+        let length = corners[from].distance_to(corners[to]);
+        let edge = brep
+            .add_edge(
+                vertices[from],
+                vertices[to],
+                CurveRef::Line(line),
+                (0.0, length),
+                BREP_TOLERANCE,
+            )
+            .unwrap();
+        hole.push(forward(edge));
+    }
+    let plane = SurfaceRef::Plane(
+        TopoPlane3D::from_three_points(
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    );
+    // 外側のループは z のまわりの反時計回り、穴のループは時計回り
+    brep.add_face(
+        plane,
+        true,
+        vec![
+            vec![forward(outer)],
+            hole,
+            vec![EdgeUse {
+                edge: small,
+                forward: false,
+            }],
+        ],
+    )
+    .unwrap();
+    brep
+}
+
 /// 試験の B-rep: z = 0 の平面の上の、長さ 10 の 2 本の直線の稜線だけで囲む面 1 つ。2 本目の稜線は、1 本目から
 /// 0.0001 だけ離れて戻る（幅が 0.0001 の細長い面。稜線と頂点の許容誤差は 0.001）
 pub(crate) fn sliver_face_brep() -> Brep<f64> {
