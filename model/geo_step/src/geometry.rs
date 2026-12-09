@@ -63,7 +63,8 @@ pub struct Surface {
 pub enum Sense {
     /// 同じ向き
     Same,
-    /// 逆の向き（押し出し・回転の面は、型の曲面を外向きにそろえるため、STEP の曲線と向きによって逆になる）
+    /// 逆の向き（押し出し・回転の面は、型の曲面を外向きにそろえるため、STEP の曲線と向きによって逆になる。
+    /// 管が軸と交わるトーラスの内側の部分は、パラメータを付け替えて v の向きが逆になるため逆になる）
     Reversed,
     /// 面ごとに決まる（中心が軸の上の円を回した球は、円の半分ずつが球の全体を作り、面がどちらの半分から
     /// 作られたかで STEP の法線が逆になる。面の点だけからは決まらないため、面の継ぎ目の稜線か、面のループの
@@ -139,6 +140,7 @@ pub fn convert(
             | Record::ConicalSurface { .. }
             | Record::SphericalSurface { .. }
             | Record::ToroidalSurface { .. }
+            | Record::DegenerateToroidalSurface { .. }
             | Record::BSplineSurface(_)
             | Record::SurfaceOfLinearExtrusion { .. }
             | Record::SurfaceOfRevolution { .. }
@@ -449,6 +451,29 @@ impl<'a> Converter<'a> {
                 torus(&self.frame(*placement)?, *major_radius, *minor_radius)
                     .ok_or_else(invalid)?,
             )),
+            // 外側は、そのままの大半径。内側は、大半径を負にし、u を u + π、v を π − v に付け替えた同じ点の式にする。
+            // 実際のファイルは、内側の面の向きを ∂u × ∂v（レモン形の内へ向く）を法線として書くので、v の向きが逆の
+            // 型の法線（管の中心から離れる向き）とは逆になる（BREP_AND_STEP_IMPORT_DESIGN.md 7.1）
+            Record::DegenerateToroidalSurface {
+                placement,
+                major_radius,
+                minor_radius,
+                select_outer,
+            } => {
+                let frame = self.frame(*placement)?;
+                if *select_outer {
+                    same(SurfaceRef::Torus(
+                        torus(&frame, *major_radius, *minor_radius).ok_or_else(invalid)?,
+                    ))
+                } else {
+                    Surface {
+                        surface: SurfaceRef::Torus(
+                            torus(&frame, -*major_radius, *minor_radius).ok_or_else(invalid)?,
+                        ),
+                        sense: Sense::Reversed,
+                    }
+                }
+            }
             Record::BSplineSurface(record) => same(SurfaceRef::Nurbs(
                 bspline::surface(record, |id| self.raw_point(id)).map_err(bspline_error)?,
             )),
