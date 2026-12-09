@@ -84,13 +84,15 @@ fn a_finer_tolerance_needs_more_control_points() {
 fn the_deviation_includes_the_fitting() {
     let (cylinder, ellipse) = cylinder_and_ellipse();
     // 正確な形にならない組のずれは、当てはめたずれ（許容誤差の中）
-    let deviation = ParameterCurve::deviation(&cylinder, &ellipse, (0.0, PI), 1.0e-4).unwrap();
+    let (_, deviation) =
+        ParameterCurve::with_deviation(&cylinder, &ellipse, (0.0, PI), 1.0e-4).unwrap();
     assert!(deviation <= 1.0e-4, "{deviation}");
     // 正確な形になる組のずれは、正確な形のずれ
     let circle = CurveRef::Circle(
         crate::TopoCircle3D::new_xy_plane(Point3D::new(0.0, 0.0, 1.0), 2.0).unwrap(),
     );
-    let deviation = ParameterCurve::deviation(&cylinder, &circle, (0.0, PI), 1.0e-4).unwrap();
+    let (_, deviation) =
+        ParameterCurve::with_deviation(&cylinder, &circle, (0.0, PI), 1.0e-4).unwrap();
     assert!(deviation < 1.0e-12, "{deviation}");
 }
 
@@ -288,7 +290,8 @@ fn a_nurbs_extrusion_fits_its_boundary_with_unbounded_v() {
         assert!((uv.y() - v).abs() < tolerance);
     }
     let off_surface = edge_at_y(0.25);
-    let deviation = ParameterCurve::deviation(&surface, &off_surface, range, tolerance).unwrap();
+    let (_, deviation) =
+        ParameterCurve::with_deviation(&surface, &off_surface, range, tolerance).unwrap();
     assert!((deviation - 0.25).abs() < tolerance);
     assert!(ParameterCurve::new(&surface, &off_surface, range, tolerance).is_none());
 }

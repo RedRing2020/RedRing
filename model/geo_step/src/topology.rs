@@ -5,7 +5,8 @@
 //! シェルを作る。
 //!
 //! 表に足す前に、頂点・稜線の許容誤差を、測ったずれに合わせて広げ、1 つの角にある頂点と、重なる稜線を
-//! まとめる（6.1・6.2）。作れなかった面は、外して表を作り直す（8.4）。
+//! まとめる（6.1・6.2）。作れなかった面は、外して表を作り直す（8.4）。作り直すときは、前の回に求めた稜線の形と
+//! パラメータ曲線を使い回す。
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,8 @@ use geo_topology::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 /// 向きの旗を重ねる入れ子（`ORIENTED_FACE` など）の段の上限
 const MAX_ORIENTED_DEPTH: usize = 4;
@@ -238,7 +241,12 @@ impl Failure {
 /// 頂点と曲線の外形の箱の対角の長さに `settings` の比を掛けた値（全体の許容誤差より小さければ、全体の
 /// 許容誤差）。
 ///
-/// 表現の要素を作り始めるたびに、`progress` に進み具合（作り終えた要素の数と、全体の数）を知らせる。
+/// 表現の要素は、スレッドに分けて並べて作る（スレッドの数は、使えるコアの数まで。スレッドを作れなければ、
+/// 今のスレッドで順に作る）。結果は、ファイルの順（表現の順と、表現の中の要素の順）に並べる。どのスレッドで
+/// 作っても、同じ結果になる。
+///
+/// 要素を作り始める前と、要素を 1 つ作り終えるたびに（最後の要素を除く）、`progress` に進み具合（作り終えた
+/// 要素の数と、全体の数）を知らせる。止めると返したら、作り始めた要素を作り終えてから止める。
 ///
 /// # Errors
 ///
@@ -257,42 +265,148 @@ pub fn build(
     if !settings.is_valid() {
         return Err(BuildError::Brep(BrepError::InvalidTolerance));
     }
-    let total = records
+    // 作る要素（ファイルの順。同じ要素は初めの 1 回だけ）と、その表現の文脈
+    let mut seen = BTreeSet::new();
+    let contexts: Vec<(u64, BuildContext)> = records
         .representations
         .values()
-        .flat_map(|representation| &representation.items)
-        .collect::<BTreeSet<_>>()
-        .len();
-    let mut topologies = Topologies::default();
-    let mut seen = BTreeSet::new();
-    let mut max_coordinate = 0.0_f64;
-    for representation in records.representations.values() {
-        let context = BuildContext {
-            records,
-            geometries,
-            tolerances,
-            settings,
-            uncertainty: records
+        .flat_map(|representation| {
+            let uncertainty = records
                 .contexts
                 .get(&representation.context)
-                .and_then(|context| context.uncertainty_mm),
-        };
-        for &item in &representation.items {
-            if !seen.insert(item) {
-                continue;
-            }
-            if progress(seen.len() - 1, total).is_break() {
-                return Err(BuildError::Cancelled);
-            }
-            let mut result = build_item(&context, item, MAX_REBUILDS)?;
-            topologies.items.append(&mut result.built);
-            topologies.skipped.append(&mut result.skipped);
-            max_coordinate = max_coordinate.max(result.limits.max_coordinate);
-        }
+                .and_then(|context| context.uncertainty_mm);
+            representation.items.iter().map(move |&item| {
+                (
+                    item,
+                    BuildContext {
+                        records,
+                        geometries,
+                        tolerances,
+                        settings,
+                        uncertainty,
+                    },
+                )
+            })
+        })
+        .filter(|&(item, _)| seen.insert(item))
+        .collect();
+    let total = contexts.len();
+    let mut topologies = Topologies::default();
+    if total == 0 {
+        return Ok(topologies);
+    }
+    if progress(0, total).is_break() {
+        return Err(BuildError::Cancelled);
+    }
+    let pieces = build_items(&contexts, progress)?;
+    let mut max_coordinate = 0.0_f64;
+    for mut piece in pieces {
+        topologies.items.append(&mut piece.built);
+        topologies.skipped.append(&mut piece.skipped);
+        max_coordinate = max_coordinate.max(piece.max_coordinate);
     }
     topologies.tolerance_below_precision =
         tolerances.distance_tolerance < max_coordinate * PRECISION_RATIO;
     Ok(topologies)
+}
+
+/// 表現の要素 1 つから作ったもの
+struct ItemPiece {
+    built: Vec<Built>,
+    skipped: Vec<TopologySkipped>,
+    max_coordinate: f64,
+}
+
+/// 要素 `contexts` を並べて作り、要素の順に返す（`progress` には、要素を 1 つ作り終えるたびに、最後の要素を
+/// 除いて知らせる）
+fn build_items(
+    contexts: &[(u64, BuildContext)],
+    progress: &mut Progress<'_>,
+) -> Result<Vec<ItemPiece>, BuildError> {
+    let total = contexts.len();
+    // 面の多い要素から作り始める（時間のかかる要素を後に残さない）
+    let mut order: Vec<(usize, &(u64, BuildContext), usize)> = contexts
+        .iter()
+        .enumerate()
+        .map(|(position, entry)| {
+            let (item, context) = entry;
+            let faces = context
+                .raw_builder(&BTreeMap::new())
+                .map_or(0, |builder| builder.item_faces(*item).len());
+            (position, entry, faces)
+        })
+        .collect();
+    order.sort_by_key(|&(_, _, faces)| std::cmp::Reverse(faces));
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(total);
+    let mut pieces: Vec<Option<ItemPiece>> = std::iter::repeat_with(|| None).take(total).collect();
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let build_piece = |item: u64, context: &BuildContext| {
+        build_item(context, item, MAX_REBUILDS).map(|result| ItemPiece {
+            built: result.built,
+            skipped: result.skipped,
+            max_coordinate: result.limits.max_coordinate,
+        })
+    };
+    // 次の要素を取って作り、要素の位置と作ったものを送ることを、止めるまで、または要素がなくなるまで繰り返す
+    let work = |sender: mpsc::Sender<(usize, Result<ItemPiece, BrepError>)>| {
+        while !stop.load(Ordering::Relaxed) {
+            let Some(&(position, (item, context), _)) =
+                order.get(next.fetch_add(1, Ordering::Relaxed))
+            else {
+                break;
+            };
+            if sender
+                .send((position, build_piece(*item, context)))
+                .is_err()
+            {
+                break;
+            }
+        }
+    };
+    let work = &work;
+    // 作った要素を置き、進み具合を知らせる（止めると言われたら、ほかのスレッドに次の要素を取らせない）
+    let mut done = 0;
+    let mut receive = |position: usize, piece: Result<ItemPiece, BrepError>| {
+        let piece = piece.inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
+        if let Some(slot) = pieces.get_mut(position) {
+            *slot = Some(piece);
+        }
+        done += 1;
+        if done < total && progress(done, total).is_break() {
+            stop.store(true, Ordering::Relaxed);
+            return Err(BuildError::Cancelled);
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel();
+        let mut spawned = 0;
+        for _ in 0..threads {
+            let sender = sender.clone();
+            if std::thread::Builder::new()
+                .name("step-topology".to_string())
+                .spawn_scoped(scope, move || work(sender))
+                .is_ok()
+            {
+                spawned += 1;
+            }
+        }
+        drop(sender);
+        if spawned == 0 {
+            // スレッドを作れなければ、今のスレッドで順に作る
+            for &(position, (item, context), _) in &order {
+                receive(position, build_piece(*item, context))?;
+            }
+        }
+        for (position, piece) in receiver {
+            receive(position, piece)?;
+        }
+        Ok::<(), BuildError>(())
+    })?;
+    Ok(pieces.into_iter().flatten().collect())
 }
 
 /// 表現の要素を作るときに共通の入力
@@ -313,8 +427,10 @@ impl<'a> BuildContext<'a> {
         item: u64,
         excluded: &BTreeMap<u64, Failure>,
         only: Option<((u64, bool), ItemLimits)>,
+        cache: ItemCache,
     ) -> Result<ItemBuilder<'a>, BrepError> {
         let mut builder = self.raw_builder(excluded)?;
+        builder.cache = cache;
         Ok(match only {
             Some((face, limits)) => {
                 builder.only = Some(face);
@@ -350,6 +466,7 @@ impl<'a> BuildContext<'a> {
             face_failures: BTreeMap::new(),
             points: BTreeMap::new(),
             edges: BTreeMap::new(),
+            edge_files: HashMap::new(),
             segments: HashMap::new(),
             faces: BTreeMap::new(),
             built_faces: Vec::new(),
@@ -357,6 +474,7 @@ impl<'a> BuildContext<'a> {
             unoriented: Vec::new(),
             skipped: Vec::new(),
             failed: Vec::new(),
+            cache: ItemCache::default(),
         })
     }
 }
@@ -376,6 +494,82 @@ struct ItemResult {
     /// 作れなかった面のうち、表に稜線・頂点を足した後に作れなかった面（ファイルの面の番号と理由）
     failed: Vec<(u64, Failure)>,
     limits: ItemLimits,
+    /// 作り直すときに使い回すもの
+    cache: ItemCache,
+}
+
+/// 作り直すときに使い回す、前の回に求めたもの（どれも、同じ入力から同じ値になる。要素の許容誤差の初めの値と
+/// 上限が変われば、捨てる）
+#[derive(Default)]
+struct ItemCache {
+    /// 求めたときの、要素の許容誤差の初めの値と上限
+    limits: Option<(f64, f64)>,
+    /// ファイルの稜線から、稜線の形と頂点のずれ（`checked_edge_shape`）
+    shapes: HashMap<u64, CheckedEdgeShape>,
+    /// ファイルの面と稜線から、稜線の、面の曲面からのずれ
+    surface_deviations: HashMap<(u64, u64), Option<f64>>,
+    /// ファイルの面と稜線・稜線の区間と目安（値のビット）から、パラメータ曲線とそのずれ
+    curves: HashMap<CurveKey, Option<(ParameterCurve<f64>, f64)>>,
+}
+
+/// 稜線の形と、両端の頂点の、曲線の区間の端からのずれ（ファイルの頂点とずれの組）
+type CheckedEdgeShape = Result<(EdgeShape, [(u64, f64); 2]), Failure>;
+
+/// パラメータ曲線を使い回す鍵（ファイルの面と稜線、稜線の区間の両端と目安の値のビット）
+type CurveKey = (u64, u64, [u64; 3]);
+
+fn curve_key(face: u64, edge: u64, range: (f64, f64), target: f64) -> CurveKey {
+    (
+        face,
+        edge,
+        [range.0.to_bits(), range.1.to_bits(), target.to_bits()],
+    )
+}
+
+impl ItemCache {
+    /// 要素の許容誤差の初めの値 `initial` と上限 `limit` で求めたものだけを残す
+    fn keep_for(&mut self, initial: f64, limit: f64) {
+        if self.limits != Some((initial, limit)) {
+            *self = Self {
+                limits: Some((initial, limit)),
+                ..Self::default()
+            };
+        }
+    }
+
+    /// 面 `face` の曲面 `surface` からの、稜線 `edge` の形 `shape` のずれ
+    fn surface_deviation(
+        &mut self,
+        face: u64,
+        edge: u64,
+        surface: &SurfaceRef<f64>,
+        shape: &EdgeShape,
+    ) -> Option<f64> {
+        *self
+            .surface_deviations
+            .entry((face, edge))
+            .or_insert_with(|| {
+                ParameterCurve::surface_deviation(surface, &shape.curve, shape.range)
+            })
+    }
+
+    /// 面 `face` の曲面 `surface` の上で、稜線 `edge` の形 `shape` を、目安 `target` で表すパラメータ曲線のずれ
+    fn curve_deviation(
+        &mut self,
+        face: u64,
+        edge: u64,
+        surface: &SurfaceRef<f64>,
+        shape: &EdgeShape,
+        target: f64,
+    ) -> Option<f64> {
+        self.curves
+            .entry(curve_key(face, edge, shape.range, target))
+            .or_insert_with(|| {
+                ParameterCurve::with_deviation(surface, &shape.curve, shape.range, target)
+            })
+            .as_ref()
+            .map(|&(_, deviation)| deviation)
+    }
 }
 
 /// 表現の要素 `item` を作る（設計 8.4）
@@ -390,11 +584,13 @@ fn build_item(
 ) -> Result<ItemResult, BrepError> {
     let mut excluded: BTreeMap<u64, Failure> = BTreeMap::new();
     let mut limits = None;
+    let mut cache = ItemCache::default();
     for _ in 0..=max_rebuilds {
-        let result = context.builder(item, &excluded, None)?.item(item);
+        let mut result = context.builder(item, &excluded, None, cache)?.item(item);
         if result.failed.is_empty() {
             return Ok(result);
         }
+        cache = std::mem::take(&mut result.cache);
         limits = Some(result.limits);
         for (face, failure) in result.failed {
             excluded.entry(face).or_insert(failure);
@@ -410,6 +606,7 @@ fn build_item(
                 limit: context.tolerances.distance_tolerance,
                 max_coordinate: 0.0,
             },
+            cache: ItemCache::default(),
         });
     };
     let mut skipped: Vec<TopologySkipped> = excluded
@@ -426,9 +623,10 @@ fn build_item(
         if excluded.contains_key(&face.0) {
             continue;
         }
-        let result = context
-            .builder(item, &excluded, Some((face, limits)))?
+        let mut result = context
+            .builder(item, &excluded, Some((face, limits)), cache)?
             .item(item);
+        cache = std::mem::take(&mut result.cache);
         for entry in result.skipped {
             if !skipped.contains(&entry) {
                 skipped.push(entry);
@@ -441,6 +639,7 @@ fn build_item(
         skipped,
         failed: Vec::new(),
         limits,
+        cache: ItemCache::default(),
     })
 }
 
@@ -523,6 +722,8 @@ struct ItemBuilder<'a> {
     points: BTreeMap<u64, VertexIndex>,
     /// ファイルの稜線から、B-rep の稜線と、B-rep の稜線がファイルの稜線と同じ向きか
     edges: BTreeMap<u64, Result<(EdgeIndex, bool), Failure>>,
+    /// B-rep の稜線から、それを作ったファイルの稜線（まとめた稜線は、まとめ先）
+    edge_files: HashMap<EdgeIndex, u64>,
     /// 多角形のループの辺（頂点の組）から、B-rep の稜線と、その始点
     segments: HashMap<(VertexIndex, VertexIndex), (EdgeIndex, VertexIndex)>,
     /// ファイルの面から、B-rep の面（作れなかった面は `None`）と、逆の向きで作ったか
@@ -534,6 +735,8 @@ struct ItemBuilder<'a> {
     skipped: Vec<TopologySkipped>,
     /// 作れなかった面（作り直すときに外す）
     failed: Vec<(u64, Failure)>,
+    /// 前の回に求めたもの（作り直すときに使い回す）
+    cache: ItemCache,
 }
 
 impl<'a> ItemBuilder<'a> {
@@ -591,6 +794,7 @@ impl<'a> ItemBuilder<'a> {
         if let Some((uncertainty, limit_ratio)) = limits {
             self.set_limits(&all_edges, uncertainty, limit_ratio);
         }
+        self.cache.keep_for(self.initial, self.limit);
         // 写した後の制御点の多くは、NURBS 曲線の稜線から来る。稜線の形を求める前に数える
         let control_points = uses
             .keys()
@@ -614,7 +818,15 @@ impl<'a> ItemBuilder<'a> {
         // 1. 頂点を、その頂点を使う曲線に合わせて広げる
         let mut vertex_tolerances: BTreeMap<u64, f64> = BTreeMap::new();
         for &edge in uses.keys() {
-            let shape = self.checked_edge_shape(edge).map(|(shape, deviations)| {
+            let checked = match self.cache.shapes.get(&edge) {
+                Some(checked) => checked.clone(),
+                None => {
+                    let checked = self.checked_edge_shape(edge);
+                    self.cache.shapes.insert(edge, checked.clone());
+                    checked
+                }
+            };
+            let shape = checked.map(|(shape, deviations)| {
                 for (vertex, deviation) in deviations {
                     let tolerance = vertex_tolerances.entry(vertex).or_insert(self.initial);
                     *tolerance = tolerance.max(deviation * self.factor);
@@ -1081,17 +1293,18 @@ impl<'a> ItemBuilder<'a> {
             let Some(Ok(shape)) = self.shapes.get(&edge) else {
                 continue;
             };
+            let cache = &mut self.cache;
             let (mut deviation, mut tolerance) =
-                match ParameterCurve::surface_deviation(surface, &shape.curve, shape.range) {
+                match cache.surface_deviation(face.id, edge, surface, shape) {
                     Some(deviation) => (deviation, (deviation * self.factor).max(shape.tolerance)),
                     None => (0.0, shape.tolerance),
                 };
             // パラメータ曲線は、面を足すときと同じく、稜線の許容誤差の半分を目安に作る（パラメータ曲線を作れない
             // 組は、面を足すときに理由を残す）。ずれが目安を超えれば、ずれの倍率まで広げ、広げた許容誤差の半分を
             // 目安に作り直して測り直す（目安が変わると、当てはめの分け方が変わり、ずれも変わるため。面を足すときは、
-            // 最後の目安で作る）
-            let curve_deviation = |tolerance: f64| {
-                ParameterCurve::deviation(surface, &shape.curve, shape.range, tolerance / 2.0)
+            // 最後の目安で作る。目安が同じなら、ここで作ったパラメータ曲線を使う）
+            let mut curve_deviation = |tolerance: f64| {
+                cache.curve_deviation(face.id, edge, surface, shape, tolerance / 2.0)
             };
             let Some(mut curve_deviation_now) = curve_deviation(tolerance) else {
                 continue;
@@ -1239,6 +1452,7 @@ impl<'a> ItemBuilder<'a> {
             skipped: self.skipped,
             failed: self.failed,
             limits,
+            cache: self.cache,
         }
     }
 
@@ -1249,6 +1463,7 @@ impl<'a> ItemBuilder<'a> {
             limits: self.limits(),
             skipped: self.skipped,
             failed: self.failed,
+            cache: self.cache,
         }
     }
 
@@ -1413,9 +1628,15 @@ impl<'a> ItemBuilder<'a> {
             // ループの法線を曲面の法線にするため、面は表
             _ => (self.loop_plane(id, &loops)?, true, false),
         };
+        // 稜線を面の曲面に合わせて広げるときに作ったパラメータ曲線を使う（目安が同じものだけ）
+        let (edge_files, curves) = (&self.edge_files, &self.cache.curves);
         let index = self
             .brep
-            .add_face(surface, same_sense, loops)
+            .add_face_with(surface, same_sense, loops, |index, edge| {
+                let file = edge_files.get(&index)?;
+                let key = curve_key(id, *file, edge.parameter_range(), edge.tolerance() / 2.0);
+                curves.get(&key)?.clone()
+            })
             .map_err(|error| Failure::new(id, TopologyError::Brep(error)))?;
         if !self.brep.has_readable_winding(index) {
             return Err(Failure::new(id, TopologyError::UnsupportedWinding));
@@ -1690,11 +1911,12 @@ impl<'a> ItemBuilder<'a> {
             .brep
             .add_edge(first, last, shape.curve, shape.range, shape.tolerance)
             .map_err(|error| Failure::new(id, TopologyError::Brep(error)))?;
+        self.edge_files.insert(index, id);
         Ok((index, shape.along))
     }
 
     /// `edge_shape` に、頂点のずれが上限を超えないことの確かめを足したもの
-    fn checked_edge_shape(&self, id: u64) -> Result<(EdgeShape, [(u64, f64); 2]), Failure> {
+    fn checked_edge_shape(&self, id: u64) -> CheckedEdgeShape {
         let (shape, deviations) = self.edge_shape(id)?;
         for (vertex, deviation) in deviations {
             if deviation * self.factor > self.limit {
