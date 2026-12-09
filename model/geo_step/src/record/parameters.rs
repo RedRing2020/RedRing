@@ -4,7 +4,7 @@ use crate::syntax::{Parameter, Record};
 
 /// エンティティの部分 `records` のうち、名前が `name` のもの（単純なエンティティは、その 1 つ）
 pub(super) fn part<'a>(records: &'a [Record], name: &str) -> Option<&'a Record> {
-    records.iter().find(|record| record.name == name)
+    records.iter().find(|record| &*record.name == name)
 }
 
 /// `index` 番目の引数
@@ -17,7 +17,7 @@ pub(super) fn real(parameter: &Parameter) -> Option<f64> {
     match parameter {
         Parameter::Real(value) => Some(*value),
         Parameter::Integer(value) => Some(*value as f64),
-        Parameter::Typed { value, .. } => real(value),
+        Parameter::Typed(typed) => real(&typed.value),
         _ => None,
     }
 }
@@ -48,8 +48,8 @@ pub(super) fn optional_reference(parameter: &Parameter) -> Option<Option<u64>> {
 /// 論理値（`.T.`・`.F.`。`.U.`（分からない）は `None`）
 pub(super) fn boolean(parameter: &Parameter) -> Option<bool> {
     match parameter {
-        Parameter::Enumeration(value) if value == "T" => Some(true),
-        Parameter::Enumeration(value) if value == "F" => Some(false),
+        Parameter::Enumeration(value) if &**value == "T" => Some(true),
+        Parameter::Enumeration(value) if &**value == "F" => Some(false),
         _ => None,
     }
 }

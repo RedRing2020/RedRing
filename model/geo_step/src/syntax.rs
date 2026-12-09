@@ -1,13 +1,15 @@
 //! STEP の構文（ISO 10303-21）: バイト列を、エンティティの表にする
 //!
 //! 幾何の計算をせず、形状の型も使わない（設計: BREP_AND_STEP_IMPORT_DESIGN.md 4.1・9.1）。ファイルから読んだ数で
-//! 先に領域を取らず、上限（`Limits`）を超えたら型つきのエラーを返す。
+//! 先に領域を取らず、上限（`Limits`）を超えたら型つきのエラーを返す。表のメモリの量は、読む前に見積もらず、読み
+//! ながら作った表の量を数えて上限と比べる。
 
 #[cfg(test)]
 mod tests;
 mod text;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use crate::progress::{ENTITY_INTERVAL, Progress};
 
@@ -19,10 +21,9 @@ use crate::progress::{ENTITY_INTERVAL, Progress};
 pub struct Limits {
     /// ファイルの大きさ（バイト）
     pub max_bytes: usize,
-    /// エンティティの数（同じ番号の重なりも数える）
-    pub(crate) max_entities: usize,
-    /// 引数の数（入れ子の中の引数も数える）
-    pub(crate) max_parameters: usize,
+    /// エンティティの表のメモリの量（バイト。読みながら作った表の量を数える。同じ番号の重なりで捨てた
+    /// エンティティも数える。領域の管理の分と、読んでいる途中の引数の並びを積む領域は含めない）
+    pub(crate) max_table_bytes: usize,
     /// 引数の入れ子の深さ
     pub(crate) max_depth: usize,
     /// 複合のエンティティの部分の数
@@ -33,8 +34,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_bytes: 512 * 1024 * 1024,
-            max_entities: 20_000_000,
-            max_parameters: 20_000_000,
+            max_table_bytes: 2 * 1024 * 1024 * 1024,
             max_depth: 64,
             max_records: 64,
         }
@@ -53,42 +53,75 @@ pub struct StepFile {
 }
 
 /// エンティティ（単純なエンティティは部分が 1 つ、複合のエンティティは部分が複数）
+///
+/// 単純なエンティティは、部分を別の領域に置かず、表の中に持つ。
 #[derive(Debug, Clone, PartialEq)]
-pub struct Entity {
-    pub records: Vec<Record>,
+pub struct Entity(Parts);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Parts {
+    Simple(Record),
+    Complex(Box<[Record]>),
+}
+
+impl Entity {
+    /// 部分の並び
+    pub fn records(&self) -> &[Record] {
+        match &self.0 {
+            Parts::Simple(record) => std::slice::from_ref(record),
+            Parts::Complex(records) => records,
+        }
+    }
+
+    /// 部分の並び（名前を直すため）
+    pub(crate) fn records_mut(&mut self) -> &mut [Record] {
+        match &mut self.0 {
+            Parts::Simple(record) => std::slice::from_mut(record),
+            Parts::Complex(records) => records,
+        }
+    }
 }
 
 /// エンティティの部分（名前と引数の並び。名前はファイルに書かれたとおり）
+///
+/// 名前は、同じ名前の間で 1 つの領域を共有する。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
-    pub name: String,
-    pub parameters: Vec<Parameter>,
+    pub name: Arc<str>,
+    pub parameters: Box<[Parameter]>,
 }
 
-/// 引数
+/// 引数（設計: BREP_AND_STEP_IMPORT_DESIGN.md 4.3。1 つあたり 24 バイトに収め、並びは余りの領域を持たない）
 #[derive(Debug, Clone, PartialEq)]
 pub enum Parameter {
     Integer(i64),
     /// 実数（有限の値だけ）
     Real(f64),
     /// 文字列（エスケープを直したもの）
-    String(String),
-    /// 列挙（`.T.` の `T` など、点を除いた名前）
-    Enumeration(String),
+    String(Box<str>),
+    /// 列挙（`.T.` の `T` など、点を除いた名前。同じ名前の間で 1 つの領域を共有する）
+    Enumeration(Arc<str>),
     /// ほかのエンティティの番号（番号の印 `#` に続く数）
     Reference(u64),
-    List(Vec<Parameter>),
+    List(Box<[Parameter]>),
     /// 型つきの値（`LENGTH_MEASURE(1.5)` など）
-    Typed {
-        name: String,
-        value: Box<Parameter>,
-    },
+    Typed(Box<TypedParameter>),
     /// バイナリ（`"` の間の 16 進の文字）
-    Binary(String),
+    Binary(Box<str>),
     /// なし（`$`）
     Unset,
     /// 派生（`*`）
     Derived,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Parameter>() == 24);
+
+/// 型つきの値（型の名前は、同じ名前の間で 1 つの領域を共有する）
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedParameter {
+    pub name: Arc<str>,
+    pub value: Parameter,
 }
 
 /// 構文を読めない理由
@@ -96,10 +129,8 @@ pub enum Parameter {
 pub enum SyntaxErrorKind {
     /// ファイルが大きさの上限を超える
     TooLarge,
-    /// エンティティの数が上限を超える
-    TooManyEntities,
-    /// 引数の数が上限を超える
-    TooManyParameters,
+    /// エンティティの表のメモリの量が上限を超える
+    TableTooLarge,
     /// 引数の入れ子が上限より深い
     TooDeep,
     /// 複合のエンティティの部分の数が上限を超える
@@ -127,8 +158,9 @@ impl std::fmt::Display for SyntaxError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = match &self.kind {
             SyntaxErrorKind::TooLarge => "the file is larger than the limit".to_string(),
-            SyntaxErrorKind::TooManyEntities => "too many entities".to_string(),
-            SyntaxErrorKind::TooManyParameters => "too many parameters".to_string(),
+            SyntaxErrorKind::TableTooLarge => {
+                "the entity table needs more memory than the limit".to_string()
+            }
             SyntaxErrorKind::TooDeep => "parameters are nested too deeply".to_string(),
             SyntaxErrorKind::TooManyRecords => "too many parts in a complex entity".to_string(),
             SyntaxErrorKind::UnexpectedEnd => "unexpected end of file".to_string(),
@@ -169,21 +201,23 @@ pub fn parse(
         lexer: Lexer::new(bytes),
         limits,
         progress,
-        parameters: 0,
+        table_bytes: 0,
         entities: 0,
+        names: HashSet::new(),
+        stack: Vec::new(),
     }
     .file()
 }
 
-/// 字句
+/// 字句（語と列挙の名前は、バイト列の中を指す）
 #[derive(Debug, Clone, PartialEq)]
-enum Token {
-    Keyword(String),
+enum Token<'a> {
+    Keyword(&'a str),
     Reference(u64),
     Integer(i64),
     Real(f64),
     String(String),
-    Enumeration(String),
+    Enumeration(&'a str),
     Binary(String),
     Dollar,
     Star,
@@ -271,7 +305,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// 次の字句
-    fn next(&mut self) -> Result<Token, SyntaxError> {
+    fn next(&mut self) -> Result<Token<'a>, SyntaxError> {
         self.skip_blank()?;
         let Some(byte) = self.peek_byte() else {
             return Ok(Token::End);
@@ -321,23 +355,22 @@ impl<'a> Lexer<'a> {
         Ok(token)
     }
 
-    fn single(&mut self, token: Token) -> Token {
+    fn single(&mut self, token: Token<'a>) -> Token<'a> {
         self.bump();
         token
     }
 
     /// 条件に合うバイトを切り出す（ASCII だけの字句に使う）
-    fn take_while(&mut self, accept: impl Fn(u8) -> bool) -> String {
+    fn take_while(&mut self, accept: impl Fn(u8) -> bool) -> &'a str {
         let start = self.position;
         while self.peek_byte().is_some_and(&accept) {
             self.bump();
         }
-        String::from_utf8_lossy(self.bytes.get(start..self.position).unwrap_or_default())
-            .into_owned()
+        self.text_from(start)
     }
 
     /// 整数か実数（実数は小数点を含む）
-    fn number(&mut self) -> Result<Token, SyntaxError> {
+    fn number(&mut self) -> Result<Token<'a>, SyntaxError> {
         let start = self.position;
         if matches!(self.peek_byte(), Some(b'+' | b'-')) {
             self.bump();
@@ -462,21 +495,30 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// 読んでいる途中の引数の並びのうち、エンティティを読み終えた後も持ち続ける数
+const STACK_KEPT: usize = 4096;
+
 /// 構文を読む
 struct Parser<'a, 'l, 'p, 'f> {
     lexer: Lexer<'a>,
     limits: &'l Limits,
     progress: &'p mut Progress<'f>,
-    parameters: usize,
+    /// 作った表のメモリの量（バイト）
+    table_bytes: usize,
+    /// 読んだエンティティの数（進み具合を知らせる区切りに使う）
     entities: usize,
+    /// 読んだ名前（エンティティ・型・列挙の名前を、同じ名前の間で共有する）
+    names: HashSet<Arc<str>>,
+    /// 読んでいる途中の引数の並び（入れ子の並びも積む。並びを読み終えたら、その分を余りのない領域に移す）
+    stack: Vec<Parameter>,
 }
 
-impl Parser<'_, '_, '_, '_> {
+impl<'a> Parser<'a, '_, '_, '_> {
     fn error(&self, kind: SyntaxErrorKind) -> SyntaxError {
         self.lexer.error(kind)
     }
 
-    fn expect(&mut self, expected: Token, name: &'static str) -> Result<(), SyntaxError> {
+    fn expect(&mut self, expected: Token<'_>, name: &'static str) -> Result<(), SyntaxError> {
         let token = self.lexer.next()?;
         if token == expected {
             Ok(())
@@ -488,7 +530,28 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn expect_keyword(&mut self, keyword: &str, name: &'static str) -> Result<(), SyntaxError> {
-        self.expect(Token::Keyword(keyword.to_string()), name)
+        self.expect(Token::Keyword(keyword), name)
+    }
+
+    /// 表のメモリの量に `bytes` を足す
+    fn grow_table(&mut self, bytes: usize) -> Result<(), SyntaxError> {
+        self.table_bytes = self.table_bytes.saturating_add(bytes);
+        if self.table_bytes > self.limits.max_table_bytes {
+            return Err(self.error(SyntaxErrorKind::TableTooLarge));
+        }
+        Ok(())
+    }
+
+    /// 名前 `text`（読んだ名前と同じなら、その領域を共有する）
+    fn name(&mut self, text: &str) -> Result<Arc<str>, SyntaxError> {
+        if let Some(name) = self.names.get(text) {
+            return Ok(Arc::clone(name));
+        }
+        // 名前の文字・共有の数の領域・名前の表の位置
+        self.grow_table(text.len() + 2 * size_of::<usize>() + size_of::<Arc<str>>())?;
+        let name: Arc<str> = Arc::from(text);
+        self.names.insert(Arc::clone(&name));
+        Ok(name)
     }
 
     fn file(mut self) -> Result<StepFile, SyntaxError> {
@@ -501,7 +564,7 @@ impl Parser<'_, '_, '_, '_> {
         let mut duplicates = Vec::new();
         loop {
             match self.lexer.next()? {
-                Token::Keyword(keyword) if keyword == "DATA" => {
+                Token::Keyword("DATA") => {
                     // 第 3 版の DATA は、名前とスキーマの引数を持てる
                     match self.lexer.next()? {
                         Token::Semicolon => {}
@@ -514,12 +577,10 @@ impl Parser<'_, '_, '_, '_> {
                     }
                     self.data(&mut entities, &mut duplicates)?;
                 }
-                Token::Keyword(keyword)
-                    if matches!(keyword.as_str(), "ANCHOR" | "REFERENCE" | "SIGNATURE") =>
-                {
+                Token::Keyword("ANCHOR" | "REFERENCE" | "SIGNATURE") => {
                     self.lexer.skip_section()?;
                 }
-                Token::Keyword(keyword) if keyword == "END-ISO-10303-21" => {
+                Token::Keyword("END-ISO-10303-21") => {
                     self.expect(Token::Semicolon, "';'")?;
                     return Ok(StepFile {
                         schemas,
@@ -540,18 +601,18 @@ impl Parser<'_, '_, '_, '_> {
         let mut schemas = Vec::new();
         loop {
             match self.lexer.next()? {
-                Token::Keyword(keyword) if keyword == "ENDSEC" => {
+                Token::Keyword("ENDSEC") => {
                     self.expect(Token::Semicolon, "';'")?;
                     return Ok(schemas);
                 }
                 Token::Keyword(name) => {
                     let Record { name, parameters } = self.record(name)?;
                     self.expect(Token::Semicolon, "';'")?;
-                    if name == "FILE_SCHEMA"
+                    if &*name == "FILE_SCHEMA"
                         && let Some(Parameter::List(names)) = parameters.first()
                     {
                         schemas.extend(names.iter().filter_map(|name| match name {
-                            Parameter::String(name) => Some(name.clone()),
+                            Parameter::String(name) => Some(name.to_string()),
                             _ => None,
                         }));
                     }
@@ -570,7 +631,7 @@ impl Parser<'_, '_, '_, '_> {
     ) -> Result<(), SyntaxError> {
         loop {
             let id = match self.lexer.next()? {
-                Token::Keyword(keyword) if keyword == "ENDSEC" => {
+                Token::Keyword("ENDSEC") => {
                     return self.expect(Token::Semicolon, "';'");
                 }
                 Token::Reference(id) => id,
@@ -578,17 +639,15 @@ impl Parser<'_, '_, '_, '_> {
                 _ => return Err(self.error(SyntaxErrorKind::Unexpected("an entity instance"))),
             };
             self.entities += 1;
-            if self.entities > self.limits.max_entities {
-                return Err(self.error(SyntaxErrorKind::TooManyEntities));
-            }
+            self.grow_table(size_of::<(u64, Entity)>())?;
             if self.entities.is_multiple_of(ENTITY_INTERVAL)
                 && (self.progress)(self.lexer.position, self.lexer.bytes.len()).is_break()
             {
                 return Err(self.error(SyntaxErrorKind::Cancelled));
             }
             self.expect(Token::Equals, "'='")?;
-            let records = match self.lexer.next()? {
-                Token::Keyword(name) => vec![self.record(name)?],
+            let parts = match self.lexer.next()? {
+                Token::Keyword(name) => Parts::Simple(self.record(name)?),
                 // 複合のエンティティ: (NAME(...) NAME(...) ...)
                 Token::Open => {
                     let mut records = Vec::new();
@@ -599,6 +658,7 @@ impl Parser<'_, '_, '_, '_> {
                                 if records.len() >= self.limits.max_records {
                                     return Err(self.error(SyntaxErrorKind::TooManyRecords));
                                 }
+                                self.grow_table(size_of::<Record>())?;
                                 records.push(self.record(name)?);
                             }
                             Token::End => return Err(self.error(SyntaxErrorKind::UnexpectedEnd)),
@@ -609,7 +669,7 @@ impl Parser<'_, '_, '_, '_> {
                             }
                         }
                     }
-                    records
+                    Parts::Complex(records.into_boxed_slice())
                 }
                 Token::End => return Err(self.error(SyntaxErrorKind::UnexpectedEnd)),
                 _ => return Err(self.error(SyntaxErrorKind::Unexpected("an entity name"))),
@@ -617,35 +677,47 @@ impl Parser<'_, '_, '_, '_> {
             self.expect(Token::Semicolon, "';'")?;
             match entities.entry(id) {
                 std::collections::btree_map::Entry::Vacant(vacant) => {
-                    vacant.insert(Entity { records });
+                    vacant.insert(Entity(parts));
                 }
-                std::collections::btree_map::Entry::Occupied(_) => duplicates.push(id),
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    self.grow_table(size_of::<u64>())?;
+                    duplicates.push(id);
+                }
             }
         }
     }
 
     /// 名前 `name` の後ろの、`(` から `)` までの引数の並びを読んだエンティティの部分
-    fn record(&mut self, name: String) -> Result<Record, SyntaxError> {
+    fn record(&mut self, name: &str) -> Result<Record, SyntaxError> {
+        let name = self.name(name)?;
         self.expect(Token::Open, "'('")?;
         let parameters = self.list_rest(1)?;
         Ok(Record { name, parameters })
     }
 
     /// `(` の後ろから `)` までの引数の並び（`depth` は入れ子の深さ）
-    fn list_rest(&mut self, depth: usize) -> Result<Vec<Parameter>, SyntaxError> {
+    fn list_rest(&mut self, depth: usize) -> Result<Box<[Parameter]>, SyntaxError> {
         if depth > self.limits.max_depth {
             return Err(self.error(SyntaxErrorKind::TooDeep));
         }
-        let mut parameters = Vec::new();
+        let start = self.stack.len();
         let mut token = self.lexer.next()?;
         if token == Token::Close {
-            return Ok(parameters);
+            return Ok(Box::default());
         }
         loop {
-            parameters.push(self.parameter(token, depth)?);
+            let parameter = self.parameter(token, depth)?;
+            self.stack.push(parameter);
             match self.lexer.next()? {
                 Token::Comma => token = self.lexer.next()?,
-                Token::Close => return Ok(parameters),
+                Token::Close => {
+                    let parameters = self.stack.drain(start..).collect();
+                    // 大きな並びを読んだ後に、表に数えない領域を持ち続けない
+                    if start == 0 {
+                        self.stack.shrink_to(STACK_KEPT);
+                    }
+                    return Ok(parameters);
+                }
                 Token::End => return Err(self.error(SyntaxErrorKind::UnexpectedEnd)),
                 _ => return Err(self.error(SyntaxErrorKind::Unexpected("',' or ')'"))),
             }
@@ -653,18 +725,21 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     /// 字句 `token` から始まる引数 1 つ
-    fn parameter(&mut self, token: Token, depth: usize) -> Result<Parameter, SyntaxError> {
-        self.parameters += 1;
-        if self.parameters > self.limits.max_parameters {
-            return Err(self.error(SyntaxErrorKind::TooManyParameters));
-        }
+    fn parameter(&mut self, token: Token<'a>, depth: usize) -> Result<Parameter, SyntaxError> {
+        self.grow_table(size_of::<Parameter>())?;
         Ok(match token {
             Token::Integer(value) => Parameter::Integer(value),
             Token::Real(value) => Parameter::Real(value),
-            Token::String(value) => Parameter::String(value),
-            Token::Enumeration(value) => Parameter::Enumeration(value),
+            Token::String(value) => {
+                self.grow_table(value.len())?;
+                Parameter::String(value.into_boxed_str())
+            }
+            Token::Enumeration(value) => Parameter::Enumeration(self.name(value)?),
             Token::Reference(value) => Parameter::Reference(value),
-            Token::Binary(value) => Parameter::Binary(value),
+            Token::Binary(value) => {
+                self.grow_table(value.len())?;
+                Parameter::Binary(value.into_boxed_str())
+            }
             Token::Dollar => Parameter::Unset,
             Token::Star => Parameter::Derived,
             Token::Open => Parameter::List(self.list_rest(depth + 1)?),
@@ -672,14 +747,14 @@ impl Parser<'_, '_, '_, '_> {
                 if depth + 1 > self.limits.max_depth {
                     return Err(self.error(SyntaxErrorKind::TooDeep));
                 }
+                // 中の値は、引数として数える
+                self.grow_table(size_of::<TypedParameter>() - size_of::<Parameter>())?;
+                let name = self.name(name)?;
                 self.expect(Token::Open, "'('")?;
                 let token = self.lexer.next()?;
                 let value = self.parameter(token, depth + 1)?;
                 self.expect(Token::Close, "')'")?;
-                Parameter::Typed {
-                    name,
-                    value: Box::new(value),
-                }
+                Parameter::Typed(Box::new(TypedParameter { name, value }))
             }
             Token::End => return Err(self.error(SyntaxErrorKind::UnexpectedEnd)),
             _ => return Err(self.error(SyntaxErrorKind::Unexpected("a parameter"))),

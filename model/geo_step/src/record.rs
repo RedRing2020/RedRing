@@ -23,7 +23,8 @@ use parameters::{
     at, boolean, integer, integers, list, optional_reference, part, real, reals, reference,
     references, text,
 };
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
 /// B-spline の制御点の数の上限（1 つの曲線・曲面）
 const MAX_CONTROL_POINTS: usize = 1_000_000;
@@ -325,15 +326,16 @@ pub fn read(mut file: StepFile, progress: &mut Progress<'_>) -> Result<Records, 
 /// 読む）
 const PASSES: usize = 4;
 
-/// 短い名前で書かれたエンティティを、正式な名前に直す
+/// 短い名前で書かれたエンティティを、正式な名前に直す（直した名前は、同じ名前の間で 1 つの領域を共有する）
 fn to_long_names(file: &mut StepFile) {
+    let mut long_names: HashMap<&'static str, Arc<str>> = HashMap::new();
     for record in file
         .entities
         .values_mut()
-        .flat_map(|entity| entity.records.iter_mut())
+        .flat_map(|entity| entity.records_mut().iter_mut())
     {
         if let Some(long) = short_names::long_name(&record.name) {
-            record.name = long.to_string();
+            record.name = Arc::clone(long_names.entry(long).or_insert_with(|| Arc::from(long)));
         }
     }
 }
@@ -357,8 +359,8 @@ impl Reader<'_, '_> {
             .file
             .entities
             .get(&id)
-            .and_then(|entity| entity.records.first())
-            .map(|record| record.name.clone())
+            .and_then(|entity| entity.records().first())
+            .map(|record| record.name.to_string())
             .unwrap_or_default();
         self.records.skipped.push(Skipped { id, name, reason });
     }
@@ -368,7 +370,7 @@ impl Reader<'_, '_> {
         let file = self.file;
         for (&id, entity) in &file.entities {
             self.steps.step()?;
-            let Some(record) = entity.records.first() else {
+            let Some(record) = entity.records().first() else {
                 continue;
             };
             let (name, items, context) = match representation(record) {
@@ -395,8 +397,8 @@ impl Reader<'_, '_> {
                 let Some(item_name) = file
                     .entities
                     .get(&item)
-                    .and_then(|entity| entity.records.first())
-                    .map(|record| record.name.as_str())
+                    .and_then(|entity| entity.records().first())
+                    .map(|record| &*record.name)
                 else {
                     self.skip(item, SkipReason::MissingReference);
                     continue;
@@ -499,7 +501,7 @@ impl Reader<'_, '_> {
             self.skip(id, SkipReason::MissingReference);
             return;
         };
-        let read = match entity.records.as_slice() {
+        let read = match entity.records() {
             [record] => self.simple(id, record, length, angle),
             records => self.complex(id, records),
         };
@@ -545,7 +547,7 @@ impl Reader<'_, '_> {
                 .and_then(optional_reference)
                 .ok_or_else(malformed)
         };
-        let follow = match record.name.as_str() {
+        let follow = match &*record.name {
             "CARTESIAN_POINT" => {
                 let coordinates = at(record, 1).and_then(reals).ok_or_else(malformed)?;
                 let [x, y, z] = coordinates.as_slice() else {
@@ -806,7 +808,7 @@ impl Reader<'_, '_> {
                     Topology::FaceBound {
                         bound,
                         orientation: flag(2),
-                        outer: record.name == "FACE_OUTER_BOUND",
+                        outer: &*record.name == "FACE_OUTER_BOUND",
                     },
                 );
                 vec![bound]
@@ -854,7 +856,7 @@ impl Reader<'_, '_> {
                     id,
                     Topology::Shell {
                         faces: faces.clone(),
-                        closed: record.name == "CLOSED_SHELL",
+                        closed: &*record.name == "CLOSED_SHELL",
                     },
                 );
                 faces
@@ -972,7 +974,7 @@ enum RepresentationRecord {
 /// 含むもの）、製品と表現を結ぶもの（`SHAPE_DEFINITION_REPRESENTATION` など、引数が 2 つのもの）は、形状の
 /// 表現として扱わない。
 fn representation(record: &Record) -> RepresentationRecord {
-    let name = record.name.as_str();
+    let name = &*record.name;
     if !name.ends_with("REPRESENTATION")
         || name == "DEFINITIONAL_REPRESENTATION"
         || name.contains("PRESENTATION_")

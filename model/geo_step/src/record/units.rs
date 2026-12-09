@@ -31,8 +31,8 @@ pub struct Context {
 /// 番号 `id` の表現の文脈を読む（表現の文脈でなければ `None`）
 pub(super) fn context(file: &StepFile, id: u64) -> Option<Context> {
     let entity = file.entities.get(&id)?;
-    let geometric = part(&entity.records, "GEOMETRIC_REPRESENTATION_CONTEXT");
-    if geometric.is_none() && part(&entity.records, "REPRESENTATION_CONTEXT").is_none() {
+    let geometric = part(entity.records(), "GEOMETRIC_REPRESENTATION_CONTEXT");
+    if geometric.is_none() && part(entity.records(), "REPRESENTATION_CONTEXT").is_none() {
         return None;
     }
     let dimension = geometric
@@ -44,7 +44,7 @@ pub(super) fn context(file: &StepFile, id: u64) -> Option<Context> {
                 .and_then(|record| at(record, 2))
                 .and_then(super::parameters::integer)
         });
-    let units = part(&entity.records, "GLOBAL_UNIT_ASSIGNED_CONTEXT")
+    let units = part(entity.records(), "GLOBAL_UNIT_ASSIGNED_CONTEXT")
         .and_then(|record| at(record, 0))
         .and_then(references)
         .unwrap_or_default();
@@ -57,7 +57,7 @@ pub(super) fn context(file: &StepFile, id: u64) -> Option<Context> {
             _ => {}
         }
     }
-    let uncertainty_mm = part(&entity.records, "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")
+    let uncertainty_mm = part(entity.records(), "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")
         .and_then(|record| at(record, 0))
         .and_then(references)
         .and_then(|uncertainties| {
@@ -84,9 +84,9 @@ enum UnitKind {
 /// 単位の種類と、その倍率（長さは mm へ、角度は度へ。読めなければ `None`）
 fn unit_kind(file: &StepFile, id: u64) -> Option<(UnitKind, Option<f64>)> {
     let entity = file.entities.get(&id)?;
-    let kind = if part(&entity.records, "LENGTH_UNIT").is_some() {
+    let kind = if part(entity.records(), "LENGTH_UNIT").is_some() {
         UnitKind::Length
-    } else if part(&entity.records, "PLANE_ANGLE_UNIT").is_some() {
+    } else if part(entity.records(), "PLANE_ANGLE_UNIT").is_some() {
         UnitKind::PlaneAngle
     } else {
         UnitKind::Other
@@ -99,7 +99,7 @@ fn unit_factor(file: &StepFile, entity: &Entity, kind: UnitKind, depth: usize) -
     if depth > MAX_CONVERSION_DEPTH {
         return None;
     }
-    if let Some(si) = part(&entity.records, "SI_UNIT") {
+    if let Some(si) = part(entity.records(), "SI_UNIT") {
         let prefix = match at(si, 0).and_then(enumeration) {
             Some(prefix) => si_prefix(prefix)?,
             None => 1.0,
@@ -111,7 +111,7 @@ fn unit_factor(file: &StepFile, entity: &Entity, kind: UnitKind, depth: usize) -
         };
         return Some(prefix * base);
     }
-    let conversion = part(&entity.records, "CONVERSION_BASED_UNIT")?;
+    let conversion = part(entity.records(), "CONVERSION_BASED_UNIT")?;
     // 度は、計算した π を使わず、度として読む
     if kind == UnitKind::PlaneAngle
         && at(conversion, 0)
@@ -121,7 +121,7 @@ fn unit_factor(file: &StepFile, entity: &Entity, kind: UnitKind, depth: usize) -
         return Some(1.0);
     }
     let measure = file.entities.get(&at(conversion, 1).and_then(reference)?)?;
-    let measure = measure_part(&measure.records)?;
+    let measure = measure_part(measure.records())?;
     let value = at(measure, 0).and_then(real)?;
     let base = file.entities.get(&at(measure, 1).and_then(reference)?)?;
     Some(value * unit_factor(file, base, kind, depth + 1)?)
@@ -152,12 +152,12 @@ fn si_prefix(prefix: &str) -> Option<f64> {
 
 /// 長さの許容誤差（`UNCERTAINTY_MEASURE_WITH_UNIT`）を mm に直した値
 fn uncertainty_mm(file: &StepFile, id: u64) -> Option<f64> {
-    let records = &file.entities.get(&id)?.records;
+    let records = &file.entities.get(&id)?.records();
     part(records, "UNCERTAINTY_MEASURE_WITH_UNIT")?;
     let record = measure_part(records)?;
     let value = at(record, 0).and_then(real)?;
     let unit = file.entities.get(&at(record, 1).and_then(reference)?)?;
-    part(&unit.records, "LENGTH_UNIT")?;
+    part(unit.records(), "LENGTH_UNIT")?;
     Some(value * unit_factor(file, unit, UnitKind::Length, 0)?)
 }
 
