@@ -383,6 +383,7 @@ redring（view/app） → stage → render
 - [`FIXTURE_SEPARATION_DESIGN.md`](FIXTURE_SEPARATION_DESIGN.md) - Model fixtures の分離方針
 - [`BATCH_COMPUTE_PLATFORM_DESIGN.md`](BATCH_COMPUTE_PLATFORM_DESIGN.md) - 夜間バッチ計算基盤（Docker ヘッドレス + Kubernetes）
 - [`SPACE_MODEL_FILE_DESIGN.md`](SPACE_MODEL_FILE_DESIGN.md) - 空間モデル（モデルファイル `.rrm`）の内容・形式・ID の保ち方
+- [`PRODUCT_STRUCTURE_DESIGN.md`](PRODUCT_STRUCTURE_DESIGN.md) - 製品構造（部品の定義と出現の木）と、面の参照（出現の道筋と面の ID の組）
 - [`COMMAND_AND_BACKGROUND_TASK_DESIGN.md`](COMMAND_AND_BACKGROUND_TASK_DESIGN.md) - コマンドの層（実行のスタックと割り込みの宣言）と、時間のかかる処理を別のスレッドで動かす仕組み
 - [`TOOL_LIBRARY_DESIGN.md`](TOOL_LIBRARY_DESIGN.md) - ツールライブラリ（工具の台帳。複数のクライアントの環境では共有フォルダで使う）と、加工工程の工具の持ち方、工作機械の T 番号の表
 - [`issue-412-artifact-api-naming-archive-note.md`](../archive/issues/issue-412-artifact-api-naming-archive-note.md) - artifact API 命名整理の判断記録
