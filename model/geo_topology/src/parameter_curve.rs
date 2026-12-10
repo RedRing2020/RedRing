@@ -68,21 +68,22 @@ impl<T: Scalar> ParameterCurve<T> {
     }
 
     /// 曲面 `surface` の上で、母曲線 `curve` の区間 `range` を表すパラメータ曲線（正確な形が `tolerance` の
-    /// 中に収まればその形、収まらなければ `tolerance` を目安に当てはめた NURBS 曲線）の、曲面の上で評価した
+    /// 中に収まればその形、収まらなければ `tolerance` を目安に当てはめた NURBS 曲線）と、曲面の上で評価した
     /// 点と母曲線の点のずれの最大（パラメータ曲線を作れなければ `None`）
     ///
     /// 当てはめたずれは `tolerance` を超えることがある。ずれ以上に広げた目安で `new` を呼べば、パラメータ曲線を
-    /// 作れる。NURBS 曲面・押し出しの面の上では、曲面への最も近い点までの距離ではなく、このずれで稜線の
-    /// 曲面からのずれを測る（最も近い点の探索は、曲面の離れた部分に落ちて、ないずれを返すことがあるため）。
-    pub fn deviation(
+    /// 作れる。ずれが `tolerance` の中なら、パラメータ曲線は `new` と同じになる。NURBS 曲面・押し出しの面の
+    /// 上では、曲面への最も近い点までの距離ではなく、このずれで稜線の曲面からのずれを測る（最も近い点の探索は、
+    /// 曲面の離れた部分に落ちて、ないずれを返すことがあるため）。
+    pub fn with_deviation(
         surface: &SurfaceRef<T>,
         curve: &CurveRef<T>,
         range: (T, T),
         tolerance: T,
-    ) -> Option<T> {
+    ) -> Option<(Self, T)> {
         match Self::exact_candidate(surface, curve, range) {
-            Some((_, deviation)) if deviation <= tolerance => Some(deviation),
-            _ => fitting::fit(surface, curve, range, tolerance).map(|(_, deviation)| deviation),
+            Some((candidate, deviation)) if deviation <= tolerance => Some((candidate, deviation)),
+            _ => fitting::fit(surface, curve, range, tolerance),
         }
     }
 

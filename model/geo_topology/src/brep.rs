@@ -17,6 +17,10 @@ use geo_contracts::{NurbsCurve3DProperties, Scalar};
 use geo_shapes::{CurveRef, SurfaceRef};
 use std::collections::{HashMap, HashSet};
 
+/// 前に作ったパラメータ曲線とずれを、稜線ごとに返す閉包（`Brep::add_face_with`）
+type KnownParameterCurve<'a, T> =
+    dyn Fn(EdgeIndex, &BrepEdge<T>) -> Option<(ParameterCurve<T>, T)> + 'a;
+
 macro_rules! element_index {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -396,6 +400,25 @@ impl<T: Scalar> Brep<T> {
         same_sense: bool,
         loops: Vec<Vec<EdgeUse>>,
     ) -> Result<FaceIndex, BrepError> {
+        self.add_face_with(surface, same_sense, loops, |_, _| None)
+    }
+
+    /// `add_face` と同じく面を足す。稜線の使用のパラメータ曲線は、`known` が返せばそれを使い、返さなければ作る
+    ///
+    /// `known` は、稜線（表の稜線の位置と稜線）の母曲線の区間を、曲面 `surface` の上で、稜線の許容誤差の半分を
+    /// 目安に [`ParameterCurve::with_deviation`] で作ったパラメータ曲線とずれを返す（前に求めたものを使い回す
+    /// ため）。ずれが目安を超えれば、パラメータ曲線を作れないとする（`add_face` と同じ結果になる）。
+    ///
+    /// # Errors
+    ///
+    /// `add_face` と同じ。
+    pub fn add_face_with(
+        &mut self,
+        surface: SurfaceRef<T>,
+        same_sense: bool,
+        loops: Vec<Vec<EdgeUse>>,
+        known: impl Fn(EdgeIndex, &BrepEdge<T>) -> Option<(ParameterCurve<T>, T)>,
+    ) -> Result<FaceIndex, BrepError> {
         let mut loop_curves = Vec::with_capacity(loops.len());
         for uses in &loops {
             if uses.is_empty() {
@@ -407,7 +430,7 @@ impl<T: Scalar> Brep<T> {
             {
                 return Err(BrepError::UnknownEdge);
             }
-            loop_curves.push(self.loop_parameter_curves(&surface, same_sense, uses)?);
+            loop_curves.push(self.loop_parameter_curves(&surface, same_sense, uses, &known)?);
         }
         let face = FaceIndex(self.faces.len());
         let mut loop_indices = Vec::with_capacity(loops.len());
@@ -446,6 +469,7 @@ impl<T: Scalar> Brep<T> {
         surface: &SurfaceRef<T>,
         same_sense: bool,
         uses: &[EdgeUse],
+        known: &KnownParameterCurve<'_, T>,
     ) -> Result<Vec<ParameterCurve<T>>, BrepError> {
         let (u_period, v_period) = surface.periods();
         let mut curves: Vec<ParameterCurve<T>> = Vec::with_capacity(uses.len());
@@ -453,12 +477,11 @@ impl<T: Scalar> Brep<T> {
         let mut previous: Option<(Point2D<T>, VertexIndex, T, T)> = None;
         for &edge_use in uses {
             let edge = self.edge(edge_use.edge);
-            let curve = ParameterCurve::new(
-                surface,
-                &edge.curve,
-                edge.parameter_range,
-                edge.tolerance * T::from_f64(0.5),
-            )
+            let target = edge.tolerance * T::from_f64(0.5);
+            let curve = match known(edge_use.edge, edge) {
+                Some((curve, deviation)) => (deviation <= target).then_some(curve),
+                None => ParameterCurve::new(surface, &edge.curve, edge.parameter_range, target),
+            }
             .ok_or(BrepError::NoParameterCurve)?;
             let (t_start, t_end) = use_parameters(edge, edge_use);
             let start = curve.point_at(t_start).ok_or(BrepError::NoParameterCurve)?;
@@ -591,6 +614,7 @@ impl<T: Scalar> Brep<T> {
                     &face.surface,
                     same_sense,
                     &self.loops[loop_index.0].uses,
+                    &|_, _| None,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -618,7 +642,8 @@ impl<T: Scalar> Brep<T> {
                 forward: !edge_use.forward,
             })
             .collect();
-        let parameter_curves = self.loop_parameter_curves(&face.surface, face.same_sense, &uses)?;
+        let parameter_curves =
+            self.loop_parameter_curves(&face.surface, face.same_sense, &uses, &|_, _| None)?;
         // 稜線の使用の位置を、逆にした並びの位置にする
         // （継ぎ目の稜線は、同じループに 2 回あるため、稜線ごとに 1 回だけ直す）
         let last = uses.len() - 1;

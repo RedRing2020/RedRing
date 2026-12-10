@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
-    TopoCircle3D, TopoConicalSurface3D, TopoCylindricalSurface3D, TopoInfiniteLine3D, TopoPlane3D,
-    TopoSphericalSurface3D, TopoTorusSurface3D,
+    TopoCircle3D, TopoConicalSurface3D, TopoCylindricalSurface3D, TopoEllipse3D,
+    TopoInfiniteLine3D, TopoPlane3D, TopoSphericalSurface3D, TopoTorusSurface3D,
 };
 use geo_contracts::{
     Angle, Circle3DConstructor, Circle3DEvaluation, ConicalSurface3DConstructor,
-    CylindricalSurface3DConstructor, InfiniteLine3DConstructor, NurbsCurve3DConstructor,
-    NurbsSurface3DConstructor, Plane3DConstructor, SphericalSurface3DConstructor,
-    TorusSurface3DConstructor, TorusSurface3DEvaluation,
+    CylindricalSurface3DConstructor, Ellipse3DConstructor, InfiniteLine3DConstructor,
+    NurbsCurve3DConstructor, NurbsSurface3DConstructor, Plane3DConstructor,
+    SphericalSurface3DConstructor, TorusSurface3DConstructor, TorusSurface3DEvaluation,
 };
 use geo_core::Direction3D;
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
@@ -837,6 +837,86 @@ fn an_edge_without_an_exact_parameter_curve_is_refused() {
 
     assert_eq!(
         brep.add_face(surface, true, vec![vec![forward(edge)]]),
+        Err(BrepError::NoParameterCurve)
+    );
+}
+
+/// 中心が原点・軸が Z の半径 2 の円柱と、それを斜めに切る楕円の 1 周の稜線（正確な形にならず、パラメータ
+/// 曲線を当てはめる。稜線の許容誤差は 1e-6）
+fn cylinder_with_an_ellipse() -> (SurfaceRef<f64>, Brep<f64>, EdgeIndex) {
+    let surface = SurfaceRef::Cylinder(
+        TopoCylindricalSurface3D::new_standard(Point3D::new(0.0, 0.0, 0.0), 2.0).unwrap(),
+    );
+    let direction = |x, y, z| Direction3D::from_vector(crate::Vector3D::new(x, y, z)).unwrap();
+    let ellipse = CurveRef::Ellipse(
+        TopoEllipse3D::new(
+            Point3D::new(0.0, 0.0, 1.0),
+            2.0 * 2.0_f64.sqrt(),
+            2.0,
+            direction(1.0, 0.0, -1.0),
+            direction(1.0, 0.0, 1.0),
+        )
+        .unwrap(),
+    );
+    // 当てはめが目安（稜線の許容誤差の半分）に収まる、稜線と頂点の許容誤差
+    const EDGE_TOLERANCE: f64 = 1.0e-6;
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let vertex = brep
+        .add_vertex(ellipse.point_at_parameter(0.0), EDGE_TOLERANCE)
+        .unwrap();
+    let edge = brep
+        .add_edge(vertex, vertex, ellipse, (0.0, TAU), EDGE_TOLERANCE)
+        .unwrap();
+    (surface, brep, edge)
+}
+
+#[test]
+fn a_known_parameter_curve_gives_the_same_face_as_making_it() {
+    let (surface, mut made, edge) = cylinder_with_an_ellipse();
+    let mut reused = made.clone();
+    let face = made
+        .add_face(surface.clone(), true, vec![vec![forward(edge)]])
+        .unwrap();
+    let known = |_: EdgeIndex, built: &BrepEdge<f64>| {
+        ParameterCurve::with_deviation(
+            &surface,
+            built.curve(),
+            built.parameter_range(),
+            built.tolerance() * 0.5,
+        )
+    };
+    let reused_face = reused
+        .add_face_with(surface.clone(), true, vec![vec![forward(edge)]], known)
+        .unwrap();
+
+    let curve = |brep: &Brep<f64>, face: FaceIndex| {
+        brep.face_loop(brep.face(face).loops()[0])
+            .parameter_curves()[0]
+            .clone()
+    };
+    let (made_curve, reused_curve) = (curve(&made, face), curve(&reused, reused_face));
+    assert!(matches!(made_curve, ParameterCurve::Nurbs(_)));
+    for t in [0.0, 1.0, TAU] {
+        assert_eq!(made_curve.point_at(t), reused_curve.point_at(t));
+    }
+}
+
+#[test]
+fn a_known_parameter_curve_outside_half_the_edge_tolerance_is_refused() {
+    let (surface, mut brep, edge) = cylinder_with_an_ellipse();
+    // 作れる組でも、渡したずれが目安を超えれば、パラメータ曲線を作れないとする
+    let known = |_: EdgeIndex, built: &BrepEdge<f64>| {
+        ParameterCurve::with_deviation(
+            &surface,
+            built.curve(),
+            built.parameter_range(),
+            built.tolerance() * 0.5,
+        )
+        .map(|(curve, _)| (curve, built.tolerance()))
+    };
+
+    assert_eq!(
+        brep.add_face_with(surface.clone(), true, vec![vec![forward(edge)]], known),
         Err(BrepError::NoParameterCurve)
     );
 }
