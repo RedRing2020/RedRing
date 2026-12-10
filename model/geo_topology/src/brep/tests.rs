@@ -858,12 +858,14 @@ fn cylinder_with_an_ellipse() -> (SurfaceRef<f64>, Brep<f64>, EdgeIndex) {
         )
         .unwrap(),
     );
+    // 当てはめが目安（稜線の許容誤差の半分）に収まる、稜線と頂点の許容誤差
+    const EDGE_TOLERANCE: f64 = 1.0e-6;
     let mut brep = Brep::new(tolerances()).unwrap();
     let vertex = brep
-        .add_vertex(ellipse.point_at_parameter(0.0), 1.0e-6)
+        .add_vertex(ellipse.point_at_parameter(0.0), EDGE_TOLERANCE)
         .unwrap();
     let edge = brep
-        .add_edge(vertex, vertex, ellipse, (0.0, TAU), 1.0e-6)
+        .add_edge(vertex, vertex, ellipse, (0.0, TAU), EDGE_TOLERANCE)
         .unwrap();
     (surface, brep, edge)
 }

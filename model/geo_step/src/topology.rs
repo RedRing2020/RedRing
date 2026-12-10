@@ -29,7 +29,7 @@ use geo_topology::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::TAU;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 /// 向きの旗を重ねる入れ子（`ORIENTED_FACE` など）の段の上限
@@ -341,8 +341,9 @@ fn build_items(
         .map_or(1, std::num::NonZeroUsize::get)
         .min(total);
     let mut pieces: Vec<Option<ItemPiece>> = std::iter::repeat_with(|| None).take(total).collect();
+    // 次に作る要素の位置（止めるときは要素の数にし、それより後は取らせない。止める前に取った要素は作り終える）
     let next = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
+    let stop = || next.store(order.len(), Ordering::Relaxed);
     let build_piece = |item: u64, context: &BuildContext| {
         build_item(context, item, MAX_REBUILDS).map(|result| ItemPiece {
             built: result.built,
@@ -352,12 +353,9 @@ fn build_items(
     };
     // 次の要素を取って作り、要素の位置と作ったものを送ることを、止めるまで、または要素がなくなるまで繰り返す
     let work = |sender: mpsc::Sender<(usize, Result<ItemPiece, BrepError>)>| {
-        while !stop.load(Ordering::Relaxed) {
-            let Some(&(position, (item, context), _)) =
-                order.get(next.fetch_add(1, Ordering::Relaxed))
-            else {
-                break;
-            };
+        while let Some(&(position, (item, context), _)) =
+            order.get(next.fetch_add(1, Ordering::Relaxed))
+        {
             if sender
                 .send((position, build_piece(*item, context)))
                 .is_err()
@@ -370,13 +368,13 @@ fn build_items(
     // 作った要素を置き、進み具合を知らせる（止めると言われたら、ほかのスレッドに次の要素を取らせない）
     let mut done = 0;
     let mut receive = |position: usize, piece: Result<ItemPiece, BrepError>| {
-        let piece = piece.inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
+        let piece = piece.inspect_err(|_| stop())?;
         if let Some(slot) = pieces.get_mut(position) {
             *slot = Some(piece);
         }
         done += 1;
         if done < total && progress(done, total).is_break() {
-            stop.store(true, Ordering::Relaxed);
+            stop();
             return Err(BuildError::Cancelled);
         }
         Ok(())
