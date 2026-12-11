@@ -7,9 +7,10 @@ use geo_entity::Metadata;
 
 use super::*;
 use crate::background_task::{BackgroundTask, TaskOutcome};
+use crate::product_shape::step_import::ImportedShell;
 use crate::product_shape::step_import::tests::{ASSEMBLY, PART, step};
 use crate::product_shape::{
-    ProductShapeStore, ShellSource, SimilarityTransform3D, StepImportStage, test_fixtures,
+    FaceReference, ProductShapeStore, ShellSource, StepImportStage, test_fixtures,
 };
 
 /// 表示用の三角形の許容弦誤差（mm）
@@ -53,11 +54,10 @@ fn wait_for<T, E, P>(task: &mut BackgroundTask<T, E, P>) -> TaskOutcome<T, E> {
     }
 }
 
-/// B-rep `brep` を配置なしで置く、読んだシェル
+/// B-rep `brep` の、読んだシェル
 fn imported(brep: &Arc<Brep<f64>>) -> ImportedShell {
     ImportedShell {
         brep: Arc::clone(brep),
-        placement: SimilarityTransform3D::identity(),
         source: ShellSource {
             file_name: "shapes.step".to_string(),
             occurrences: Vec::new(),
@@ -68,7 +68,7 @@ fn imported(brep: &Arc<Brep<f64>>) -> ImportedShell {
 }
 
 #[test]
-fn read_shapes_are_added_as_shells_that_share_the_brep_of_their_part() {
+fn read_shapes_are_added_as_one_definition_shell_placed_by_each_occurrence() {
     let (shapes, progress) = read(&step(&(PART.to_string() + ASSEMBLY)));
     // 読む処理は、B-rep を作る段まで知らせる
     assert_eq!(
@@ -77,16 +77,45 @@ fn read_shapes_are_added_as_shells_that_share_the_brep_of_their_part() {
     );
 
     let mut store = ProductShapeStore::new();
-    let report = store.add_step_shapes(shapes);
+    let report = store.add_step_shapes(shapes).unwrap();
 
     assert_eq!(report.shells, 2);
     assert_eq!(report.skipped_occurrences, 1);
-    let [first, second] = store.shells() else {
-        panic!("two shells are added");
+    // 部品の定義のシェルは 1 つで、面の ID はその面の数だけ
+    let [shell] = store.shells() else {
+        panic!("one definition shell is added");
     };
-    assert!(Arc::ptr_eq(&first.shell().brep, &second.shell().brep));
-    assert!(Arc::ptr_eq(&first.shell().meshes, &second.shell().meshes));
-    assert_eq!(first.face_ids().len(), 2);
+    let face_ids = shell.face_ids();
+    assert_eq!(face_ids.len(), 2);
+    let structure = store.structure_record();
+    assert_eq!(structure.definitions.len(), 2);
+    let part = &structure.definitions[1];
+    assert_eq!(part.shells, vec![shell.id()]);
+    assert_eq!(part.name, "cone part");
+    assert_eq!(part.source.as_ref().map(|source| source.product), Some(44));
+    // 根の出現（アセンブリ）と、部品の 2 つの出現
+    let [root, first, second] = structure.occurrences.as_slice() else {
+        panic!("three occurrences are added");
+    };
+    assert_eq!(root.parent, None);
+    assert_eq!(first.parent, Some(root.definition));
+    assert_eq!((first.definition, second.definition), (part.id, part.id));
+    // 同じ定義のシェルを、出現ごとの道筋で置く
+    let placed = store.placed_shells();
+    assert_eq!(placed.len(), 2);
+    assert!(placed.iter().all(|(placed, _)| placed.id() == shell.id()));
+    let references = store.face_references();
+    assert_eq!(
+        references,
+        [first.id, second.id]
+            .into_iter()
+            .flat_map(|occurrence| {
+                face_ids
+                    .iter()
+                    .map(move |&face| FaceReference::new(vec![root.id, occurrence], face))
+            })
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -143,17 +172,15 @@ fn display_meshes_are_built_once_for_each_brep_before_the_shapes_are_added() {
     assert_eq!(after.done, after.total);
     // 加えた後の表示は、作ってある三角形を使う
     let mut store = ProductShapeStore::new();
-    store.add_step_shapes(shapes);
-    let [first, second] = store.shells() else {
-        panic!("two shells are added");
+    store.add_step_shapes(shapes).unwrap();
+    let [shell] = store.shells() else {
+        panic!("one definition shell is added");
     };
-    assert!(first.shell().mesh_ready(CHORD_TOLERANCE));
-    for shell in [first, second] {
-        for face_id in shell.face_ids() {
-            assert!(shell.face_display_mesh(face_id, CHORD_TOLERANCE).is_ok());
-        }
+    assert!(shell.shell().mesh_ready(CHORD_TOLERANCE));
+    for face_id in shell.face_ids() {
+        assert!(shell.face_display_mesh(face_id, CHORD_TOLERANCE).is_ok());
     }
-    assert_eq!(first.shell().meshes.lock().meshes.len(), 1);
+    assert_eq!(shell.shell().meshes.lock().meshes.len(), 1);
 }
 
 #[test]
@@ -175,7 +202,17 @@ fn display_meshes_are_built_from_several_threads_without_repeating_a_brep() {
         .chain(breps.first())
         .map(imported)
         .collect::<Vec<_>>();
-    let shapes = StepShapes::new(shells, StepImportReport::default());
+    let root_shells = (0..shells.len()).collect();
+    let shapes = StepShapes::new(
+        ImportedShapes {
+            file_name: "shapes.step".to_string(),
+            shells,
+            definitions: Vec::new(),
+            roots: Vec::new(),
+            root_shells,
+        },
+        StepImportReport::default(),
+    );
     let work = shapes.display_mesh_work(CHORD_TOLERANCE);
     assert_eq!(work.brep_count(), breps.len());
     // 面の多い B-rep から取る
@@ -199,8 +236,8 @@ fn display_meshes_are_built_from_several_threads_without_repeating_a_brep() {
     assert_eq!(taken.load(Ordering::Relaxed), breps.len());
     let progress = work.progress();
     assert_eq!(progress.done, progress.total);
-    let (shells, _) = shapes.into_parts();
-    for (_, meshes) in &shells {
+    let (_, meshes, _) = shapes.into_parts();
+    for meshes in &meshes {
         let meshes = meshes.lock();
         assert_eq!(meshes.meshes.len(), 1);
         assert!(meshes.get(CHORD_TOLERANCE.to_bits()).is_some());

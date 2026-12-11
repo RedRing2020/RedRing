@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use cam_core::StockMargins;
-use geo_entity::FaceId;
+use geo_entity::FaceReference;
 use uuid::Uuid;
 
 use crate::{MachiningOperation, MachiningOperationId};
@@ -51,14 +51,14 @@ pub struct MachiningStock {
 pub struct MachiningSequence {
     id: MachiningSequenceId,
     name: String,
-    target_faces: Vec<FaceId>,
+    target_faces: Vec<FaceReference>,
     stock: MachiningStock,
     operations: Vec<MachiningOperation>,
 }
 
 impl MachiningSequence {
     /// 新しい ID で、加工工程のない手順を作る（加工の対象の同じ面は 1 回だけ持つ）
-    pub fn new(name: String, target_faces: Vec<FaceId>, stock: MachiningStock) -> Self {
+    pub fn new(name: String, target_faces: Vec<FaceReference>, stock: MachiningStock) -> Self {
         Self {
             id: MachiningSequenceId::new_random(),
             name,
@@ -72,7 +72,7 @@ impl MachiningSequence {
     pub fn restore(
         id: MachiningSequenceId,
         name: String,
-        target_faces: Vec<FaceId>,
+        target_faces: Vec<FaceReference>,
         stock: MachiningStock,
         operations: Vec<MachiningOperation>,
     ) -> Self {
@@ -93,8 +93,8 @@ impl MachiningSequence {
         &self.name
     }
 
-    /// 加工の対象（製品形状の面の ID の集合。同じ面は 1 回だけ、加えた順に持つ）
-    pub fn target_faces(&self) -> &[FaceId] {
+    /// 加工の対象（製品形状の面の参照の集合。同じ面は 1 回だけ、加えた順に持つ）
+    pub fn target_faces(&self) -> &[FaceReference] {
         &self.target_faces
     }
 
@@ -155,9 +155,9 @@ impl MachiningSequence {
 
     /// 加工の対象を `target_faces` に替える。面の集合として今と違えば、すべての加工工程の改訂の番号を増やす
     /// （順と重なりは比べない）
-    pub fn set_target_faces(&mut self, target_faces: Vec<FaceId>) {
+    pub fn set_target_faces(&mut self, target_faces: Vec<FaceReference>) {
         let target_faces = unique_faces(target_faces);
-        let current: HashSet<FaceId> = self.target_faces.iter().copied().collect();
+        let current: HashSet<&FaceReference> = self.target_faces.iter().collect();
         let changed = target_faces.len() != current.len()
             || !target_faces.iter().all(|face| current.contains(face));
         self.target_faces = target_faces;
@@ -182,10 +182,10 @@ impl MachiningSequence {
 }
 
 /// 同じ面を除いた、最初に現れた順の面
-fn unique_faces(faces: Vec<FaceId>) -> Vec<FaceId> {
+fn unique_faces(faces: Vec<FaceReference>) -> Vec<FaceReference> {
     let mut seen = HashSet::new();
     faces
         .into_iter()
-        .filter(|face| seen.insert(*face))
+        .filter(|face| seen.insert(face.clone()))
         .collect()
 }

@@ -18,7 +18,7 @@ pub use cam_entity::{
     MachiningOperationId, MachiningRevisionKey, MachiningSequenceId, MachiningStock, ToolLibraryId,
     ToolSetEntry, ToolSetId, ToolSetReference,
 };
-use geo_entity::FaceId;
+use geo_entity::FaceReference;
 
 /// 加工工程の計算の条件 `conditions` で、平らな面を隣り合うパスの間がピックフィードで削ったときに残る山の高さ（mm）
 ///
@@ -79,24 +79,24 @@ pub struct MachiningOperationRecord {
 pub struct MachiningSequenceRecord {
     pub id: MachiningSequenceId,
     pub name: String,
-    /// 加工の対象（製品形状の面の ID。同じ面は 1 回だけ）
-    pub target_faces: Vec<FaceId>,
+    /// 加工の対象（製品形状の面の参照。同じ面は 1 回だけ）
+    pub target_faces: Vec<FaceReference>,
     pub stock: MachiningStock,
     /// 加工の順の加工工程
     pub operations: Vec<MachiningOperationRecord>,
 }
 
 /// 記録から加工手順の保管先に戻すときの誤り
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MachiningSequenceRestoreError {
     /// 加工手順の ID が重なっている
     DuplicateSequence(MachiningSequenceId),
     /// 加工工程の ID が重なっている（ほかの加工手順の工程とも）
     DuplicateOperation(MachiningOperationId),
-    /// 加工手順の加工の対象の面の ID が重なっている
+    /// 加工手順の加工の対象の面の参照が重なっている
     DuplicateTargetFace {
         sequence: MachiningSequenceId,
-        face: FaceId,
+        face: FaceReference,
     },
 }
 
@@ -159,7 +159,7 @@ impl MachiningSequenceStore {
     ///
     /// # Errors
     ///
-    /// 加工手順の ID・加工工程の ID・加工手順の加工の対象の面の ID が重なっている場合。
+    /// 加工手順の ID・加工工程の ID・加工手順の加工の対象の面の参照が重なっている場合。
     pub fn from_records(
         records: Vec<MachiningSequenceRecord>,
     ) -> Result<Self, MachiningSequenceRestoreError> {
@@ -171,14 +171,10 @@ impl MachiningSequenceStore {
                 return Err(MachiningSequenceRestoreError::DuplicateSequence(record.id));
             }
             let mut faces = HashSet::new();
-            if let Some(&face) = record
-                .target_faces
-                .iter()
-                .find(|face| !faces.insert(**face))
-            {
+            if let Some(face) = record.target_faces.iter().find(|face| !faces.insert(*face)) {
                 return Err(MachiningSequenceRestoreError::DuplicateTargetFace {
                     sequence: record.id,
-                    face,
+                    face: face.clone(),
                 });
             }
             let mut operations = Vec::with_capacity(record.operations.len());
@@ -236,7 +232,7 @@ impl MachiningSequenceStore {
     pub fn create_sequence(
         &mut self,
         name: String,
-        target_faces: Vec<FaceId>,
+        target_faces: Vec<FaceReference>,
         stock: MachiningStock,
     ) -> MachiningSequenceId {
         let sequence = MachiningSequence::new(name, target_faces, stock);
@@ -391,7 +387,7 @@ impl MachiningSequenceStore {
     pub fn set_target_faces(
         &mut self,
         sequence: MachiningSequenceId,
-        target_faces: Vec<FaceId>,
+        target_faces: Vec<FaceReference>,
     ) -> Result<(), MachiningSequenceError> {
         self.sequence_mut(sequence)?.set_target_faces(target_faces);
         Ok(())
@@ -483,7 +479,7 @@ impl MachiningSequenceStore {
         Ok(self.sequence(sequence)?.stock())
     }
 
-    /// 加工手順 `sequence` の加工の対象（製品形状の面の ID の集合）
+    /// 加工手順 `sequence` の加工の対象（製品形状の面の参照の集合）
     ///
     /// # Errors
     ///
@@ -491,7 +487,7 @@ impl MachiningSequenceStore {
     pub fn target_faces(
         &self,
         sequence: MachiningSequenceId,
-    ) -> Result<&[FaceId], MachiningSequenceError> {
+    ) -> Result<&[FaceReference], MachiningSequenceError> {
         Ok(self.sequence(sequence)?.target_faces())
     }
 

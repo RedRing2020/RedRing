@@ -201,6 +201,7 @@ impl<'a> ProductShapeMeshesBuilder<'a> {
     pub(crate) fn add_shell(
         &mut self,
         shell: &'a ProductShellEntity,
+        placement: &SimilarityTransform3D<f64>,
         chord_tolerance: f64,
     ) -> Result<(), ProductShapeError> {
         let found = self
@@ -221,11 +222,8 @@ impl<'a> ProductShapeMeshesBuilder<'a> {
             }
         };
         if let Some(part) = part {
-            self.meshes.place(
-                part,
-                placement_columns(shell.placement()),
-                shell.entity_color(),
-            );
+            self.meshes
+                .place(part, placement_columns(placement), shell.entity_color());
         }
         Ok(())
     }

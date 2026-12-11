@@ -1,8 +1,14 @@
 //! `MachiningSequenceStore` のテスト
 
 use cam_core::{MachiningStage, ToleranceProfile};
+use geo_entity::FaceId;
 
 use super::*;
+
+/// 新しいルートの形状の面の参照
+fn new_face() -> FaceReference {
+    FaceReference::root(FaceId::new_random())
+}
 
 fn stock() -> MachiningStock {
     MachiningStock {
@@ -47,9 +53,9 @@ fn a_sequence_is_found_and_changed_by_its_id() {
     let mut store = MachiningSequenceStore::new();
     let first = store.create_sequence("手順".to_string(), Vec::new(), stock());
     let second = store.create_sequence("手順".to_string(), Vec::new(), stock());
-    let face = FaceId::new_random();
+    let face = new_face();
 
-    store.set_target_faces(second, vec![face]).unwrap();
+    store.set_target_faces(second, vec![face.clone()]).unwrap();
 
     assert!(store.sequence(first).unwrap().target_faces().is_empty());
     assert_eq!(store.sequence(second).unwrap().target_faces(), [face]);
@@ -85,9 +91,7 @@ fn operations_are_added_and_edited_through_the_store() {
             },
         )
         .unwrap();
-    store
-        .set_target_faces(sequence, vec![FaceId::new_random()])
-        .unwrap();
+    store.set_target_faces(sequence, vec![new_face()]).unwrap();
     assert_eq!(revision(&store, sequence, operation), 4);
 }
 
@@ -168,11 +172,7 @@ fn cusp_heights_on_flat_surfaces_follow_the_tool_and_the_stepover() {
 /// 加工工程 2 つ（2 つ目は改訂 2）を持つ加工手順と、もう 1 つの加工手順を持つ保管先
 fn store_with_two_sequences() -> MachiningSequenceStore {
     let mut store = MachiningSequenceStore::new();
-    let first = store.create_sequence(
-        "手順 1".to_string(),
-        vec![FaceId::new_random(), FaceId::new_random()],
-        stock(),
-    );
+    let first = store.create_sequence("手順 1".to_string(), vec![new_face(), new_face()], stock());
     store.add_operation(first, content(1.0)).unwrap();
     let second = store.add_operation(first, content(1.0)).unwrap();
     store
@@ -229,8 +229,8 @@ fn records_that_break_the_rules_are_not_restored() {
     );
 
     let mut duplicate_face = records.clone();
-    let face = records[0].target_faces[0];
-    duplicate_face[0].target_faces.push(face);
+    let face = records[0].target_faces[0].clone();
+    duplicate_face[0].target_faces.push(face.clone());
     assert_eq!(
         restore(duplicate_face),
         MachiningSequenceRestoreError::DuplicateTargetFace {

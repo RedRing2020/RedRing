@@ -8,7 +8,7 @@ mod large_files;
 fn read_shells(
     bytes: &[u8],
     file_name: &str,
-) -> Result<(Vec<ImportedShell>, StepImportReport), StepImportError> {
+) -> Result<(ImportedShapes, StepImportReport), StepImportError> {
     read_step(bytes, file_name, ModelTolerance::DEFAULT, &mut |_| {
         ControlFlow::Continue(())
     })
@@ -94,48 +94,126 @@ pub(crate) const ASSEMBLY: &str = "
 %84=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',%12,$,%75,2.,%11);
 ";
 
-fn origin_of(shell: &ImportedShell) -> geo_algorithms::Point3D<f64> {
-    shell
+/// 置いた所の、シェルと全体の配置と、根からの出現のエンティティの番号
+pub(crate) struct Placed<'a> {
+    pub(crate) shell: &'a ImportedShell,
+    pub(crate) placement: SimilarityTransform3D<f64>,
+    pub(crate) occurrences: Vec<u64>,
+}
+
+/// 読んだ形状を、置いた所ごとのシェルに広げる（根の出現から子の出現の配置を合成する。続けて、配置なしのルートの
+/// 形状のシェル）
+pub(crate) fn placed(shapes: &ImportedShapes) -> Vec<Placed<'_>> {
+    fn walk<'a>(
+        shapes: &'a ImportedShapes,
+        occurrence: &ImportedOccurrence,
+        parent: &SimilarityTransform3D<f64>,
+        path: &[u64],
+        out: &mut Vec<Placed<'a>>,
+    ) {
+        let placement = occurrence.placement.then(parent);
+        let mut path = path.to_vec();
+        path.extend(occurrence.source);
+        let definition = &shapes.definitions[occurrence.definition];
+        for &shell in &definition.shells {
+            out.push(Placed {
+                shell: &shapes.shells[shell],
+                placement,
+                occurrences: path.clone(),
+            });
+        }
+        for child in &definition.occurrences {
+            walk(shapes, child, &placement, &path, out);
+        }
+    }
+    let identity = SimilarityTransform3D::identity();
+    let mut out = Vec::new();
+    for root in &shapes.roots {
+        walk(shapes, root, &identity, &[], &mut out);
+    }
+    for &shell in &shapes.root_shells {
+        out.push(Placed {
+            shell: &shapes.shells[shell],
+            placement: identity,
+            occurrences: Vec::new(),
+        });
+    }
+    out
+}
+
+fn origin_of(placed: &Placed<'_>) -> geo_algorithms::Point3D<f64> {
+    placed
         .placement
         .apply_point(geo_algorithms::Point3D::new(0.0, 0.0, 0.0))
 }
 
 #[test]
-fn occurrences_share_the_brep_of_their_part_and_are_placed() {
-    let (shells, report) =
+fn a_part_placed_twice_has_one_definition_and_occurrences_with_their_placements() {
+    let (shapes, report) =
         read_shells(&step(&(PART.to_string() + ASSEMBLY)), "assembly.step").unwrap();
-    // 倍率 2 の出現は外す
+    // 倍率 2 の出現は外す。置いたシェルは 2 つ
     assert_eq!(report.shells, 2);
     assert_eq!(report.solids, 1);
     assert_eq!(report.skipped_occurrences, 1);
-    let [first, second] = shells.as_slice() else {
+    // 部品の定義は、アセンブリと部品の 2 つ。部品のシェルは 1 つで、アセンブリの 2 つの出現が置く
+    let [assembly, part] = shapes.definitions.as_slice() else {
+        panic!("two definitions are read");
+    };
+    assert_eq!((assembly.product, part.product), (52, 44));
+    assert_eq!(
+        (assembly.name.as_str(), part.name.as_str()),
+        ("assembly", "cone part")
+    );
+    assert!(assembly.shells.is_empty());
+    assert_eq!(part.shells, vec![0]);
+    assert_eq!(shapes.shells.len(), 1);
+    let [root] = shapes.roots.as_slice() else {
+        panic!("one root occurrence");
+    };
+    assert_eq!((root.definition, root.source), (0, None));
+    let [first, second] = assembly.occurrences.as_slice() else {
         panic!("two occurrences are read");
     };
-    assert!(Arc::ptr_eq(&first.brep, &second.brep));
-    assert!(origin_of(first).distance_to(geo_algorithms::Point3D::new(100.0, 0.0, 0.0)) < 1.0e-9);
-    assert!(origin_of(second).distance_to(geo_algorithms::Point3D::new(0.0, 50.0, 0.0)) < 1.0e-9);
-    // 名前は立体の名前。製品と出現の名前は属性に残す
-    assert_eq!(first.metadata.name.as_deref(), Some("cone solid"));
-    assert_eq!(first.metadata.custom[PRODUCT_NAME_KEY], "cone part");
-    assert_eq!(first.metadata.custom[OCCURRENCE_NAMES_KEY], "instance 1");
-    assert_eq!(second.metadata.custom[OCCURRENCE_NAMES_KEY], "instance 2");
-    // 元の要素: ファイルの名前・出現の並び・B-rep の面の順の元の面
-    assert_eq!(first.source.file_name, "assembly.step");
-    assert_eq!(first.source.occurrences, vec![62]);
-    let mut faces = first.source.faces.clone();
+    assert_eq!((first.definition, second.definition), (1, 1));
+    assert_eq!(
+        (first.name.as_str(), second.name.as_str()),
+        ("instance 1", "instance 2")
+    );
+    assert_eq!((first.source, second.source), (Some(62), Some(70)));
+    // 出現の配置は、部品の座標からアセンブリの座標への変換のまま
+    let [placed_first, placed_second] = placed(&shapes).try_into().ok().unwrap();
+    assert!(
+        origin_of(&placed_first).distance_to(geo_algorithms::Point3D::new(100.0, 0.0, 0.0))
+            < 1.0e-9
+    );
+    assert!(
+        origin_of(&placed_second).distance_to(geo_algorithms::Point3D::new(0.0, 50.0, 0.0))
+            < 1.0e-9
+    );
+    assert_eq!(placed_first.occurrences, vec![62]);
+    // 名前は立体の名前。製品の名前は属性に残す
+    let shell = &shapes.shells[0];
+    assert_eq!(shell.metadata.name.as_deref(), Some("cone solid"));
+    assert_eq!(shell.metadata.custom[PRODUCT_NAME_KEY], "cone part");
+    // 元の要素: ファイルの名前・B-rep の面の順の元の面（出現は、製品構造の出現が持つ）
+    assert_eq!(shell.source.file_name, "assembly.step");
+    assert!(shell.source.occurrences.is_empty());
+    let mut faces = shell.source.faces.clone();
     faces.sort_unstable();
     assert_eq!(faces, vec![22, 24]);
 }
 
 #[test]
 fn a_part_without_an_assembly_is_read_in_place_with_its_names() {
-    let (shells, report) = read_shells(&step(PART), "part.step").unwrap();
+    let (shapes, report) = read_shells(&step(PART), "part.step").unwrap();
     assert_eq!(report.shells, 1);
-    let [shell] = shells.as_slice() else {
-        panic!("one shell is read");
-    };
-    assert!(origin_of(shell).distance_to(geo_algorithms::Point3D::new(0.0, 0.0, 0.0)) < 1.0e-9);
-    assert!(shell.source.occurrences.is_empty());
+    // 部品の定義を、根の出現で配置なしに置く
+    assert_eq!(shapes.definitions.len(), 1);
+    assert_eq!(shapes.roots.len(), 1);
+    let [placed] = placed(&shapes).try_into().ok().unwrap();
+    assert!(origin_of(&placed).distance_to(geo_algorithms::Point3D::new(0.0, 0.0, 0.0)) < 1.0e-9);
+    let shell = placed.shell;
+    assert!(placed.occurrences.is_empty());
     assert_eq!(shell.metadata.custom[SOLID_NAME_KEY], "cone solid");
     assert_eq!(shell.metadata.custom[PRODUCT_NAME_KEY], "cone part");
 }
@@ -144,9 +222,13 @@ fn a_part_without_an_assembly_is_read_in_place_with_its_names() {
 fn a_shape_outside_the_product_structure_is_read_in_place() {
     // 製品のない立体だけのファイル（名前は立体の名前）
     let part = &PART[..PART.find("%40=").unwrap()];
-    let (shells, _) = read_shells(&step(part), "solid.step").unwrap();
-    assert_eq!(shells.len(), 1);
-    assert_eq!(shells[0].metadata.name.as_deref(), Some("cone solid"));
+    let (shapes, _) = read_shells(&step(part), "solid.step").unwrap();
+    assert!(shapes.definitions.is_empty() && shapes.roots.is_empty());
+    assert_eq!(shapes.root_shells, vec![0]);
+    assert_eq!(
+        shapes.shells[0].metadata.name.as_deref(),
+        Some("cone solid")
+    );
 }
 
 /// 製品 `name`（製品の定義は `definition`、番号は `first` から 3 つ）
@@ -214,12 +296,10 @@ const ROTATED: &str = "
 
 #[test]
 fn a_placement_written_from_the_assembly_side_is_inverted_and_a_mirror_is_skipped() {
-    let (shells, report) =
+    let (shapes, report) =
         read_shells(&step(&(PART.to_string() + ROTATED)), "rotated.step").unwrap();
     assert_eq!(report.skipped_occurrences, 1);
-    let [shell] = shells.as_slice() else {
-        panic!("one occurrence is read");
-    };
+    let [shell] = placed(&shapes).try_into().ok().unwrap();
     // 部品の (10, 0, 0) は、z のまわりに 90 度回して x に 100 動かした (100, 10, 0)
     let moved = shell
         .placement
@@ -248,10 +328,8 @@ const AXIS_X: &str = "
 fn a_placement_along_x_without_a_reference_direction_follows_iso() {
     // 軸が X で基準の方向がなければ、X 軸の向きは Y（ISO 10303-42）。部品の (10, 0, 0) は (0, 10, 0)、(0, 0, 10) は
     // (10, 0, 0) に置く
-    let (shells, _) = read_shells(&step(&(PART.to_string() + AXIS_X)), "axis.step").unwrap();
-    let [shell] = shells.as_slice() else {
-        panic!("one occurrence is read");
-    };
+    let (shapes, _) = read_shells(&step(&(PART.to_string() + AXIS_X)), "axis.step").unwrap();
+    let [shell] = placed(&shapes).try_into().ok().unwrap();
     let place = |x: f64, y: f64, z: f64| {
         shell
             .placement
@@ -285,7 +363,7 @@ fn a_part_used_only_by_a_skipped_occurrence_is_not_read_in_place() {
 fn read_part_with_tolerances(
     uncertainty: Option<&str>,
     model: f64,
-) -> (Vec<ImportedShell>, StepImportReport) {
+) -> (ImportedShapes, StepImportReport) {
     let data = match uncertainty {
         Some(value) => PART.replace(
             "LENGTH_MEASURE(1.E-07)",
@@ -327,18 +405,18 @@ fn element_tolerance_range(shell: &ImportedShell) -> (f64, f64) {
 fn elements_are_read_with_the_model_tolerance_as_their_floor() {
     // ファイルの値（1e-7）がモデルの許容誤差より小さければ、要素はモデルの許容誤差から始まり、警告しない
     let (shells, report) = read_part_with_tolerances(Some("1.E-07"), 0.001);
-    assert_eq!(element_tolerance_range(&shells[0]).0, 0.001);
+    assert_eq!(element_tolerance_range(&shells.shells[0]).0, 0.001);
     assert_eq!(report.coarse_tolerance, None);
     // ファイルに値がなければ、要素はモデルの許容誤差から始まり、警告しない
     let (shells, report) = read_part_with_tolerances(None, 0.001);
-    assert_eq!(element_tolerance_range(&shells[0]).0, 0.001);
+    assert_eq!(element_tolerance_range(&shells.shells[0]).0, 0.001);
     assert_eq!(report.coarse_tolerance, None);
 }
 
 #[test]
 fn a_file_tolerance_coarser_than_the_model_is_used_and_warned() {
     let (shells, report) = read_part_with_tolerances(Some("0.01"), 0.001);
-    assert_eq!(element_tolerance_range(&shells[0]).0, 0.01);
+    assert_eq!(element_tolerance_range(&shells.shells[0]).0, 0.01);
     assert_eq!(
         report.coarse_tolerance,
         Some(CoarseTolerance {
@@ -353,7 +431,7 @@ fn a_tiny_solid_is_limited_to_the_model_tolerance() {
     // 立体の大きさ（約 35 mm）の 1e-3 倍はモデルの許容誤差 0.1 より小さいので、上限はモデルの許容誤差になり、
     // ファイルの値 0.5 は、そこまでにする
     let (shells, report) = read_part_with_tolerances(Some("0.5"), 0.1);
-    assert_eq!(element_tolerance_range(&shells[0]), (0.1, 0.1));
+    assert_eq!(element_tolerance_range(&shells.shells[0]), (0.1, 0.1));
     assert_eq!(
         report.coarse_tolerance,
         Some(CoarseTolerance {

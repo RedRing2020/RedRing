@@ -2,7 +2,7 @@ use cam_core::{
     MachiningBoundary, MachiningStage, OperationSpec, RectangleBoundary, ScanlineCutDirection,
     ScanlineParams, ScanlineToolRange, StockMargins, ToleranceProfile, Tool,
 };
-use geo_entity::FaceId;
+use geo_entity::{FaceId, FaceReference, OccurrenceId};
 
 use crate::{
     MachiningOperation, MachiningOperationAttributes, MachiningOperationConditions,
@@ -109,8 +109,8 @@ fn changing_any_of_the_conditions_increments_the_revision() {
 
 #[test]
 fn changing_the_target_or_the_stock_increments_the_revisions_of_all_operations() {
-    let face = FaceId::new_random();
-    let mut sequence = MachiningSequence::new("手順".to_string(), vec![face], stock());
+    let face = FaceReference::root(FaceId::new_random());
+    let mut sequence = MachiningSequence::new("手順".to_string(), vec![face.clone()], stock());
     sequence.push_operation(MachiningOperation::new(content()));
     sequence.push_operation(MachiningOperation::new(content()));
     let revisions = |sequence: &MachiningSequence| {
@@ -121,23 +121,28 @@ fn changing_the_target_or_the_stock_increments_the_revisions_of_all_operations()
             .collect::<Vec<_>>()
     };
 
-    sequence.set_target_faces(vec![face]);
+    sequence.set_target_faces(vec![face.clone()]);
     sequence.set_stock(stock());
     assert_eq!(revisions(&sequence), [1, 1]);
 
-    let other = FaceId::new_random();
-    sequence.set_target_faces(vec![face, other]);
+    let other = FaceReference::root(FaceId::new_random());
+    sequence.set_target_faces(vec![face.clone(), other.clone()]);
     assert_eq!(revisions(&sequence), [2, 2]);
 
     // 同じ面の集合は、順と重なりが違っても変えたことにしない
-    sequence.set_target_faces(vec![other, face, other]);
+    sequence.set_target_faces(vec![other.clone(), face.clone(), other.clone()]);
     assert_eq!(revisions(&sequence), [2, 2]);
-    assert_eq!(sequence.target_faces(), [other, face]);
+    assert_eq!(sequence.target_faces(), [other.clone(), face.clone()]);
+
+    // 同じ面の ID でも、道筋が違えば別の面（同じ部品のほかの出現の面）
+    let placed = FaceReference::new(vec![OccurrenceId::new_random()], face.face_id());
+    sequence.set_target_faces(vec![other, placed]);
+    assert_eq!(revisions(&sequence), [3, 3]);
 
     let mut thicker = stock();
     thicker.margins.top = 1.0;
     sequence.set_stock(thicker);
-    assert_eq!(revisions(&sequence), [3, 3]);
+    assert_eq!(revisions(&sequence), [4, 4]);
 }
 
 #[test]

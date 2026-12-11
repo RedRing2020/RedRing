@@ -1,8 +1,10 @@
 //! STEP ファイルの読み込みの段 4（製品構造）（設計: BREP_AND_STEP_IMPORT_DESIGN.md 4.1・10 章）
 //!
-//! 段 1〜3（`geo_step`）で作った B-rep を、製品構造（製品・アセンブリの出現・配置）に沿って展開し、出現ごとに
-//! シェルにする。同じ部品の B-rep は 1 回だけ作り、出現の間で共有する。製品構造に含まれない B-rep は、配置なしで
-//! 読む。出現の配置は、`geo_step` が配置の記録から作る（座標系の作り方を 1 か所にまとめる）。
+//! 段 1〜3（`geo_step`）で作った B-rep を、製品構造（製品・アセンブリの出現・配置）に沿ってたどり、製品ごとに部品の
+//! 定義（その形状のシェルと子の出現）を作る（設計: PRODUCT_STRUCTURE_DESIGN.md 4 章）。同じ部品は、何か所に置かれて
+//! いても定義を 1 つだけ作る。STEP の根の製品は、根の出現で置く。製品構造に含まれない B-rep は、配置なしのルートの
+//! 形状のシェルにする。出現の配置は、子の製品の座標から親の製品の座標への変換のまま持ち、`geo_step` が配置の記録から
+//! 作る（座標系の作り方を 1 か所にまとめる）。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -19,15 +21,16 @@ use geo_step::syntax::{Limits, SyntaxError, SyntaxErrorKind};
 use geo_step::topology::{BuildError, Built, Correction, ImportToleranceSettings, Topologies};
 use geo_topology::{Brep, TopologyToleranceSettings};
 
+use super::product_structure::MAX_OCCURRENCE_DEPTH;
 use super::{ShellSource, SimilarityTransform3D};
 use crate::background_task::TaskFailure;
 use crate::model_tolerance::ModelTolerance;
 
-/// アセンブリの深さの上限（循環も、ここで止まる）
-const MAX_ASSEMBLY_DEPTH: usize = 32;
+/// アセンブリの深さ（たどる出現の数）の上限。製品構造の道筋の深さの上限より、根の製品を置く根の出現の分だけ小さい
+const MAX_ASSEMBLY_DEPTH: usize = MAX_OCCURRENCE_DEPTH - 1;
 /// 出現をたどる回数の上限（共有した部分アセンブリでの増えすぎを止める）
 const MAX_OCCURRENCE_VISITS: usize = 100_000;
-/// 1 つのファイルの面の数の上限（出現ごとに数える）
+/// 1 つのファイルの面の数の上限（置いた所ごとに数える）
 const MAX_FACES_PER_FILE: usize = 5_000_000;
 /// 1 つのファイルで、作った B-rep の曲線・曲面の制御点の合計の上限（同じ部品の出現は B-rep を共有するので、
 /// B-rep ごとに数える）
@@ -43,8 +46,6 @@ const IMPORT_TOLERANCE_SETTINGS: ImportToleranceSettings = ImportToleranceSettin
 pub const SOLID_NAME_KEY: &str = "step.solid_name";
 /// エンティティの属性に残す、製品の名前のキー
 pub const PRODUCT_NAME_KEY: &str = "step.product_name";
-/// エンティティの属性に残す、アセンブリの出現の名前の並び（根から、` / ` でつなぐ）のキー
-pub const OCCURRENCE_NAMES_KEY: &str = "step.occurrence_names";
 
 /// STEP ファイルを読めない理由
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +77,7 @@ impl std::error::Error for StepImportError {}
 /// 段 4 の上限（設計 4.3）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepImportLimit {
-    /// アセンブリの深さ（循環を含む）
+    /// アセンブリの深さ（製品の参照の輪を含む）
     AssemblyDepth,
     /// 出現をたどる回数
     OccurrenceVisits,
@@ -84,13 +85,15 @@ pub enum StepImportLimit {
     FacesPerFile,
     /// 1 つのファイルの、曲線・曲面の制御点の合計
     ControlPointsPerFile,
+    /// 加えた後の製品形状の全体の、出現の道筋の数（モデルファイルを開くときの上限と同じ）
+    OccurrencePaths,
 }
 
 /// 読み込みの結果（画面には、外した要素・外した出現・配置なしで読んだ出現の数を種類ごとに出し、要素ごとの理由は
 /// ログに出す）
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepImportReport {
-    /// 加えたシェルのエンティティの数（出現ごと）
+    /// 置いたシェルの数（同じ部品の定義のシェルは、置いた所ごとに数える）
     pub shells: usize,
     /// 読めた立体の数（同じ部品は 1 回）
     pub solids: usize,
@@ -178,19 +181,55 @@ impl StepImportProgress {
     }
 }
 
-/// 読み込んだシェル（B-rep・配置・元の要素・名前）
+/// 読み込んだシェル（B-rep・元の要素・名前）
 pub(crate) struct ImportedShell {
     pub(crate) brep: Arc<Brep<f64>>,
-    pub(crate) placement: SimilarityTransform3D<f64>,
     pub(crate) source: ShellSource,
     pub(crate) metadata: Metadata,
+}
+
+/// 読み込んだ部品の定義（STEP の製品ごと）
+pub(crate) struct ImportedDefinition {
+    /// 製品の定義のエンティティの番号
+    pub(crate) product: u64,
+    /// 製品の名前
+    pub(crate) name: String,
+    /// 定義のシェル（[`ImportedShapes::shells`] の位置）
+    pub(crate) shells: Vec<usize>,
+    pub(crate) occurrences: Vec<ImportedOccurrence>,
+}
+
+/// 読み込んだ出現
+pub(crate) struct ImportedOccurrence {
+    /// 置く定義（[`ImportedShapes::definitions`] の位置）
+    pub(crate) definition: usize,
+    /// 子の製品の座標から、親の製品の座標への変換
+    pub(crate) placement: SimilarityTransform3D<f64>,
+    /// 出現の名前
+    pub(crate) name: String,
+    /// 出現のエンティティの番号（根の製品を置く根の出現は `None`）
+    pub(crate) source: Option<u64>,
+}
+
+/// 読み込んだ形状（製品構造と、そのシェル）
+pub(crate) struct ImportedShapes {
+    /// ファイルの名前
+    pub(crate) file_name: String,
+    /// シェル（定義のシェルと、ルートの形状のシェル）
+    pub(crate) shells: Vec<ImportedShell>,
+    /// 部品の定義（初めてたどった順）
+    pub(crate) definitions: Vec<ImportedDefinition>,
+    /// 根の出現（STEP の根の製品ごと）
+    pub(crate) roots: Vec<ImportedOccurrence>,
+    /// ルートの形状のシェル（製品構造でたどれなかった B-rep。`shells` の位置）
+    pub(crate) root_shells: Vec<usize>,
 }
 
 /// 進み具合を受け取り、続けるか止めるかを返す閉包
 pub(crate) type ReportProgress<'a> = dyn FnMut(StepImportProgress) -> ControlFlow<()> + 'a;
 
-/// STEP のバイト列 `bytes`（ファイルの名前 `file_name`）を、モデルの許容誤差 `model_tolerance` で読み、出現ごとの
-/// シェルにする（B-rep の全体の許容誤差を、モデルの許容誤差にする）
+/// STEP のバイト列 `bytes`（ファイルの名前 `file_name`）を、モデルの許容誤差 `model_tolerance` で読み、部品の定義と
+/// 出現、そのシェルにする（B-rep の全体の許容誤差を、モデルの許容誤差にする）
 ///
 /// 段の初めと、段の中の区切り（エンティティ 4,096 個ごと。B-rep を作る段は、表現の要素ごと）で、`progress` に
 /// 進み具合を知らせる。
@@ -204,7 +243,7 @@ pub(crate) fn read_step(
     file_name: &str,
     model_tolerance: ModelTolerance,
     progress: &mut ReportProgress<'_>,
-) -> Result<(Vec<ImportedShell>, StepImportReport), TaskFailure<StepImportError>> {
+) -> Result<(ImportedShapes, StepImportReport), TaskFailure<StepImportError>> {
     let mut report_stage = |stage: StepImportStage, done: usize, total: usize| {
         progress(StepImportProgress::in_stage(stage, done, total))
     };
@@ -252,14 +291,15 @@ pub(crate) fn read_step(
     })?;
     let mut report = report_and_log(&records, &geometries, &topologies);
     report.coarse_tolerance = coarse_tolerance(&records, &topologies, model_tolerance);
-    let shells = Expansion::new(&records, topologies, &tolerances, file_name, &mut report)
-        .run()
-        .map_err(TaskFailure::Failed)?;
-    if shells.is_empty() {
+    let (shapes, placed) =
+        Expansion::new(&records, topologies, &tolerances, file_name, &mut report)
+            .run()
+            .map_err(TaskFailure::Failed)?;
+    if shapes.shells.is_empty() {
         return Err(TaskFailure::Failed(StepImportError::NoShapes));
     }
-    report.shells = shells.len();
-    Ok((shells, report))
+    report.shells = placed;
+    Ok((shapes, report))
 }
 
 /// 段 `stage` の初めを知らせる（区切りに届かない小さなファイルでも、段の間で止められるようにする）
@@ -379,29 +419,16 @@ struct Expansion<'a> {
     representations: HashMap<u64, Rc<HashSet<u64>>>,
     /// 製品構造でたどった（外した出現の下も含む）B-rep
     reached: HashSet<usize>,
+    /// 製品から、その部品の定義（`shapes.definitions` の位置）
+    definition_of: HashMap<u64, usize>,
+    /// たどっている出現の並びの製品（定義の参照の輪を見つける）
+    visiting: HashSet<u64>,
     visits: usize,
     faces: usize,
     control_points: usize,
-    shells: Vec<ImportedShell>,
-}
-
-/// たどっている出現の並び
-struct Path {
-    /// 出現の番号（根から）
-    occurrences: Vec<u64>,
-    /// 出現の名前（根から）
-    names: Vec<String>,
-    placement: SimilarityTransform3D<f64>,
-}
-
-impl Path {
-    fn root() -> Self {
-        Self {
-            occurrences: Vec::new(),
-            names: Vec::new(),
-            placement: SimilarityTransform3D::identity(),
-        }
-    }
+    /// 置いたシェルの数（出現ごと）
+    placed_shells: usize,
+    shapes: ImportedShapes,
 }
 
 impl<'a> Expansion<'a> {
@@ -447,14 +474,24 @@ impl<'a> Expansion<'a> {
             children,
             representations: HashMap::new(),
             reached: HashSet::new(),
+            definition_of: HashMap::new(),
+            visiting: HashSet::new(),
             visits: 0,
             faces: 0,
             control_points: 0,
-            shells: Vec::new(),
+            placed_shells: 0,
+            shapes: ImportedShapes {
+                file_name: file_name.to_string(),
+                shells: Vec::new(),
+                definitions: Vec::new(),
+                roots: Vec::new(),
+                root_shells: Vec::new(),
+            },
         }
     }
 
-    fn run(mut self) -> Result<Vec<ImportedShell>, StepImportError> {
+    /// 製品構造をたどり、読んだ形状と、置いたシェルの数（出現ごと）を返す
+    fn run(mut self) -> Result<(ImportedShapes, usize), StepImportError> {
         let child_products: HashSet<u64> = self
             .records
             .occurrences
@@ -469,83 +506,154 @@ impl<'a> Expansion<'a> {
             .filter(|product| !child_products.contains(product))
             .collect();
         for root in roots {
-            self.visit(root, &Path::root())?;
+            // 形状も子の出現もない製品は、定義にしない
+            if self.positions_of(root).is_empty() && !self.children.contains_key(&root) {
+                continue;
+            }
+            let definition = self.visit(root, 0)?;
+            self.shapes.roots.push(ImportedOccurrence {
+                definition,
+                placement: SimilarityTransform3D::identity(),
+                name: String::new(),
+                source: None,
+            });
         }
-        // 製品構造でたどれなかった B-rep は、配置なしで読む
+        // 製品構造でたどれなかった B-rep は、配置なしのルートの形状のシェルにする
         for position in 0..self.items.len() {
             if !self.reached.contains(&position) {
-                self.add(position, None, &Path::root())?;
+                self.place_faces(position)?;
+                if let Some(shell) = self.shell(position, None)? {
+                    self.shapes.root_shells.push(shell);
+                }
             }
         }
-        Ok(self.shells)
+        Ok((self.shapes, self.placed_shells))
     }
 
-    /// 製品 `product` を、出現の並び `path` で置き、その下の出現をたどる
-    fn visit(&mut self, product: u64, path: &Path) -> Result<(), StepImportError> {
-        self.count_visit(path)?;
-        for position in self.positions_of(product) {
+    /// 製品 `product` を、深さ `depth`（たどった出現の数）で置き、その部品の定義を返す（定義は、初めてたどったときに
+    /// 作る。同じ製品をまたたどるときは、上限を数えるために、作った子の出現をたどる）
+    fn visit(&mut self, product: u64, depth: usize) -> Result<usize, StepImportError> {
+        self.count_visit(depth)?;
+        // 出現の並びの中に同じ製品があれば、輪になる
+        if !self.visiting.insert(product) {
+            return Err(StepImportError::Limit(StepImportLimit::AssemblyDepth));
+        }
+        let positions = self.positions_of(product);
+        for &position in &positions {
             self.reached.insert(position);
-            self.add(position, Some(product), path)?;
+            self.place_faces(position)?;
+        }
+        let definition = match self.definition_of.get(&product) {
+            Some(&definition) => {
+                let children: Vec<u64> = self.shapes.definitions[definition]
+                    .occurrences
+                    .iter()
+                    .map(|occurrence| self.shapes.definitions[occurrence.definition].product)
+                    .collect();
+                for child in children {
+                    self.visit(child, depth + 1)?;
+                }
+                definition
+            }
+            None => self.define(product, depth, &positions)?,
+        };
+        self.visiting.remove(&product);
+        Ok(definition)
+    }
+
+    /// 製品 `product`（深さ `depth`。形状は B-rep `positions`）の部品の定義を作り、子の出現をたどる
+    fn define(
+        &mut self,
+        product: u64,
+        depth: usize,
+        positions: &[usize],
+    ) -> Result<usize, StepImportError> {
+        let definition = self.shapes.definitions.len();
+        let name = self
+            .records
+            .products
+            .get(&product)
+            .map(|product| product.name.clone())
+            .unwrap_or_default();
+        self.shapes.definitions.push(ImportedDefinition {
+            product,
+            name,
+            shells: Vec::new(),
+            occurrences: Vec::new(),
+        });
+        self.definition_of.insert(product, definition);
+        for &position in positions {
+            if let Some(shell) = self.shell(position, Some(product))? {
+                self.shapes.definitions[definition].shells.push(shell);
+            }
         }
         for id in self.children.get(&product).cloned().unwrap_or_default() {
             let Some(occurrence) = self.records.occurrences.get(&id) else {
                 continue;
             };
-            let local = match occurrence.placement.as_ref() {
-                None => {
-                    tracing::warn!(
-                        occurrence = id,
-                        "a STEP occurrence without a placement is read in place"
-                    );
-                    self.report.unplaced_occurrences += 1;
-                    SimilarityTransform3D::identity()
-                }
-                Some(placement) => {
-                    // 関係の 2 つ目の表現が子の形状なら、逆の変換にする
-                    let child = self.representations_of(occurrence.child);
-                    let reversed = child.contains(&placement.representation_2)
-                        && !child.contains(&placement.representation_1);
-                    match rigid_transformation(
-                        self.records,
-                        &placement.transformation,
-                        reversed,
-                        self.tolerances,
-                    ) {
-                        Ok(local) => local,
-                        Err(PlacementError::Geometry(reason)) => {
-                            tracing::warn!(
-                                occurrence = id,
-                                ?reason,
-                                "a STEP occurrence with an unreadable placement is read in place"
-                            );
-                            self.report.unplaced_occurrences += 1;
-                            SimilarityTransform3D::identity()
-                        }
-                        Err(PlacementError::NotRigid) => {
-                            tracing::warn!(
-                                occurrence = id,
-                                "a STEP occurrence placed with a scale or a mirror is skipped"
-                            );
-                            self.report.skipped_occurrences += 1;
-                            // 外した出現の下の B-rep は、配置なしでも読まない
-                            self.mark_reached(occurrence.child, path.occurrences.len() + 1)?;
-                            continue;
-                        }
-                    }
-                }
+            let Some(placement) = self.local_placement(id, depth)? else {
+                continue;
             };
-            let mut occurrences = path.occurrences.clone();
-            occurrences.push(id);
-            let mut names = path.names.clone();
-            names.push(occurrence.name.clone());
-            let child = Path {
-                occurrences,
-                names,
-                placement: local.then(&path.placement),
-            };
-            self.visit(occurrence.child, &child)?;
+            let child = self.visit(occurrence.child, depth + 1)?;
+            self.shapes.definitions[definition]
+                .occurrences
+                .push(ImportedOccurrence {
+                    definition: child,
+                    placement,
+                    name: occurrence.name.clone(),
+                    source: Some(id),
+                });
         }
-        Ok(())
+        Ok(definition)
+    }
+
+    /// 出現 `id`（親の深さ `depth`）の配置（子の製品の座標から、親の製品の座標への変換）。拡大・鏡映の配置の出現は
+    /// 外し、その下の B-rep をたどったものとして `None` を返す
+    fn local_placement(
+        &mut self,
+        id: u64,
+        depth: usize,
+    ) -> Result<Option<SimilarityTransform3D<f64>>, StepImportError> {
+        let occurrence = &self.records.occurrences[&id];
+        let Some(placement) = occurrence.placement.as_ref() else {
+            tracing::warn!(
+                occurrence = id,
+                "a STEP occurrence without a placement is read in place"
+            );
+            self.report.unplaced_occurrences += 1;
+            return Ok(Some(SimilarityTransform3D::identity()));
+        };
+        // 関係の 2 つ目の表現が子の形状なら、逆の変換にする
+        let child = self.representations_of(occurrence.child);
+        let reversed = child.contains(&placement.representation_2)
+            && !child.contains(&placement.representation_1);
+        match rigid_transformation(
+            self.records,
+            &placement.transformation,
+            reversed,
+            self.tolerances,
+        ) {
+            Ok(local) => Ok(Some(local)),
+            Err(PlacementError::Geometry(reason)) => {
+                tracing::warn!(
+                    occurrence = id,
+                    ?reason,
+                    "a STEP occurrence with an unreadable placement is read in place"
+                );
+                self.report.unplaced_occurrences += 1;
+                Ok(Some(SimilarityTransform3D::identity()))
+            }
+            Err(PlacementError::NotRigid) => {
+                tracing::warn!(
+                    occurrence = id,
+                    "a STEP occurrence placed with a scale or a mirror is skipped"
+                );
+                self.report.skipped_occurrences += 1;
+                // 外した出現の下の B-rep は、配置なしでも読まない
+                self.mark_reached(occurrence.child, depth + 1)?;
+                Ok(None)
+            }
+        }
     }
 
     /// 製品 `product` とその下の出現の B-rep を、たどったものとする（加えない）
@@ -567,9 +675,9 @@ impl<'a> Expansion<'a> {
         Ok(())
     }
 
-    /// 出現の並び `path` をたどることを、深さと回数の上限で確かめる
-    fn count_visit(&mut self, path: &Path) -> Result<(), StepImportError> {
-        if path.occurrences.len() > MAX_ASSEMBLY_DEPTH {
+    /// 深さ `depth`（たどった出現の数）の製品をたどることを、深さと回数の上限で確かめる
+    fn count_visit(&mut self, depth: usize) -> Result<(), StepImportError> {
+        if depth > MAX_ASSEMBLY_DEPTH {
             return Err(StepImportError::Limit(StepImportLimit::AssemblyDepth));
         }
         self.visits += 1;
@@ -617,20 +725,32 @@ impl<'a> Expansion<'a> {
         found
     }
 
-    /// B-rep `position` を、製品 `product` の出現の並び `path` で置くシェルにする
-    fn add(
-        &mut self,
-        position: usize,
-        product: Option<u64>,
-        path: &Path,
-    ) -> Result<(), StepImportError> {
-        let Some(item) = self.items.get_mut(position) else {
+    /// B-rep `position` を 1 か所に置くことを、面の数の上限で確かめて数える（面は、置くたびに数える）
+    fn place_faces(&mut self, position: usize) -> Result<(), StepImportError> {
+        let Some(item) = self.items.get(position) else {
             return Ok(());
         };
+        if item.brep.is_none() && item.shared.is_none() {
+            return Ok(());
+        }
         self.faces += item.face_count;
         if self.faces > MAX_FACES_PER_FILE {
             return Err(StepImportError::Limit(StepImportLimit::FacesPerFile));
         }
+        self.placed_shells += 1;
+        Ok(())
+    }
+
+    /// B-rep `position` を、製品 `product` の形状のシェルにし、その位置（`shapes.shells` の位置）を返す（製品がなければ、
+    /// ルートの形状のシェル。B-rep がなければ `None`）
+    fn shell(
+        &mut self,
+        position: usize,
+        product: Option<u64>,
+    ) -> Result<Option<usize>, StepImportError> {
+        let Some(item) = self.items.get_mut(position) else {
+            return Ok(None);
+        };
         let brep = match (&item.shared, item.brep.take()) {
             (Some(shared), _) => Arc::clone(shared),
             (None, Some(brep)) => {
@@ -644,7 +764,7 @@ impl<'a> Expansion<'a> {
                 item.shared = Some(Arc::clone(&shared));
                 shared
             }
-            (None, None) => return Ok(()),
+            (None, None) => return Ok(None),
         };
         let solid_name = self
             .records
@@ -657,8 +777,7 @@ impl<'a> Expansion<'a> {
             .and_then(|product| self.records.products.get(&product))
             .map(|product| product.name.clone())
             .unwrap_or_default();
-        let occurrence_name = path.names.last().cloned().unwrap_or_default();
-        let name = [&solid_name, &product_name, &occurrence_name]
+        let name = [&solid_name, &product_name]
             .into_iter()
             .find(|name| !name.is_empty())
             .cloned();
@@ -672,20 +791,16 @@ impl<'a> Expansion<'a> {
         metadata
             .custom
             .insert(PRODUCT_NAME_KEY.to_string(), product_name);
-        metadata
-            .custom
-            .insert(OCCURRENCE_NAMES_KEY.to_string(), path.names.join(" / "));
-        self.shells.push(ImportedShell {
+        self.shapes.shells.push(ImportedShell {
             source: ShellSource {
                 file_name: self.file_name.to_string(),
-                occurrences: path.occurrences.clone(),
+                occurrences: Vec::new(),
                 faces,
             },
             brep,
-            placement: path.placement,
             metadata,
         });
-        Ok(())
+        Ok(Some(self.shapes.shells.len() - 1))
     }
 }
 

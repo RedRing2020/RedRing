@@ -19,7 +19,7 @@ use application::machining_sequence::{
 };
 use application::model_tolerance::ModelTolerance;
 use application::product_shape::{
-    EntityDisplayProperties, FaceSetEntity3DProperties, ProductFaceEntity, ProductShapeError,
+    EntityDisplayProperties, FaceReference, FaceSetEntity3DProperties, ProductShapeError,
     ProductShapeStore, StepImportReport,
 };
 use application::space_model_file::{
@@ -130,7 +130,7 @@ impl SpaceModelDocument {
             Some(&sequence) => sequence,
             None => model.sequences.create_sequence(
                 names.sequence.to_string(),
-                all_face_ids(&model.shapes),
+                model.shapes.face_references(),
                 initial_stock(),
             ),
         };
@@ -239,13 +239,20 @@ impl SpaceModelDocument {
         )
     }
 
-    /// 読んだ STEP の形状 `shapes`（アセンブリの出現ごとのシェル）を、今の空間モデルに加え、その面を編集の対象の
-    /// 加工手順の加工の対象に加えて、読み込みの結果を返す
-    pub fn add_step_shapes(&mut self, shapes: StepShapes) -> StepImportReport {
-        let before = self.face_ids_before_import();
-        let report = self.model.shapes.add_step_shapes(shapes);
+    /// 読んだ STEP の形状 `shapes`（部品の定義と出現）を、今の空間モデルに加え、その面を編集の対象の加工手順の
+    /// 加工の対象に加えて、読み込みの結果を返す
+    ///
+    /// # Errors
+    ///
+    /// 加えた後の製品形状が、上限を超える場合（何も加えない）。
+    pub fn add_step_shapes(
+        &mut self,
+        shapes: StepShapes,
+    ) -> Result<StepImportReport, ProductShapeError> {
+        let before = self.face_references_before_import();
+        let report = self.model.shapes.add_step_shapes(shapes)?;
         self.target_imported_faces(&before);
-        report
+        Ok(report)
     }
 
     /// STEP ファイルを製品形状として取り込む（読み終えるまで、このスレッドで待つ）
@@ -259,7 +266,7 @@ impl SpaceModelDocument {
         let mut reading = self.start_step_reading(path);
         loop {
             match reading.take_outcome() {
-                Some(StepReadingOutcome::Read(shapes)) => return Ok(self.add_step_shapes(shapes)),
+                Some(StepReadingOutcome::Read(shapes)) => return self.add_step_shapes(shapes),
                 Some(StepReadingOutcome::Failed(error)) => return Err(error),
                 Some(StepReadingOutcome::Cancelled) => panic!("the reading is not cancelled"),
                 None => std::thread::sleep(std::time::Duration::from_millis(1)),
@@ -273,20 +280,20 @@ impl SpaceModelDocument {
         &mut self,
         import: impl FnOnce(&mut ProductShapeStore) -> Result<T, ProductShapeError>,
     ) -> Result<T, ProductShapeError> {
-        let before = self.face_ids_before_import();
+        let before = self.face_references_before_import();
         let imported = import(&mut self.model.shapes)?;
         self.target_imported_faces(&before);
         Ok(imported)
     }
 
-    /// 今の製品形状のすべての面の ID（取り込んだ後に、加わった面を見分けるために取っておく）
-    fn face_ids_before_import(&self) -> HashSet<ShapeFaceId> {
-        all_face_ids(&self.model.shapes).into_iter().collect()
+    /// 今の製品形状のすべての面の参照（取り込んだ後に、加わった面を見分けるために取っておく）
+    fn face_references_before_import(&self) -> HashSet<FaceReference> {
+        self.model.shapes.face_references().into_iter().collect()
     }
 
     /// 取り込む前の面 `before` になかった面を、編集の対象の加工手順の加工の対象に加え、保存していない変更にする
     /// （加工の対象が変われば、工程の改訂の番号が増える）
-    fn target_imported_faces(&mut self, before: &HashSet<ShapeFaceId>) {
+    fn target_imported_faces(&mut self, before: &HashSet<FaceReference>) {
         self.modified = true;
         let mut targets = self
             .model
@@ -295,7 +302,9 @@ impl SpaceModelDocument {
             .expect("the document holds its machining sequence")
             .to_vec();
         targets.extend(
-            all_face_ids(&self.model.shapes)
+            self.model
+                .shapes
+                .face_references()
                 .into_iter()
                 .filter(|face| !before.contains(face)),
         );
@@ -320,12 +329,12 @@ impl SpaceModelDocument {
                 builder.add_unplaced(mesh);
             }
         }
-        for shell in shapes
-            .shells()
-            .iter()
-            .filter(|shell| shell.entity_visible())
+        for (shell, placement) in shapes
+            .placed_shells()
+            .into_iter()
+            .filter(|(shell, _)| shell.entity_visible())
         {
-            if let Err(error) = builder.add_shell(shell, self.display.chord_tolerance) {
+            if let Err(error) = builder.add_shell(shell, placement, self.display.chord_tolerance) {
                 tracing::warn!(entity_id = %shell.id(), "product shape is not displayed: {error}");
             }
         }
@@ -728,19 +737,6 @@ impl SpaceModelDocument {
             .operation_revision_key(self.sequence, self.operation)
             .expect("the document holds its machining operation")
     }
-}
-
-/// 製品形状の面の ID
-type ShapeFaceId = <ProductFaceEntity as FaceSetEntity3DProperties<f64>>::FaceId;
-
-/// 製品形状のすべての面の ID（面単体、続けてシェルの面。表示・非表示によらない）
-fn all_face_ids(shapes: &ProductShapeStore) -> Vec<ShapeFaceId> {
-    let singles = shapes
-        .entities()
-        .iter()
-        .flat_map(|entity| entity.face_ids());
-    let shells = shapes.shells().iter().flat_map(|shell| shell.face_ids());
-    singles.chain(shells).collect()
 }
 
 #[cfg(test)]

@@ -118,7 +118,9 @@ impl ConditionIssue {
             // 面がない・面が消えた・形状が空なら製品形状がないとし、形状にできない（三角形に分けられない・種類が
             // 混ざる）なら、その理由を出す
             CamSimulationWorkflowError::ProductShape(
-                ProductShapeError::NoFaces | ProductShapeError::UnknownFace(_),
+                ProductShapeError::NoFaces
+                | ProductShapeError::UnknownFace(_)
+                | ProductShapeError::UnknownFaceReference(_),
             )
             | CamSimulationWorkflowError::EmptyProductShape => vec![Self::NoProductShape],
             other => vec![Self::Other(workflow_failure_message(other))],
@@ -1230,7 +1232,7 @@ pub(crate) mod tests {
 
         // 加工の対象の面を隠しても、確かめ・計算の状態を読んでも、工程の改訂・取り込んだ CL は変わらない
         document.hide_face_entity(0);
-        assert!(document.shapes().visible_face_ids().is_empty());
+        assert!(document.shapes().visible_face_references().is_empty());
         assert!(session.check(&document).is_empty());
         assert!(session.operation_condition_issues(&document).is_empty());
         session.job_states(&document).unwrap();

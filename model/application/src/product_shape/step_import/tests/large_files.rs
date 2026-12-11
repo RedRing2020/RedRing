@@ -38,14 +38,15 @@ fn public_large_files_are_read_and_triangulated() {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         assert_eq!(actual, hash, "{path}: the file differs from the list");
-        let (shells, report) =
+        let (shapes, report) =
             read_shells(&bytes, &path).unwrap_or_else(|error| panic!("{path}: {error}"));
         let mut faces = 0;
         // 三角形にできない面と、内側に点を足すのを上限で終えた面（表示はできるが、許容弦誤差を守っていない所が
         // ある）の、理由ごとの数
         let mut failures: std::collections::BTreeMap<String, usize> = Default::default();
         let mut stopped: std::collections::BTreeMap<String, usize> = Default::default();
-        for shell in &shells {
+        // 同じ部品の定義のシェルは、1 回だけ分ける
+        for shell in &shapes.shells {
             let mesh = triangulate_brep(&shell.brep, CHORD_TOLERANCE);
             faces += mesh.faces.len();
             for face in &mesh.faces {

@@ -47,6 +47,11 @@ fn dome() -> NurbsSurface3D<f64> {
     .unwrap()
 }
 
+/// ルートの形状の面 `face_ids` の参照
+fn roots(face_ids: &[FaceId]) -> Vec<FaceReference> {
+    face_ids.iter().copied().map(FaceReference::root).collect()
+}
+
 /// テストごとに別の一時ファイルのパス
 fn temporary_stl(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
@@ -118,10 +123,10 @@ fn hidden_entities_are_excluded_from_the_visible_faces() {
     let shown = store.add_face(ProductFaceGeometry::Mesh(pyramid(8.0)));
     let hidden = store.add_face(ProductFaceGeometry::Mesh(pyramid(4.0)));
     store.set_visible(hidden.entity_id, false).unwrap();
-    assert_eq!(store.visible_face_ids(), vec![shown.face_id]);
+    assert_eq!(store.visible_face_references(), roots(&[shown.face_id]));
 
     let SolverGeometry::TriangleMesh(mesh) = store
-        .resolve_solver_geometry(&store.visible_face_ids(), 0.01)
+        .resolve_solver_geometry(&store.visible_face_references(), 0.01)
         .unwrap()
         .0
     else {
@@ -133,8 +138,8 @@ fn hidden_entities_are_excluded_from_the_visible_faces() {
 
     store.set_visible(hidden.entity_id, true).unwrap();
     assert_eq!(
-        store.visible_face_ids(),
-        vec![shown.face_id, hidden.face_id]
+        store.visible_face_references(),
+        roots(&[shown.face_id, hidden.face_id])
     );
 }
 
@@ -145,7 +150,10 @@ fn mesh_faces_are_concatenated_into_one_mesh() {
     let second = store.add_face(ProductFaceGeometry::Mesh(pyramid(4.0)));
     // 同じ面を重ねて指定しても 1 回だけ使う
     let SolverGeometry::TriangleMesh(mesh) = store
-        .resolve_solver_geometry(&[first.face_id, second.face_id, first.face_id], 0.01)
+        .resolve_solver_geometry(
+            &roots(&[first.face_id, second.face_id, first.face_id]),
+            0.01,
+        )
         .unwrap()
         .0
     else {
@@ -164,8 +172,10 @@ fn surface_faces_resolve_to_a_surface_set() {
     let faces: Vec<FaceId> = (0..2)
         .map(|_| store.add_face(ProductFaceGeometry::Surface(dome())).face_id)
         .collect();
-    let SolverGeometry::NurbsSurfaceSet(surfaces) =
-        store.resolve_solver_geometry(&faces, 0.01).unwrap().0
+    let SolverGeometry::NurbsSurfaceSet(surfaces) = store
+        .resolve_solver_geometry(&roots(&faces), 0.01)
+        .unwrap()
+        .0
     else {
         panic!("surface faces resolve to a surface set");
     };
@@ -181,24 +191,26 @@ fn invalid_face_sets_are_rejected() {
 
     assert_eq!(
         store
-            .resolve_solver_geometry(&[mesh.face_id, surface.face_id], 0.01)
+            .resolve_solver_geometry(&roots(&[mesh.face_id, surface.face_id]), 0.01)
             .unwrap_err(),
         ProductShapeError::MixedFaceKinds
     );
     assert_eq!(
         store
-            .resolve_solver_geometry(&[surface.face_id, mesh.face_id], 0.01)
+            .resolve_solver_geometry(&roots(&[surface.face_id, mesh.face_id]), 0.01)
             .unwrap_err(),
         ProductShapeError::MixedFaceKinds
     );
     assert_eq!(
         store
-            .resolve_solver_geometry(&[mesh.face_id, unknown], 0.01)
+            .resolve_solver_geometry(&roots(&[mesh.face_id, unknown]), 0.01)
             .unwrap_err(),
-        ProductShapeError::UnknownFace(unknown)
+        ProductShapeError::UnknownFaceReference(FaceReference::root(unknown))
     );
     assert_eq!(
-        store.resolve_solver_geometry(&[], 0.01).unwrap_err(),
+        store
+            .resolve_solver_geometry(&roots(&[]), 0.01)
+            .unwrap_err(),
         ProductShapeError::NoFaces
     );
     let missing = EntityId::new_random();
@@ -282,7 +294,12 @@ fn records_are_restored_with_the_same_ids_and_contents() {
     let mut records = store.records();
     records.push(record_with_attributes());
 
-    let restored = ProductShapeStore::from_records(records.clone(), Vec::new()).unwrap();
+    let restored = ProductShapeStore::from_records(
+        records.clone(),
+        Vec::new(),
+        ProductStructureRecord::default(),
+    )
+    .unwrap();
     let again = restored.records();
     assert_eq!(again.len(), 2);
     for (before, after) in records.iter().zip(&again) {
@@ -311,7 +328,10 @@ fn records_are_restored_with_the_same_ids_and_contents() {
     };
     assert_eq!(mesh.triangle_count(), 4);
     // 見えない面は、表示中の面に入らない
-    assert_eq!(restored.visible_face_ids(), vec![records[0].face_id]);
+    assert_eq!(
+        restored.visible_face_references(),
+        roots(&[records[0].face_id])
+    );
 }
 
 #[test]
@@ -320,14 +340,24 @@ fn records_with_duplicate_ids_are_not_restored() {
     let mut same_entity = record.clone();
     same_entity.face_id = FaceId::new_random();
     assert_eq!(
-        ProductShapeStore::from_records(vec![record.clone(), same_entity], Vec::new()).unwrap_err(),
+        ProductShapeStore::from_records(
+            vec![record.clone(), same_entity],
+            Vec::new(),
+            ProductStructureRecord::default()
+        )
+        .unwrap_err(),
         ProductShapeRestoreError::DuplicateEntity(record.entity_id)
     );
 
     let mut same_face = record.clone();
     same_face.entity_id = EntityId::new_random();
     assert_eq!(
-        ProductShapeStore::from_records(vec![record.clone(), same_face], Vec::new()).unwrap_err(),
+        ProductShapeStore::from_records(
+            vec![record.clone(), same_face],
+            Vec::new(),
+            ProductStructureRecord::default()
+        )
+        .unwrap_err(),
         ProductShapeRestoreError::DuplicateFace(record.face_id)
     );
 }
@@ -366,16 +396,19 @@ fn a_shell_gets_a_face_id_for_each_face_of_its_brep() {
         .collect();
     assert_eq!(ids.len(), 8);
     assert_eq!(shells[0].source, Some(tetrahedron_source()));
-    assert_eq!(shells[0].placement.to_matrix(), placement.to_matrix());
+    assert_eq!(
+        shells[0].placement.unwrap().to_matrix(),
+        placement.to_matrix()
+    );
     // 表示中の面は、シェルの面を B-rep の面の順に含め、隠したシェルの面は含めない
     let visible: Vec<FaceId> = shells
         .iter()
         .flat_map(|shell| shell.face_ids.clone())
         .collect();
-    assert_eq!(store.visible_face_ids(), visible);
+    assert_eq!(store.visible_face_references(), roots(&visible));
     store.set_visible(first, false).unwrap();
     assert!(!store.shell_records()[0].display.visible);
-    assert_eq!(store.visible_face_ids(), shells[1].face_ids);
+    assert_eq!(store.visible_face_references(), roots(&shells[1].face_ids));
 }
 
 #[test]
@@ -409,28 +442,44 @@ fn shell_records_are_checked_when_restored() {
     let faces = store.records();
     let shells = store.shell_records();
 
-    let restored = ProductShapeStore::from_records(faces.clone(), shells.clone()).unwrap();
+    let restored = ProductShapeStore::from_records(
+        faces.clone(),
+        shells.clone(),
+        ProductStructureRecord::default(),
+    )
+    .unwrap();
     assert_eq!(restored.shell_records()[0].face_ids, shells[0].face_ids);
 
     // 面単体とシェルをまたいで、面の ID が重なる
     let mut same_face = shells.clone();
     same_face[0].face_ids[2] = added.face_id;
     assert_eq!(
-        ProductShapeStore::from_records(faces.clone(), same_face).unwrap_err(),
+        ProductShapeStore::from_records(
+            faces.clone(),
+            same_face,
+            ProductStructureRecord::default()
+        )
+        .unwrap_err(),
         ProductShapeRestoreError::DuplicateFace(added.face_id)
     );
     // 面単体とシェルをまたいで、エンティティの ID が重なる
     let mut same_entity = shells.clone();
     same_entity[0].entity_id = added.entity_id;
     assert_eq!(
-        ProductShapeStore::from_records(faces.clone(), same_entity).unwrap_err(),
+        ProductShapeStore::from_records(
+            faces.clone(),
+            same_entity,
+            ProductStructureRecord::default()
+        )
+        .unwrap_err(),
         ProductShapeRestoreError::DuplicateEntity(added.entity_id)
     );
     // 面の ID の数が、B-rep の面の数と合わない
     let mut fewer = shells;
     fewer[0].face_ids.pop();
     assert_eq!(
-        ProductShapeStore::from_records(faces, fewer.clone()).unwrap_err(),
+        ProductShapeStore::from_records(faces, fewer.clone(), ProductStructureRecord::default())
+            .unwrap_err(),
         ProductShapeRestoreError::FaceCountMismatch(fewer[0].entity_id)
     );
 }
@@ -451,7 +500,12 @@ fn shell_faces_are_displayed_with_the_placement_and_occurrences_share_the_triang
     };
     assert!(Arc::ptr_eq(&first.shell().meshes, &second.shell().meshes));
     // 記録から戻しても、同じ部品の出現は置き場を共有する
-    let restored = ProductShapeStore::from_records(Vec::new(), store.shell_records()).unwrap();
+    let restored = ProductShapeStore::from_records(
+        Vec::new(),
+        store.shell_records(),
+        ProductStructureRecord::default(),
+    )
+    .unwrap();
     let [restored_first, restored_second] = restored.shells() else {
         panic!("two shells are restored");
     };
@@ -516,7 +570,7 @@ fn shell_triangles_for_the_solver_are_prepared_on_another_thread() {
         panic!("two shells are held");
     };
     assert_eq!(cube_shell.id(), cube);
-    let cube_faces = cube_shell.face_ids();
+    let cube_faces = roots(&cube_shell.face_ids());
     let tolerance = 0.01;
 
     // 加工の対象のシェルだけを、別のスレッドで分ける（初めは、分け終えていない）
@@ -536,11 +590,15 @@ fn shell_triangles_for_the_solver_are_prepared_on_another_thread() {
         .unwrap()
         .0;
     assert_eq!(cube_shell.shell().meshes.lock().meshes.len(), 1);
-    let fresh = ProductShapeStore::from_records(Vec::new(), store.shell_records())
-        .unwrap()
-        .resolve_solver_geometry(&cube_faces, tolerance)
-        .unwrap()
-        .0;
+    let fresh = ProductShapeStore::from_records(
+        Vec::new(),
+        store.shell_records(),
+        ProductStructureRecord::default(),
+    )
+    .unwrap()
+    .resolve_solver_geometry(&cube_faces, tolerance)
+    .unwrap()
+    .0;
     let (SolverGeometry::TriangleMesh(prepared), SolverGeometry::TriangleMesh(fresh)) =
         (prepared, fresh)
     else {
@@ -562,7 +620,7 @@ fn shells_needing_more_triangles_than_the_cache_holds_are_not_prepared_on_anothe
             SimilarityTransform3D::uniform_scale_about(Point3D::origin(), scale).unwrap();
         store.add_shell(Arc::clone(&brep), placement, None).unwrap();
     }
-    let faces = store.visible_face_ids();
+    let faces = store.visible_face_references();
     // 作り終えた三角形が互いを捨て合わないよう、別のスレッドでは作らない（形状にするときに作る）
     assert!(store.prepare_solver_geometry(&faces, 0.01));
     let meshes = store.shells()[0].shell().meshes.lock();
@@ -583,7 +641,7 @@ fn resolving_the_solver_geometry_waits_for_the_triangles_being_prepared() {
     let [shell] = store.shells() else {
         panic!("one shell is held");
     };
-    let faces = shell.face_ids();
+    let faces = roots(&shell.face_ids());
     assert!(!store.prepare_solver_geometry(&faces, 0.01));
     // 作っている三角形を待って使う（もう一度作らない）
     store.resolve_solver_geometry(&faces, 0.01).unwrap();
@@ -681,7 +739,7 @@ fn shell_faces_resolve_to_one_mesh_that_shares_the_boundary_vertices() {
 
     // シェルの全体は、隙間なく閉じる（どの辺も 2 つの三角形が使い、同じ位置の頂点が 2 つない）
     let SolverGeometry::TriangleMesh(closed) = store
-        .resolve_solver_geometry(&store.visible_face_ids(), 0.05)
+        .resolve_solver_geometry(&store.visible_face_references(), 0.05)
         .unwrap()
         .0
     else {
@@ -712,7 +770,7 @@ fn shell_faces_resolve_to_one_mesh_that_shares_the_boundary_vertices() {
         .iter()
         .map(|&other| {
             let SolverGeometry::TriangleMesh(mesh) = store
-                .resolve_solver_geometry(&[face_ids[0], other], 0.05)
+                .resolve_solver_geometry(&roots(&[face_ids[0], other]), 0.05)
                 .unwrap()
                 .0
             else {
@@ -733,7 +791,7 @@ fn shell_faces_resolve_to_one_mesh_that_shares_the_boundary_vertices() {
     // 面単体の三角形メッシュとは、1 つのメッシュにつなげる。NURBS 曲面の面単体とは混ぜない
     let pyramid_face = store.add_face(ProductFaceGeometry::Mesh(pyramid(8.0)));
     let SolverGeometry::TriangleMesh(joined) = store
-        .resolve_solver_geometry(&[face_ids[0], pyramid_face.face_id], 0.05)
+        .resolve_solver_geometry(&roots(&[face_ids[0], pyramid_face.face_id]), 0.05)
         .unwrap()
         .0
     else {
@@ -743,7 +801,7 @@ fn shell_faces_resolve_to_one_mesh_that_shares_the_boundary_vertices() {
     let dome_face = store.add_face(ProductFaceGeometry::Surface(dome()));
     assert_eq!(
         store
-            .resolve_solver_geometry(&[face_ids[0], dome_face.face_id], 0.05)
+            .resolve_solver_geometry(&roots(&[face_ids[0], dome_face.face_id]), 0.05)
             .unwrap_err(),
         ProductShapeError::MixedFaceKinds
     );
@@ -758,7 +816,7 @@ fn shell_faces_placed_with_a_scale_are_triangulated_finer_in_the_brep() {
         .add_shell(Arc::new(test_fixtures::sphere_brep()), placement, None)
         .unwrap();
     store
-        .resolve_solver_geometry(&store.visible_face_ids(), 0.1)
+        .resolve_solver_geometry(&store.visible_face_references(), 0.1)
         .unwrap();
     let cached: Vec<u64> = store.shells()[0]
         .shell()
@@ -785,14 +843,14 @@ fn faces_whose_boundary_is_off_the_surface_are_used_and_reported() {
             None,
         )
         .unwrap();
-    let face_ids = store.visible_face_ids();
+    let face_ids = store.visible_face_references();
     let (geometry, deviated) = store.resolve_solver_geometry(&face_ids, chord).unwrap();
     let SolverGeometry::TriangleMesh(mesh) = geometry else {
         panic!("a shell resolves to a triangle mesh");
     };
     assert!(mesh.triangle_count() > 0);
     assert_eq!(deviated.len(), 1);
-    assert_eq!(deviated[0].face_id, face_ids[0]);
+    assert_eq!(deviated[0].face, face_ids[0]);
     // 境界の離れの目安（稜線の点で稜線の許容誤差の半分、頂点の点で頂点と稜線の許容誤差の和の半分）に、許容弦誤差を
     // 足した値
     assert!(
@@ -811,7 +869,7 @@ fn faces_whose_boundary_is_off_the_surface_are_used_and_reported() {
         )
         .unwrap();
     let (_, deviated) = store
-        .resolve_solver_geometry(&store.visible_face_ids(), chord)
+        .resolve_solver_geometry(&store.visible_face_references(), chord)
         .unwrap();
     assert!(deviated.is_empty());
 }
@@ -880,4 +938,113 @@ fn shell_mesh_threads_are_taken_up_to_the_limit_and_given_back() {
     assert!(slots.take().is_none());
     drop((second, third));
     assert_eq!(slots.running.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn a_nested_occurrence_is_placed_by_the_placements_along_its_path() {
+    use std::sync::Arc;
+
+    // 部品（四面体のシェル）を、アセンブリの中に x に 10 動かして置き、アセンブリを z に 5 動かして置く
+    let mut store = ProductShapeStore::new();
+    store
+        .add_shell(
+            Arc::new(test_fixtures::tetrahedron_brep()),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    let mut shell = store.shell_records().remove(0);
+    shell.placement = None;
+    let (face_ids, shell_id) = (shell.face_ids.clone(), shell.entity_id);
+    let face = face_ids[0];
+    let (assembly, part) = (
+        PartDefinitionId::new_random(),
+        PartDefinitionId::new_random(),
+    );
+    let definition = |id, shells| PartDefinitionRecord {
+        id,
+        name: String::new(),
+        shells,
+        source: None,
+    };
+    let occurrence = |definition, parent, offset: Vector3D<f64>| OccurrenceRecord {
+        id: OccurrenceId::new_random(),
+        definition,
+        parent,
+        placement: SimilarityTransform3D::translation(offset),
+        name: String::new(),
+        source: None,
+    };
+    let outer = occurrence(assembly, None, Vector3D::new(0.0, 0.0, 5.0));
+    let inner = occurrence(part, Some(assembly), Vector3D::new(10.0, 0.0, 0.0));
+    let path = vec![outer.id, inner.id];
+    let store = ProductShapeStore::from_records(
+        Vec::new(),
+        vec![shell],
+        ProductStructureRecord {
+            definitions: vec![
+                definition(assembly, Vec::new()),
+                definition(part, vec![shell_id]),
+            ],
+            occurrences: vec![outer, inner],
+        },
+    )
+    .unwrap();
+
+    let [(_, placement)] = store.placed_shells().try_into().unwrap();
+    let origin = placement.apply_point(Point3D::new(0.0, 0.0, 0.0));
+    assert_eq!((origin.x(), origin.y(), origin.z()), (10.0, 0.0, 5.0));
+    // 面は、出現の道筋と面の ID の組で指す。道筋の途中までや、道筋のない参照では指せない
+    let reference = FaceReference::new(path.clone(), face);
+    let references: Vec<_> = face_ids
+        .iter()
+        .map(|face| FaceReference::new(path.clone(), *face))
+        .collect();
+    assert_eq!(store.face_references(), references);
+    assert!(store.resolve_solver_geometry(&[reference], 0.01).is_ok());
+    for broken in [
+        FaceReference::new(path[..1].to_vec(), face),
+        FaceReference::root(face),
+    ] {
+        assert!(matches!(
+            store.resolve_solver_geometry(std::slice::from_ref(&broken), 0.01),
+            Err(ProductShapeError::UnknownFaceReference(unknown)) if unknown == broken
+        ));
+    }
+}
+
+#[test]
+fn appending_occurrences_beyond_the_path_limit_adds_nothing() {
+    use super::product_structure::{Occurrence, PartDefinition, ProductStructure};
+
+    let occurrence = |definition| Occurrence {
+        id: OccurrenceId::new_random(),
+        definition,
+        placement: SimilarityTransform3D::identity(),
+        name: String::new(),
+        source: None,
+    };
+    let definition = |occurrences: Vec<Occurrence>| PartDefinition {
+        id: PartDefinitionId::new_random(),
+        name: String::new(),
+        shells: Vec::new(),
+        occurrences,
+        source: None,
+    };
+    // 定義 0 に定義 1 を `count` か所、定義 1 に定義 2 を `count` か所置く（道筋は 1 + count + count × count）
+    let nested = |count: usize| {
+        vec![
+            definition((0..count).map(|_| occurrence(1)).collect()),
+            definition((0..count).map(|_| occurrence(2)).collect()),
+            definition(Vec::new()),
+        ]
+    };
+    let mut structure = ProductStructure::default();
+    assert_eq!(
+        structure.append(nested(1000), vec![occurrence(0)]),
+        Err(ProductShapeRestoreError::OccurrencePathLimit)
+    );
+    assert!(structure.paths().is_empty() && structure.definitions().is_empty());
+    structure.append(nested(10), vec![occurrence(0)]).unwrap();
+    assert_eq!(structure.paths().len(), 1 + 10 + 10 * 10);
 }

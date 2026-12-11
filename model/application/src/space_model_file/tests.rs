@@ -9,8 +9,8 @@ use geo_algorithms::{
     TriangleMesh3DProperties,
 };
 use geo_entity::{
-    AttributeCode, AttributeValue, Attributes, DisplayAttributes, EntityId, FaceId, Metadata,
-    StrokePattern,
+    AttributeCode, AttributeValue, Attributes, DisplayAttributes, EntityId, FaceId, FaceReference,
+    Metadata, OccurrenceId, StrokePattern,
 };
 use jiff::Timestamp;
 
@@ -149,7 +149,10 @@ fn sequence_records() -> Vec<MachiningSequenceRecord> {
     vec![MachiningSequenceRecord {
         id: MachiningSequenceId::from_uuid(uuid(10)),
         name: "手順".to_string(),
-        target_faces: vec![FaceId::from_uuid(uuid(2)), FaceId::from_uuid(uuid(99))],
+        target_faces: vec![
+            FaceReference::root(FaceId::from_uuid(uuid(2))),
+            FaceReference::root(FaceId::from_uuid(uuid(99))),
+        ],
         stock: MachiningStock {
             margins: StockMargins {
                 minus_x: 1.0,
@@ -189,7 +192,12 @@ fn sample_model() -> SpaceModel {
     SpaceModel {
         id: SpaceModelId(uuid(100)),
         tolerance: sample_tolerance(),
-        shapes: ProductShapeStore::from_records(face_records(), Vec::new()).unwrap(),
+        shapes: ProductShapeStore::from_records(
+            face_records(),
+            Vec::new(),
+            ProductStructureRecord::default(),
+        )
+        .unwrap(),
         sequences: MachiningSequenceStore::from_records(sequence_records()).unwrap(),
         toolpaths: ImportedToolpathStore::new(),
         preserved: Vec::new(),
@@ -401,7 +409,12 @@ fn duplicate_ids_are_rejected_by_the_stores() {
         id: SpaceModelId(uuid(100)),
         tolerance: ModelTolerance::DEFAULT,
         // 保管先を通さずに書くため、重なった面をそれぞれ別の保管先に入れてから記録を並べる
-        shapes: ProductShapeStore::from_records(vec![faces[0].clone()], Vec::new()).unwrap(),
+        shapes: ProductShapeStore::from_records(
+            vec![faces[0].clone()],
+            Vec::new(),
+            ProductStructureRecord::default(),
+        )
+        .unwrap(),
         sequences: MachiningSequenceStore::new(),
         toolpaths: ImportedToolpathStore::new(),
         preserved: Vec::new(),
@@ -549,10 +562,8 @@ const GOLDEN_V2: &str = concat!(
     "000000000008400001000000000000f03f00000000000000400000000000000840000000000000104002",
 );
 
-/// 区画 `INFO` が版 2 のモデルファイルのゴールデンのバイト列（`sample_model` と `info` を書いたもの。16 進数）
-///
-/// 書き方・読み方の片方だけを変えて形式が壊れないようにする。区画の中身を変えるときは、区画の版を上げて、この
-/// バイト列を前の版として読めることを確かめる。
+/// 区画 `INFO` が版 2、区画 `MSEQ` が版 2 のモデルファイルのゴールデンのバイト列（区画 `MSEQ` が版 2 のときに
+/// `sample_model` と `info` を書いたもの。16 進数。加工の対象は、面の ID だけで書く）
 const GOLDEN_V3: &str = concat!(
     "52524d46000003000101000000003c0400000000000003000000494e464f020001002900000000000000000000000000",
     "0000000000000000006405000000302e312e337b68e5cf8b0100007b14ae47e17a843f46414345010001004102000000",
@@ -580,6 +591,38 @@ const GOLDEN_V3: &str = concat!(
     "4002",
 );
 
+/// 区画 `INFO` が版 2、区画 `MSEQ` が版 3 のモデルファイルのゴールデンのバイト列（`sample_model` と `info` を書いた
+/// もの。16 進数）
+///
+/// 書き方・読み方の片方だけを変えて形式が壊れないようにする。区画の中身を変えるときは、区画の版を上げて、この
+/// バイト列を前の版として読めることを確かめる。
+const GOLDEN_V4: &str = concat!(
+    "52524d4600000300010100000000440400000000000003000000494e464f020001002900000000000000000000000000",
+    "0000000000000000006405000000302e312e337b68e5cf8b0100007b14ae47e17a843f46414345010001004102000000",
+    "000000020000000000000000000000000000000000000100000000000000000000000000000002010300000000000000",
+    "0000000000000000000000000000000000000000000000000000f03f0000000000000000000000000000000000000000",
+    "00000000000000000000f03f000000000000e03f01000000000000000100000002000000cdcc4c3ecdcccc3e9a99193f",
+    "0000803f020000004006000000e8a39ce58aa900010000005abe98000300000000008066400105000000e99da2203100",
+    "0100000009000000e8a68be58887e3828a00f153650000000015cd5b0700f153650000000015cd5b07010000000f0000",
+    "00e58f96e3828ae8bebce381bfe5858305000000612e73746c0000000000000000000000000000000300000000000000",
+    "000000000000000004020100000001000000020000000200000004000000000000000000000000000000000000000000",
+    "00000000f03f000000000000f03f0400000000000000000000000000000000000000000000000000f03f000000000000",
+    "f03f00000000000000000000000000000000000000000000000000000000000000000000000000001440000000000000",
+    "f03f00000000000014400000000000000000000000000000004000000000000014400000000000001440000000000000",
+    "084001000000000000f03f000000000000e03f000000000000e83f000000000000f03f0000803f0000803f0000803f00",
+    "00803f010000803f0100000030010000000000000000000000f153650000000015cd5b0700f153650000000015cd5b07",
+    "000000004d53455103000100a601000000000000010000000000000000000000000000000000000a06000000e6898be9",
+    "a08602000000000000000000000000000000000000000000000200000000000000000000000000000000000000630000",
+    "00000000f03f000000000000004000000000000008400000000000001040000000000000000000000000000014409a99",
+    "99999999a93f020000000000000000000000000000000000000b010000000000000000000000000000000000000c0300",
+    "0000e88d92010001000000000000e03f0000000000c09240020300000000008046400104000000454d31300000000000",
+    "002440000000000000000001000000000000494000010000000000000000000000000000000d03000000000000000000",
+    "0000000000000000000e03000000e4b8ad02010000000000000000000000000000000f00000000000000000000000000",
+    "0000100c000000523320e3839ce383bce383ab01000000000000e03f0000000000c09240020300000000008046400304",
+    "00000042454d36000000000000184000000000000008400001000000000000f03f000000000000004000000000000008",
+    "40000000000000104002",
+);
+
 fn from_hex(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
@@ -588,7 +631,7 @@ fn from_hex(hex: &str) -> Vec<u8> {
 }
 
 fn golden() -> Vec<u8> {
-    from_hex(GOLDEN_V3)
+    from_hex(GOLDEN_V4)
 }
 
 #[test]
@@ -651,23 +694,23 @@ fn files_with_the_version_1_sequences_are_read_without_toolsets() {
         operation.content.attributes.toolset = None;
     }
     assert_eq!(model.sequences.records(), expected);
-    // 書き直すと、今の版（2）の区画になる
+    // 書き直すと、今の版（3）の区画になる
     let rewritten = bytes(&model);
     let at = rewritten
         .windows(4)
         .position(|kind| kind == b"MSEQ")
         .unwrap();
-    assert_eq!(&rewritten[at + 4..at + 6], &2_u16.to_le_bytes());
+    assert_eq!(&rewritten[at + 4..at + 6], &3_u16.to_le_bytes());
 }
 
 #[test]
 fn sequences_of_a_newer_version_are_rejected() {
     let mut newer = golden();
     let at = newer.windows(4).position(|kind| kind == b"MSEQ").unwrap();
-    newer[at + 4..at + 6].copy_from_slice(&3_u16.to_le_bytes());
+    newer[at + 4..at + 6].copy_from_slice(&4_u16.to_le_bytes());
     assert!(matches!(
         read(&newer),
-        Err(SpaceModelFileError::UnsupportedSectionVersion { kind, version: 3 }) if kind == MSEQ
+        Err(SpaceModelFileError::UnsupportedSectionVersion { kind, version: 4 }) if kind == MSEQ
     ));
 }
 
@@ -709,7 +752,12 @@ fn model_with_shells() -> SpaceModel {
     use crate::product_shape::test_fixtures::tetrahedron_brep;
     use crate::product_shape::{ShellSource, SimilarityTransform3D};
     use std::sync::Arc;
-    let mut shapes = ProductShapeStore::from_records(face_records(), Vec::new()).unwrap();
+    let mut shapes = ProductShapeStore::from_records(
+        face_records(),
+        Vec::new(),
+        ProductStructureRecord::default(),
+    )
+    .unwrap();
     let brep = Arc::new(tetrahedron_brep());
     let placement = SimilarityTransform3D::rotation_about_axis(
         geo_algorithms::Point3D::new(1.0, 2.0, 3.0),
@@ -754,7 +802,10 @@ fn shells_round_trip_with_the_same_breps_and_face_ids() {
         assert_eq!(a.entity_id, b.entity_id);
         assert_eq!(a.face_ids, b.face_ids);
         assert_eq!(a.source, b.source);
-        assert_eq!(a.placement.to_matrix(), b.placement.to_matrix());
+        assert_eq!(
+            a.placement.map(|placement| placement.to_matrix()),
+            b.placement.map(|placement| placement.to_matrix())
+        );
         assert_eq!(a.display, b.display);
         let (ra, rb) = (a.brep.records(), b.brep.records());
         assert_eq!(ra.vertices, rb.vertices);
@@ -852,8 +903,8 @@ fn shell_record() -> crate::product_shape::ProductShellRecord {
     ProductShellRecord {
         entity_id: EntityId::from_uuid(uuid(20)),
         brep: std::sync::Arc::new(brep),
-        placement: SimilarityTransform3D::translation(geo_algorithms::Vector3D::new(
-            10.0, 0.0, 0.0,
+        placement: Some(SimilarityTransform3D::translation(
+            geo_algorithms::Vector3D::new(10.0, 0.0, 0.0),
         )),
         face_ids: vec![FaceId::from_uuid(uuid(21))],
         source: Some(ShellSource {
@@ -867,10 +918,8 @@ fn shell_record() -> crate::product_shape::ProductShellRecord {
     }
 }
 
-/// 版 1 の区画 `SHEL` のゴールデンのバイト列（`shell_record` を書いたもの。16 進数）
-///
-/// 書き方・読み方の片方だけを変えて形式が壊れないようにする。区画の中身を変えるときは、区画の版を上げて、この
-/// バイト列を前の版として読めることを確かめる。
+/// 版 1 の区画 `SHEL` のゴールデンのバイト列（版 1 のときに `shell_record` を書いたもの。16 進数。シェルの配置の
+/// 有無を書かない）
 const SHELL_GOLDEN_V1: &str = concat!(
     "010000008dedb5a0f7c6b03e030000000000000000000000000000000000000000000000000000008dedb5a0f7c6b03e",
     "0000000000000040000000000000000000000000000000008dedb5a0f7c6b03e00000000000000000000000000000040",
@@ -890,32 +939,62 @@ const SHELL_GOLDEN_V1: &str = concat!(
     "cd5b0700f153650000000015cd5b0700000000",
 );
 
+/// 版 3 の区画 `SHEL` のゴールデンのバイト列（`shell_record` を書いたもの。16 進数）
+///
+/// 書き方・読み方の片方だけを変えて形式が壊れないようにする。区画の中身を変えるときは、区画の版を上げて、この
+/// バイト列を前の版として読めることを確かめる。
+const SHELL_GOLDEN_V3: &str = concat!(
+    "010000008dedb5a0f7c6b03e030000000000000000000000000000000000000000000000000000008dedb5a0f7c6b03e",
+    "0000000000000040000000000000000000000000000000008dedb5a0f7c6b03e00000000000000000000000000000040",
+    "00000000000000008dedb5a0f7c6b03e0300000001000000000000000000000000000000000000000000000000000000",
+    "000000f03f000000000000000000000000000000000000000000000000000000000000004000000000010000008dedb5",
+    "a0f7c6b03e01000000000000004000000000000000000000000000000000cc3b7f669ea0e6bfcc3b7f669ea0e63f0000",
+    "0000000000000000000000000000cd3b7f669ea0064001000000020000008dedb5a0f7c6b03e01000000000000000000",
+    "0000000000004000000000000000000000000000000000000000000000f0bf0000000000000000000000000000000000",
+    "0000000000004002000000000000008dedb5a0f7c6b03e01000000010000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000f03f000000000000f03f000000000000000000000000",
+    "000000000101000000030000000000000001010000000102000000010000000000000000010000000000000000000000",
+    "00000000000000140000000001000000000000f03f000000000000000000000000000000000000000000002440000000",
+    "0000000000000000000000f03f0000000000000000000000000000000000000000000000000000000000000000000000",
+    "000000f03f0000000000000000000000000000000000000000000000000000000000000000000000000000f03f010000",
+    "00000000000000000000000000000000150105000000702e737470010000000700000000000000010000006300000000",
+    "0000000000803f0000803f0000803f0000803f010000803f0100000030010000000000000000000000f1536500000000",
+    "15cd5b0700f153650000000015cd5b0700000000",
+);
+
 fn shell_golden() -> Vec<u8> {
-    (0..SHELL_GOLDEN_V1.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&SHELL_GOLDEN_V1[at..at + 2], 16).unwrap())
-        .collect()
+    from_hex(SHELL_GOLDEN_V1)
 }
 
 #[test]
 fn shells_are_written_as_the_golden_bytes() {
     assert_eq!(
         codec::write_shells(&[shell_record()]).unwrap(),
-        shell_golden()
+        from_hex(SHELL_GOLDEN_V3)
     );
 }
 
 #[test]
-fn the_shell_golden_bytes_are_read() {
+fn the_shell_golden_bytes_of_each_version_are_read() {
+    for (golden, version) in [(shell_golden(), 1), (from_hex(SHELL_GOLDEN_V3), 3)] {
+        assert_the_golden_shell(&golden, version);
+    }
+}
+
+/// ゴールデンのバイト列 `golden`（区画 `SHEL` の版 `version`）が、`shell_record` のルートの形状のシェルとして読める
+fn assert_the_golden_shell(golden: &[u8], version: u16) {
     let expected = shell_record();
-    let [shell] = codec::read_shells(&shell_golden(), 1)
+    let [shell] = codec::read_shells(golden, version)
         .unwrap()
         .try_into()
         .unwrap();
     assert_eq!(shell.entity_id, expected.entity_id);
     assert_eq!(shell.face_ids, expected.face_ids);
     assert_eq!(shell.source, expected.source);
-    assert_eq!(shell.placement.to_matrix(), expected.placement.to_matrix());
+    assert_eq!(
+        shell.placement.map(|placement| placement.to_matrix()),
+        expected.placement.map(|placement| placement.to_matrix())
+    );
     assert_eq!(shell.display, expected.display);
     let (read, written) = (shell.brep.records(), expected.brep.records());
     assert_eq!(read.tolerance, written.tolerance);
@@ -953,7 +1032,7 @@ fn breps_whose_edges_or_loops_do_not_fit_are_rejected() {
         let shell = ProductShellRecord {
             entity_id: EntityId::from_uuid(uuid(30)),
             brep: std::sync::Arc::new(Brep::from_records(records).unwrap()),
-            placement: SimilarityTransform3D::identity(),
+            placement: Some(SimilarityTransform3D::identity()),
             face_ids: (0..4)
                 .map(|index| FaceId::from_uuid(uuid(31 + index)))
                 .collect(),
@@ -963,7 +1042,10 @@ fn breps_whose_edges_or_loops_do_not_fit_are_rejected() {
             metadata: face.metadata,
         };
         let bytes = codec::write_shells(&[shell]).unwrap();
-        assert_eq!(codec::read_shells(&bytes, 2).unwrap_err(), "brep");
+        assert_eq!(
+            codec::read_shells(&bytes, section_version(SHEL)).unwrap_err(),
+            "brep"
+        );
     }
 }
 
@@ -977,7 +1059,12 @@ fn times_before_1970_are_written_as_floored_seconds_and_positive_nanoseconds() {
         record.metadata.modified_at = time;
     }
     let model = SpaceModel {
-        shapes: ProductShapeStore::from_records(records.clone(), Vec::new()).unwrap(),
+        shapes: ProductShapeStore::from_records(
+            records.clone(),
+            Vec::new(),
+            ProductStructureRecord::default(),
+        )
+        .unwrap(),
         ..sample_model()
     };
     let bytes = bytes(&model);
@@ -1000,7 +1087,7 @@ fn extrusion_shells() -> Vec<crate::product_shape::ProductShellRecord> {
             ProductShellRecord {
                 entity_id: EntityId::from_uuid(uuid(id)),
                 brep: std::sync::Arc::new(brep),
-                placement: SimilarityTransform3D::identity(),
+                placement: Some(SimilarityTransform3D::identity()),
                 face_ids: (0..face_count)
                     .map(|index| FaceId::from_uuid(uuid(id + 1 + index as u128)))
                     .collect(),
@@ -1044,16 +1131,16 @@ fn extrusion_surfaces_are_written_and_read_back() {
 }
 
 #[test]
-fn the_shell_section_is_written_in_version_2_and_version_1_has_no_extrusion() {
+fn the_shell_section_is_written_in_version_3_and_version_1_has_no_extrusion() {
     let shells = extrusion_shells();
     let bytes = codec::write_shells(&shells).unwrap();
-    assert_eq!(section_version(SHEL), 2);
-    // 版 1 の区画に押し出しの面の種類があれば、壊れたファイル
+    assert_eq!(section_version(SHEL), 3);
+    // 版 1 の区画に押し出しの面の種類があれば、壊れたファイル（B-rep の表は、シェルの前にあり、版 1 と同じ並び）
     assert_eq!(
         codec::read_shells(&bytes, 1).unwrap_err(),
         "brep.face.surface"
     );
-    // 押し出しの面のない版 1 の区画は、今の版と同じ並びで読める
+    // 押し出しの面のない版 1 の区画は読める
     codec::read_shells(&shell_golden(), 1).unwrap();
 }
 
@@ -1073,7 +1160,7 @@ fn an_extrusion_vector_that_is_zero_is_rejected() {
     let mut broken = bytes.clone();
     broken[at..at + vector.len()].fill(0);
     assert_eq!(
-        codec::read_shells(&broken, 2).unwrap_err(),
+        codec::read_shells(&broken, section_version(SHEL)).unwrap_err(),
         "brep.face.surface"
     );
 }
@@ -1087,7 +1174,7 @@ fn the_model_reader_honors_the_shell_version_in_the_section_header() {
     assert_eq!(shell.entity_id, shell_record().entity_id);
 
     let extrusion_body = codec::write_shells(&extrusion_shells()[..1]).unwrap();
-    let current_file = with_extra_section(&model, SHEL, 2, 0, &extrusion_body);
+    let current_file = with_extra_section(&model, SHEL, 3, 0, &extrusion_body);
     let (loaded, _) = read(&current_file).unwrap();
     let [shell] = loaded.shapes.shell_records().try_into().unwrap();
     assert!(
@@ -1107,4 +1194,306 @@ fn the_model_reader_honors_the_shell_version_in_the_section_header() {
             field: "brep.face.surface",
         })
     ));
+}
+
+fn occurrence_id(value: u128) -> OccurrenceId {
+    OccurrenceId::from_uuid(uuid(value))
+}
+
+/// 部品の定義（四面体のシェル `uuid(200)`）を、アセンブリの定義の中に 2 か所置き、アセンブリを根の出現で置いた
+/// 製品構造と、ルートの形状のシェル（`uuid(210)`）を持つ空間モデル。加工の対象は、2 つ目の出現の面と、ルートの
+/// 形状のシェルの面
+fn model_with_structure() -> SpaceModel {
+    use crate::product_shape::test_fixtures::tetrahedron_brep;
+    use crate::product_shape::{
+        OccurrenceRecord, PartDefinitionId, PartDefinitionRecord, PartDefinitionSource,
+        ProductShellRecord, SimilarityTransform3D,
+    };
+    use std::sync::Arc;
+    let brep = Arc::new(tetrahedron_brep());
+    let face = face_records().remove(1);
+    let shell = |id: u128, placement| ProductShellRecord {
+        entity_id: EntityId::from_uuid(uuid(id)),
+        brep: Arc::clone(&brep),
+        placement,
+        face_ids: (1..=4)
+            .map(|index| FaceId::from_uuid(uuid(id + index)))
+            .collect(),
+        source: None,
+        display: face.display.clone(),
+        attributes: face.attributes.clone(),
+        metadata: face.metadata.clone(),
+    };
+    let translation = |x: f64, z: f64| {
+        SimilarityTransform3D::translation(geo_algorithms::Vector3D::new(x, 0.0, z))
+    };
+    let shells = vec![shell(200, None), shell(210, Some(translation(0.0, 50.0)))];
+    let assembly = PartDefinitionId::from_uuid(uuid(220));
+    let part = PartDefinitionId::from_uuid(uuid(221));
+    let occurrence = |id: u128, definition, parent, x| OccurrenceRecord {
+        id: occurrence_id(id),
+        definition,
+        parent,
+        placement: translation(x, 0.0),
+        name: format!("出現 {id}"),
+        source: Some(id as u64),
+    };
+    let structure = ProductStructureRecord {
+        definitions: vec![
+            PartDefinitionRecord {
+                id: assembly,
+                name: "アセンブリ".to_string(),
+                shells: Vec::new(),
+                source: Some(PartDefinitionSource {
+                    file_name: "a.stp".to_string(),
+                    product: 52,
+                }),
+            },
+            PartDefinitionRecord {
+                id: part,
+                name: "部品".to_string(),
+                shells: vec![EntityId::from_uuid(uuid(200))],
+                source: None,
+            },
+        ],
+        occurrences: vec![
+            occurrence(230, assembly, None, 0.0),
+            occurrence(231, part, Some(assembly), 100.0),
+            occurrence(232, part, Some(assembly), 200.0),
+        ],
+    };
+    let mut sequences = sequence_records();
+    sequences[0].target_faces = vec![
+        FaceReference::new(
+            vec![occurrence_id(230), occurrence_id(232)],
+            FaceId::from_uuid(uuid(201)),
+        ),
+        FaceReference::root(FaceId::from_uuid(uuid(211))),
+    ];
+    SpaceModel {
+        shapes: ProductShapeStore::from_records(face_records(), shells, structure).unwrap(),
+        sequences: MachiningSequenceStore::from_records(sequences).unwrap(),
+        ..sample_model()
+    }
+}
+
+#[test]
+fn product_structures_round_trip_with_the_targets_on_the_occurrences() {
+    let model = model_with_structure();
+    let written = bytes(&model);
+    assert!(written.windows(4).any(|kind| kind == INST));
+    let (loaded, _) = read(&written).unwrap();
+
+    assert_eq!(
+        loaded.shapes.structure_record(),
+        model.shapes.structure_record()
+    );
+    let shells = loaded.shapes.shell_records();
+    assert_eq!(shells.len(), 2);
+    // 定義のシェルは配置を持たず、ルートの形状のシェルは配置を持つ
+    assert!(shells[0].placement.is_none());
+    assert!(shells[1].placement.is_some());
+    for (after, before) in shells.iter().zip(model.shapes.shell_records()) {
+        assert_eq!(
+            (after.entity_id, &after.face_ids),
+            (before.entity_id, &before.face_ids)
+        );
+    }
+    assert_eq!(loaded.sequences.records(), model.sequences.records());
+    // 定義を 2 か所に置いても、面の ID は定義の面の数だけ。面の参照は、置いた所ごと
+    let references = loaded.shapes.face_references();
+    assert_eq!(references.len(), 2 + 4 + 2 * 4);
+    for target in &loaded.sequences.records()[0].target_faces {
+        assert!(references.contains(target), "{target}");
+    }
+    // 開いて何も変えずに保存し直すと、同じバイト列になる
+    assert_eq!(bytes(&loaded), written);
+}
+
+#[test]
+fn models_without_a_product_structure_do_not_write_the_structure_section() {
+    for model in [sample_model(), model_with_shells()] {
+        assert!(!bytes(&model).windows(4).any(|kind| kind == INST));
+    }
+}
+
+#[test]
+fn files_of_the_previous_versions_open_with_root_shells_and_targets_without_paths() {
+    // 区画 `MSEQ` が版 2 のファイルに、版 1 の区画 `SHEL` を足す（出現ごとにシェルを持つ、前の版のファイル）
+    let old = with_extra_section(
+        &from_hex(GOLDEN_V3),
+        SHEL,
+        1,
+        SECTION_REQUIRED,
+        &shell_golden(),
+    );
+    let (model, _) = read(&old).unwrap();
+    // シェルは、配置を持つルートの形状のシェルで、製品構造はない
+    let [shell] = model.shapes.shell_records().try_into().unwrap();
+    assert!(shell.placement.is_some());
+    assert_eq!(
+        model.shapes.structure_record(),
+        ProductStructureRecord::default()
+    );
+    // 加工の対象は、前の版の面の ID のままの、道筋のない参照
+    assert_eq!(model.sequences.records(), sequence_records());
+    // シェルの面は、道筋のない参照で指せる
+    assert!(
+        model
+            .shapes
+            .face_references()
+            .contains(&FaceReference::root(shell.face_ids[0]))
+    );
+    // 書き直すと、今の版の区画になり、加工の対象も変わらない
+    let (rewritten, _) = read(&bytes(&model)).unwrap();
+    assert_eq!(rewritten.sequences.records(), sequence_records());
+}
+
+/// シェル `shells` の区画（今の版）と、中身が `structure` の区画 `INST` を、`sample_model` のバイト列に足す（保管先を
+/// 通さずに書く）
+fn with_structure(
+    shells: &[crate::product_shape::ProductShellRecord],
+    structure: &[u8],
+) -> Vec<u8> {
+    let file = with_extra_section(
+        &bytes(&sample_model()),
+        SHEL,
+        section_version(SHEL),
+        SECTION_REQUIRED,
+        &codec::write_shells(shells).unwrap(),
+    );
+    with_extra_section(&file, INST, 1, SECTION_REQUIRED, structure)
+}
+
+#[test]
+fn broken_product_structures_are_rejected_with_the_reason() {
+    use crate::product_shape::{OccurrenceRecord, PartDefinitionId};
+    let model = model_with_structure();
+    let shells = model.shapes.shell_records();
+    let structure = model.shapes.structure_record();
+    let file = |structure: &ProductStructureRecord| {
+        with_structure(
+            &shells,
+            &codec::write_structure(structure, &shells).unwrap(),
+        )
+    };
+    let rejected = |file: &[u8]| match read(file) {
+        Err(SpaceModelFileError::ProductShape(error)) => error,
+        other => panic!("the structure is rejected: {other:?}"),
+    };
+    read(&file(&structure)).unwrap();
+    let (assembly, part) = (structure.definitions[0].id, structure.definitions[1].id);
+
+    // 定義の参照が輪になる（部品の中に、アセンブリを置く）
+    let mut cycle = structure.clone();
+    cycle.occurrences.push(OccurrenceRecord {
+        id: occurrence_id(240),
+        definition: assembly,
+        parent: Some(part),
+        ..structure.occurrences[1].clone()
+    });
+    assert!(matches!(
+        rejected(&file(&cycle)),
+        ProductShapeRestoreError::DefinitionCycle(_)
+    ));
+    // 出現の定義・親の定義がない
+    let missing = PartDefinitionId::from_uuid(uuid(299));
+    for broken in [
+        |occurrence: &mut OccurrenceRecord, missing| occurrence.definition = missing,
+        |occurrence: &mut OccurrenceRecord, missing| occurrence.parent = Some(missing),
+    ] {
+        let mut unknown = structure.clone();
+        broken(&mut unknown.occurrences[1], missing);
+        assert_eq!(
+            rejected(&file(&unknown)),
+            ProductShapeRestoreError::UnknownDefinition(missing)
+        );
+    }
+    // 出現の ID が重なる
+    let mut same_occurrence = structure.clone();
+    same_occurrence.occurrences[2].id = same_occurrence.occurrences[1].id;
+    assert_eq!(
+        rejected(&file(&same_occurrence)),
+        ProductShapeRestoreError::DuplicateOccurrence(structure.occurrences[1].id)
+    );
+    // 面の ID が、定義のシェルとルートの形状のシェルの間で重なる
+    let mut same_face = shells.clone();
+    same_face[1].face_ids[0] = same_face[0].face_ids[0];
+    assert_eq!(
+        rejected(&with_structure(
+            &same_face,
+            &codec::write_structure(&structure, &same_face).unwrap()
+        )),
+        ProductShapeRestoreError::DuplicateFace(shells[0].face_ids[0])
+    );
+    // 定義のシェルを、どの定義も使わない
+    let mut unused = structure.clone();
+    unused.definitions[1].shells.clear();
+    assert_eq!(
+        rejected(&file(&unused)),
+        ProductShapeRestoreError::ShellNotInOneDefinition(shells[0].entity_id)
+    );
+    // 定義が、ルートの形状のシェルを持つ
+    let mut placed = structure.clone();
+    placed.definitions[1].shells.push(shells[1].entity_id);
+    assert_eq!(
+        rejected(&file(&placed)),
+        ProductShapeRestoreError::RootShellInDefinition(shells[1].entity_id)
+    );
+
+    // 定義のシェルの番号が、区画 `SHEL` にない（シェルの順を入れ替えて書いた区画を、1 つ目のシェルだけと読む）
+    let reversed: Vec<_> = shells.iter().rev().cloned().collect();
+    let out_of_range = with_structure(
+        &shells[..1],
+        &codec::write_structure(&structure, &reversed).unwrap(),
+    );
+    assert!(matches!(
+        read(&out_of_range),
+        Err(SpaceModelFileError::InvalidSection {
+            kind: INST,
+            field: "inst.definition.shells"
+        })
+    ));
+    // 外の定義は、今の版では持たない
+    let mut external = codec::write_structure(&ProductStructureRecord::default(), &[]).unwrap();
+    external[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    assert!(matches!(
+        read(&with_structure(&[], &external)),
+        Err(SpaceModelFileError::InvalidSection {
+            kind: INST,
+            field: "inst.external_definitions"
+        })
+    ));
+    // 定義のシェルがあるのに、区画 `INST` がない
+    let without_structure = with_extra_section(
+        &bytes(&sample_model()),
+        SHEL,
+        section_version(SHEL),
+        SECTION_REQUIRED,
+        &codec::write_shells(&shells).unwrap(),
+    );
+    assert_eq!(
+        rejected(&without_structure),
+        ProductShapeRestoreError::ShellNotInOneDefinition(shells[0].entity_id)
+    );
+}
+
+#[test]
+fn corrupted_files_with_a_product_structure_do_not_panic() {
+    let bytes = bytes(&model_with_structure());
+    let start = bytes.windows(4).position(|kind| kind == INST).unwrap();
+    // 区画 `INST` と、その後ろを壊す
+    for position in start..bytes.len() {
+        for value in [0x00, 0x01, 0x7f, 0xff] {
+            let mut corrupted = bytes.clone();
+            corrupted[position] = value;
+            let _ = read(&corrupted);
+        }
+        if position + 4 <= bytes.len() {
+            let mut corrupted = bytes.clone();
+            corrupted[position..position + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            let _ = read(&corrupted);
+        }
+        let _ = read(&bytes[..position]);
+    }
 }
