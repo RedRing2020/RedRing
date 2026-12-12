@@ -1001,13 +1001,19 @@ fn a_nested_occurrence_is_placed_by_the_placements_along_its_path() {
         .map(|face| FaceReference::new(path.clone(), *face))
         .collect();
     assert_eq!(store.face_references(), references);
-    assert!(store.resolve_solver_geometry(&[reference], 0.01).is_ok());
+    // 形状を作れればよく、三角形の細かさは問わない
+    const CHORD_TOLERANCE: f64 = 0.01;
+    assert!(
+        store
+            .resolve_solver_geometry(&[reference], CHORD_TOLERANCE)
+            .is_ok()
+    );
     for broken in [
         FaceReference::new(path[..1].to_vec(), face),
         FaceReference::root(face),
     ] {
         assert!(matches!(
-            store.resolve_solver_geometry(std::slice::from_ref(&broken), 0.01),
+            store.resolve_solver_geometry(std::slice::from_ref(&broken), CHORD_TOLERANCE),
             Err(ProductShapeError::UnknownFaceReference(unknown)) if unknown == broken
         ));
     }
@@ -1028,6 +1034,7 @@ fn appending_occurrences_beyond_the_path_limit_adds_nothing() {
         id: PartDefinitionId::new_random(),
         name: String::new(),
         shells: Vec::new(),
+        faces: 0,
         occurrences,
         source: None,
     };
@@ -1047,4 +1054,51 @@ fn appending_occurrences_beyond_the_path_limit_adds_nothing() {
     assert!(structure.paths().is_empty() && structure.definitions().is_empty());
     structure.append(nested(10), vec![occurrence(0)]).unwrap();
     assert_eq!(structure.paths().len(), 1 + 10 + 10 * 10);
+}
+
+#[test]
+fn appending_too_many_placed_faces_or_an_overflowing_placement_adds_nothing() {
+    use super::product_structure::{Occurrence, PartDefinition, ProductStructure};
+
+    let occurrence = |definition, offset: f64| Occurrence {
+        id: OccurrenceId::new_random(),
+        definition,
+        placement: SimilarityTransform3D::translation(Vector3D::new(offset, 0.0, 0.0)),
+        name: String::new(),
+        source: None,
+    };
+    let definition = |faces, occurrences: Vec<Occurrence>| PartDefinition {
+        id: PartDefinitionId::new_random(),
+        name: String::new(),
+        shells: Vec::new(),
+        faces,
+        occurrences,
+        source: None,
+    };
+    let mut structure = ProductStructure::default();
+    structure
+        .append(vec![definition(1, Vec::new())], vec![occurrence(0, 0.0)])
+        .unwrap();
+    // 置いた面の数は、道筋ごとに数える
+    assert_eq!(
+        structure.append(
+            vec![definition(usize::MAX, Vec::new())],
+            vec![occurrence(0, 0.0)]
+        ),
+        Err(ProductShapeRestoreError::PlacedFaceLimit)
+    );
+    // それぞれは有限な配置でも、重ねた全体の配置はあふれる
+    let inner = occurrence(1, f64::MAX);
+    let overflowing = inner.id;
+    assert_eq!(
+        structure.append(
+            vec![definition(1, vec![inner]), definition(1, Vec::new())],
+            vec![occurrence(0, f64::MAX)]
+        ),
+        Err(ProductShapeRestoreError::NonFinitePlacement(overflowing))
+    );
+    assert_eq!(
+        (structure.definitions().len(), structure.paths().len()),
+        (1, 1)
+    );
 }

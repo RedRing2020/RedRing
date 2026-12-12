@@ -87,6 +87,10 @@ pub enum StepImportLimit {
     ControlPointsPerFile,
     /// 加えた後の製品形状の全体の、出現の道筋の数（モデルファイルを開くときの上限と同じ）
     OccurrencePaths,
+    /// 加えた後の製品形状の全体の、道筋に置いた定義のシェルの面の数（モデルファイルを開くときの上限と同じ）
+    PlacedFaces,
+    /// 出現の配置を重ねた全体の配置が、数で表せる範囲を超える
+    PlacementRange,
 }
 
 /// 読み込みの結果（画面には、外した要素・外した出現・配置なしで読んだ出現の数を種類ごとに出し、要素ごとの理由は
@@ -421,6 +425,11 @@ struct Expansion<'a> {
     reached: HashSet<usize>,
     /// 製品から、その部品の定義（`shapes.definitions` の位置）
     definition_of: HashMap<u64, usize>,
+    /// 部品の定義（`shapes.definitions` の位置）ごとの、外した子・配置を読めなかった子（同じ製品をまたたどるときに、
+    /// 置いた所ごとに数える）
+    child_notes: HashMap<usize, ChildNotes>,
+    /// たどった（外した出現の下も含む）製品
+    seen_products: HashSet<u64>,
     /// たどっている出現の並びの製品（定義の参照の輪を見つける）
     visiting: HashSet<u64>,
     visits: usize,
@@ -429,6 +438,13 @@ struct Expansion<'a> {
     /// 置いたシェルの数（出現ごと）
     placed_shells: usize,
     shapes: ImportedShapes,
+}
+
+/// 部品の定義の、子の出現のうち、外したもの（子の製品）と、配置を読めなかったものの数
+#[derive(Debug, Clone, Default)]
+struct ChildNotes {
+    skipped: Vec<u64>,
+    unplaced: usize,
 }
 
 impl<'a> Expansion<'a> {
@@ -475,6 +491,8 @@ impl<'a> Expansion<'a> {
             representations: HashMap::new(),
             reached: HashSet::new(),
             definition_of: HashMap::new(),
+            child_notes: HashMap::new(),
+            seen_products: HashSet::new(),
             visiting: HashSet::new(),
             visits: 0,
             faces: 0,
@@ -518,6 +536,13 @@ impl<'a> Expansion<'a> {
                 source: None,
             });
         }
+        // 根からたどれない出現は、根のない輪（またはその下）にある
+        if self.records.occurrences.values().any(|occurrence| {
+            self.records.products.contains_key(&occurrence.parent)
+                && !self.seen_products.contains(&occurrence.parent)
+        }) {
+            return Err(StepImportError::Limit(StepImportLimit::AssemblyDepth));
+        }
         // 製品構造でたどれなかった B-rep は、配置なしのルートの形状のシェルにする
         for position in 0..self.items.len() {
             if !self.reached.contains(&position) {
@@ -531,9 +556,10 @@ impl<'a> Expansion<'a> {
     }
 
     /// 製品 `product` を、深さ `depth`（たどった出現の数）で置き、その部品の定義を返す（定義は、初めてたどったときに
-    /// 作る。同じ製品をまたたどるときは、上限を数えるために、作った子の出現をたどる）
+    /// 作る。同じ製品をまたたどるときは、上限と警告を置いた所ごとに数えるために、作った子の出現と外した子をたどる）
     fn visit(&mut self, product: u64, depth: usize) -> Result<usize, StepImportError> {
         self.count_visit(depth)?;
+        self.seen_products.insert(product);
         // 出現の並びの中に同じ製品があれば、輪になる
         if !self.visiting.insert(product) {
             return Err(StepImportError::Limit(StepImportLimit::AssemblyDepth));
@@ -552,6 +578,16 @@ impl<'a> Expansion<'a> {
                     .collect();
                 for child in children {
                     self.visit(child, depth + 1)?;
+                }
+                let notes = self
+                    .child_notes
+                    .get(&definition)
+                    .cloned()
+                    .unwrap_or_default();
+                self.report.unplaced_occurrences += notes.unplaced;
+                self.report.skipped_occurrences += notes.skipped.len();
+                for child in notes.skipped {
+                    self.mark_reached(child, depth + 1)?;
                 }
                 definition
             }
@@ -587,11 +623,16 @@ impl<'a> Expansion<'a> {
                 self.shapes.definitions[definition].shells.push(shell);
             }
         }
+        let mut notes = ChildNotes::default();
         for id in self.children.get(&product).cloned().unwrap_or_default() {
             let Some(occurrence) = self.records.occurrences.get(&id) else {
                 continue;
             };
-            let Some(placement) = self.local_placement(id, depth)? else {
+            let unplaced = self.report.unplaced_occurrences;
+            let placement = self.local_placement(id, depth)?;
+            notes.unplaced += self.report.unplaced_occurrences - unplaced;
+            let Some(placement) = placement else {
+                notes.skipped.push(occurrence.child);
                 continue;
             };
             let child = self.visit(occurrence.child, depth + 1)?;
@@ -604,6 +645,7 @@ impl<'a> Expansion<'a> {
                     source: Some(id),
                 });
         }
+        self.child_notes.insert(definition, notes);
         Ok(definition)
     }
 
@@ -661,6 +703,7 @@ impl<'a> Expansion<'a> {
         if depth > MAX_ASSEMBLY_DEPTH {
             return Err(StepImportError::Limit(StepImportLimit::AssemblyDepth));
         }
+        self.seen_products.insert(product);
         self.visits += 1;
         if self.visits > MAX_OCCURRENCE_VISITS {
             return Err(StepImportError::Limit(StepImportLimit::OccurrenceVisits));

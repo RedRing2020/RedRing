@@ -16,6 +16,9 @@ use super::{ProductShapeRestoreError, SimilarityTransform3D};
 pub(crate) const MAX_OCCURRENCE_DEPTH: usize = 32;
 /// 記録から戻す製品構造の道筋の数の上限（共有した部品の重なりで、道筋が増えすぎるのを止める）
 const MAX_OCCURRENCE_PATHS: usize = 1_000_000;
+/// 製品構造の、道筋に置いた定義のシェルの面の数（道筋ごとに数える）の上限（共有した部品の重なりで、表示や
+/// 加工対象の面が増えすぎるのを止める）
+const MAX_PLACED_FACES: usize = 10_000_000;
 
 /// 部品の定義の ID（全体で一意）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -92,6 +95,8 @@ pub(super) struct PartDefinition {
     pub(super) name: String,
     /// 定義のシェル（保管先のシェルの位置）
     pub(super) shells: Vec<usize>,
+    /// 定義のシェルの面の数の合計
+    pub(super) faces: usize,
     /// 子の出現
     pub(super) occurrences: Vec<Occurrence>,
     pub(super) source: Option<PartDefinitionSource>,
@@ -128,24 +133,27 @@ pub(super) struct ProductStructure {
     paths: Vec<PlacedPath>,
     /// 道筋から、`paths` の位置
     path_index: HashMap<Vec<OccurrenceId>, usize>,
+    /// 定義のシェル（保管先のシェルの位置）から、その定義（定義の並びの位置）
+    definition_of_shell: HashMap<usize, usize>,
 }
 
 impl ProductStructure {
     /// 記録 `record` から製品構造を作る。`shells` は保管先のシェルのエンティティの ID と、定義のシェルか（配置を
-    /// 持たないか）の組（保管先の順）
+    /// 持たないか）と、面の数の組（保管先の順）
     ///
     /// # Errors
     ///
     /// 定義・出現の ID が重なっている、出現の定義・親の定義がない、定義のシェルがない・ルートの形状のシェルを指す、
-    /// 定義のシェルがちょうど 1 つの定義から使われていない、定義の参照が輪になる、道筋が上限を超える場合。
+    /// 定義のシェルがちょうど 1 つの定義から使われていない、定義の参照が輪になる、道筋・道筋に置いた面の数が上限を
+    /// 超える、道筋の全体の配置が有限でない場合。
     pub(super) fn from_record(
         record: ProductStructureRecord,
-        shells: &[(EntityId, bool)],
+        shells: &[(EntityId, bool, usize)],
     ) -> Result<Self, ProductShapeRestoreError> {
         let shell_position: HashMap<EntityId, usize> = shells
             .iter()
             .enumerate()
-            .map(|(position, &(id, _))| (id, position))
+            .map(|(position, &(id, _, _))| (id, position))
             .collect();
         let mut index_of = HashMap::with_capacity(record.definitions.len());
         let mut uses = vec![0_usize; shells.len()];
@@ -155,6 +163,7 @@ impl ProductStructure {
                 return Err(ProductShapeRestoreError::DuplicateDefinition(definition.id));
             }
             let mut positions = Vec::with_capacity(definition.shells.len());
+            let mut faces = 0_usize;
             for shell in definition.shells {
                 let position = *shell_position
                     .get(&shell)
@@ -163,20 +172,22 @@ impl ProductStructure {
                     return Err(ProductShapeRestoreError::RootShellInDefinition(shell));
                 }
                 uses[position] += 1;
+                faces = faces.saturating_add(shells[position].2);
                 positions.push(position);
             }
             definitions.push(PartDefinition {
                 id: definition.id,
                 name: definition.name,
                 shells: positions,
+                faces,
                 occurrences: Vec::new(),
                 source: definition.source,
             });
         }
-        if let Some(((id, _), _)) = shells
+        if let Some(((id, _, _), _)) = shells
             .iter()
             .zip(&uses)
-            .find(|&(&(_, in_definition), &count)| in_definition && count != 1)
+            .find(|&(&(_, in_definition, _), &count)| in_definition && count != 1)
         {
             return Err(ProductShapeRestoreError::ShellNotInOneDefinition(*id));
         }
@@ -260,7 +271,8 @@ impl ProductStructure {
     ///
     /// # Errors
     ///
-    /// 加えた後の道筋の数が、保存したものから戻すときの上限を超える場合（何も加えない）。
+    /// 加えた後の道筋・道筋に置いた面の数が、保存したものから戻すときの上限を超える、道筋の全体の配置が有限でない
+    /// 場合（何も加えない）。
     pub(super) fn append(
         &mut self,
         definitions: Vec<PartDefinition>,
@@ -284,10 +296,13 @@ impl ProductStructure {
                 definition.occurrences = definition.occurrences.into_iter().map(shift).collect();
                 definition
             }));
+        let root_count = self.roots.len();
         self.roots.extend(roots.into_iter().map(shift));
-        // 道筋の数は上で確かめ、深さは読み込みの上限で抑えてある
-        self.place_paths(MAX_OCCURRENCE_PATHS)
-            .expect("the depth of the appended occurrences is checked when they are read");
+        if let Err(error) = self.place_paths(MAX_OCCURRENCE_PATHS) {
+            self.definitions.truncate(offset);
+            self.roots.truncate(root_count);
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -300,12 +315,18 @@ impl ProductStructure {
         &self.paths
     }
 
+    /// 定義のシェル `shell`（保管先のシェルの位置）の定義（定義の並びの位置）
+    pub(super) fn definition_of_shell(&self, shell: usize) -> Option<usize> {
+        self.definition_of_shell.get(&shell).copied()
+    }
+
     /// 道筋 `path` の位置（道筋の決まりに合わなければ `None`）
     pub(super) fn path_position(&self, path: &[OccurrenceId]) -> Option<usize> {
         self.path_index.get(path).copied()
     }
 
-    /// 道筋ごとの全体の配置を作り直す（道筋の数が `limit` を超える、または深さが上限を超えるなら、誤り）
+    /// 道筋ごとの全体の配置を作り直す（道筋の数が `limit` を超える、深さ・道筋に置いた面の数が上限を超える、または
+    /// 全体の配置が有限でないなら、誤り。誤りのときは、前の道筋のままにする）
     fn place_paths(&mut self, limit: usize) -> Result<(), ProductShapeRestoreError> {
         let mut paths = Vec::new();
         self.place(
@@ -313,8 +334,17 @@ impl ProductStructure {
             &mut Vec::new(),
             &SimilarityTransform3D::identity(),
             limit,
+            &mut 0,
             &mut paths,
         )?;
+        self.definition_of_shell = self
+            .definitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, definition)| {
+                definition.shells.iter().map(move |&shell| (shell, index))
+            })
+            .collect();
         self.path_index = paths
             .iter()
             .enumerate()
@@ -324,29 +354,44 @@ impl ProductStructure {
         Ok(())
     }
 
-    /// 出現 `occurrences` を、親の道筋 `path`・親の全体の配置 `parent` の下に置き、その下もたどる
+    /// 出現 `occurrences` を、親の道筋 `path`・親の全体の配置 `parent` の下に置き、その下もたどる（`faces` は、
+    /// 道筋に置いた定義のシェルの面の数）
     fn place(
         &self,
         occurrences: &[Occurrence],
         path: &mut Vec<OccurrenceId>,
         parent: &SimilarityTransform3D<f64>,
         limit: usize,
+        faces: &mut usize,
         paths: &mut Vec<PlacedPath>,
     ) -> Result<(), ProductShapeRestoreError> {
         for occurrence in occurrences {
             if path.len() >= MAX_OCCURRENCE_DEPTH || paths.len() >= limit {
                 return Err(ProductShapeRestoreError::OccurrencePathLimit);
             }
-            path.push(occurrence.id);
+            *faces = faces.saturating_add(self.definitions[occurrence.definition].faces);
+            if *faces > MAX_PLACED_FACES {
+                return Err(ProductShapeRestoreError::PlacedFaceLimit);
+            }
             // 合成の丸めで回転が直交からずれていても、直交に直して持つ（下の出現には、直す前の配置を合成する）
             let placement = occurrence.placement.then(parent);
+            // それぞれは有限な配置でも、重ねると平行移動があふれることがある
+            if placement
+                .to_matrix()
+                .rows()
+                .flatten()
+                .any(|value| !value.is_finite())
+            {
+                return Err(ProductShapeRestoreError::NonFinitePlacement(occurrence.id));
+            }
+            path.push(occurrence.id);
             paths.push(PlacedPath {
                 path: path.clone(),
                 definition: occurrence.definition,
                 placement: placement.renormalized(),
             });
             let children = &self.definitions[occurrence.definition].occurrences;
-            self.place(children, path, &placement, limit, paths)?;
+            self.place(children, path, &placement, limit, faces, paths)?;
             path.pop();
         }
         Ok(())

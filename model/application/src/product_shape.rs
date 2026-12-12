@@ -781,6 +781,10 @@ pub enum ProductShapeRestoreError {
     DefinitionCycle(PartDefinitionId),
     /// 出現の道筋の深さか数が、上限を超える
     OccurrencePathLimit,
+    /// 道筋に置いた定義のシェルの面の数（道筋ごとに数える）が、上限を超える
+    PlacedFaceLimit,
+    /// 出現を道筋で置いた全体の配置が、有限でない
+    NonFinitePlacement(OccurrenceId),
 }
 
 impl fmt::Display for ProductShapeRestoreError {
@@ -812,6 +816,15 @@ impl fmt::Display for ProductShapeRestoreError {
                 write!(
                     f,
                     "the occurrence paths exceed the limit of the depth or the number"
+                )
+            }
+            Self::PlacedFaceLimit => {
+                f.write_str("the faces placed along the occurrence paths exceed the limit")
+            }
+            Self::NonFinitePlacement(id) => {
+                write!(
+                    f,
+                    "occurrence {id} is placed with a non-finite transformation"
                 )
             }
         }
@@ -926,9 +939,16 @@ impl ProductShapeStore {
                 record.metadata,
             )));
         }
-        let kinds: Vec<(EntityId, bool)> = shell_entities
+        let kinds: Vec<(EntityId, bool, usize)> = shell_entities
             .iter()
-            .map(|entity| (entity.id(), entity.shell().placement.is_none()))
+            .map(|entity| {
+                let shell = entity.shell();
+                (
+                    entity.id(),
+                    shell.placement.is_none(),
+                    shell.brep.face_count(),
+                )
+            })
             .collect();
         let structure = ProductStructure::from_record(structure, &kinds)?;
         Ok(Self {
@@ -1029,8 +1049,8 @@ impl ProductShapeStore {
     ///
     /// # Errors
     ///
-    /// 加えた後の製品形状の全体の、出現の道筋の数が上限を超える場合（何も加えない。上限を超えたモデルファイルは、
-    /// 開けないため）。
+    /// 加えた後の製品形状の全体の、出現の道筋・道筋に置いた面の数が上限を超える、または道筋の全体の配置が有限で
+    /// ない場合（何も加えない。上限を超えたモデルファイルは、開けないため）。
     pub fn add_step_shapes(
         &mut self,
         shapes: StepShapes,
@@ -1044,12 +1064,18 @@ impl ProductShapeStore {
             name: occurrence.name,
             source: occurrence.source,
         };
+        let shells = &imported.shells;
         let definitions = imported
             .definitions
             .into_iter()
             .map(|definition| PartDefinition {
                 id: PartDefinitionId::new_random(),
                 name: definition.name,
+                faces: definition
+                    .shells
+                    .iter()
+                    .map(|&shell| shells[shell].brep.face_count())
+                    .sum(),
                 shells: definition
                     .shells
                     .into_iter()
@@ -1064,8 +1090,13 @@ impl ProductShapeStore {
             .collect();
         let roots = imported.roots.into_iter().map(occurrence).collect();
         // 道筋が多すぎれば、シェルも加えない
-        self.structure.append(definitions, roots).map_err(|_| {
-            ProductShapeError::Step(StepImportError::Limit(StepImportLimit::OccurrencePaths))
+        self.structure.append(definitions, roots).map_err(|error| {
+            let limit = match error {
+                ProductShapeRestoreError::PlacedFaceLimit => StepImportLimit::PlacedFaces,
+                ProductShapeRestoreError::NonFinitePlacement(_) => StepImportLimit::PlacementRange,
+                _ => StepImportLimit::OccurrencePaths,
+            };
+            ProductShapeError::Step(StepImportError::Limit(limit))
         })?;
         let root_shells: HashSet<usize> = imported.root_shells.iter().copied().collect();
         for (index, (shell, meshes)) in imported.shells.into_iter().zip(meshes).enumerate() {
@@ -1303,8 +1334,7 @@ impl ProductShapeStore {
                     None => {
                         let index = self.structure.path_position(reference.path())?;
                         let placed = &self.structure.paths()[index];
-                        let definition = &self.structure.definitions()[placed.definition];
-                        if !definition.shells.contains(&shell) {
+                        if self.structure.definition_of_shell(shell) != Some(placed.definition) {
                             return None;
                         }
                         (&placed.placement, Some(index))

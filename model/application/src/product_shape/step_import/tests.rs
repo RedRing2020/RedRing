@@ -257,6 +257,34 @@ fn a_cyclic_assembly_stops_at_the_depth_limit() {
 }
 
 #[test]
+fn a_cyclic_assembly_without_a_root_is_refused() {
+    // 部品 P1（%44）は根。A（%112）→ B（%122）→ A の循環は、根からたどれない
+    let data = PART.to_string()
+        + &product(110, 112, "A")
+        + &product(120, 122, "B")
+        + "%131=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','a-b','',%112,%122,$);\n"
+        + "%132=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','b-a','',%122,%112,$);\n";
+    assert_eq!(
+        read_shells(&step(&data), "cycle.step").err(),
+        Some(StepImportError::Limit(StepImportLimit::AssemblyDepth))
+    );
+}
+
+#[test]
+fn the_warnings_of_a_shared_assembly_are_counted_where_it_is_placed() {
+    // 根 R（%302）が、倍率 2 の出現（外す）を持つアセンブリ（%52）を、配置のない出現で 2 か所に置く
+    let data = PART.to_string()
+        + ASSEMBLY
+        + &product(300, 302, "R")
+        + "%310=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','r-a 1','',%302,%52,$);\n"
+        + "%311=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','r-a 2','',%302,%52,$);\n";
+    let (_, report) = read_shells(&step(&data), "shared.step").unwrap();
+    assert_eq!(report.shells, 4);
+    assert_eq!(report.unplaced_occurrences, 2);
+    assert_eq!(report.skipped_occurrences, 2);
+}
+
+#[test]
 fn broken_files_and_files_without_shapes_are_refused() {
     assert!(matches!(
         read_shells(b"ISO-10303-21;\nHEADER;", "broken.step").err(),
