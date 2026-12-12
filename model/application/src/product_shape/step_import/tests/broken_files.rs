@@ -20,9 +20,9 @@ const FILES: [&str; 6] = [
 
 /// `bytes` を読み、読めたシェルをすべて三角形に分ける（パニックすれば試験が落ちる）
 fn read_and_triangulate(bytes: &[u8]) -> Result<StepImportReport, StepImportError> {
-    let (shells, report) = read_shells(bytes, "broken.step")?;
-    assert_eq!(report.shells, shells.len());
-    for shell in &shells {
+    let (shapes, report) = read_shells(bytes, "broken.step")?;
+    assert_eq!(report.shells, placed(&shapes).len());
+    for shell in &shapes.shells {
         let mesh = triangulate_brep(&shell.brep, CHORD_TOLERANCE);
         assert_eq!(mesh.faces.len(), shell.brep.face_count());
     }

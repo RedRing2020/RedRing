@@ -111,8 +111,11 @@ fn model_file_targeting_the_first_face(path: &Path) {
     shapes.add_face(ProductFaceGeometry::Mesh(pyramid()));
     shapes.set_visible(first.entity_id, false).unwrap();
     let mut sequences = MachiningSequenceStore::new();
-    let sequence =
-        sequences.create_sequence("手順".to_string(), vec![first.face_id], initial_stock());
+    let sequence = sequences.create_sequence(
+        "手順".to_string(),
+        vec![FaceReference::root(first.face_id)],
+        initial_stock(),
+    );
     sequences
         .add_operation(
             sequence,
@@ -146,7 +149,7 @@ fn opened_documents_keep_the_saved_target_faces_without_a_change() {
     let (shapes, sequences, _, _) = document.machining();
     assert_ne!(
         sequences.records()[0].target_faces,
-        shapes.visible_face_ids()
+        shapes.visible_face_references()
     );
     assert_eq!(sequences.records(), saved.sequences.records());
 }
@@ -162,7 +165,7 @@ fn hiding_target_faces_keeps_the_target_and_the_revisions() {
 
     // 加工の対象の面を隠しても、加工の対象・工程の改訂は変わらず、保存していない変更にもならない
     document.hide_face_entity(0);
-    assert!(document.shapes().visible_face_ids().is_empty());
+    assert!(document.shapes().visible_face_references().is_empty());
     assert_eq!(document.target_face_count(), 1);
     let (_, sequences, _, _) = document.machining();
     assert_eq!(sequences.records(), records);
@@ -189,7 +192,11 @@ fn imported_faces_are_added_to_the_target_even_when_other_faces_are_hidden() {
     assert!(document.is_modified());
     assert_eq!(document.target_face_count(), 2);
     let (shapes, sequences, _, _) = document.machining();
-    let added = shapes.entities()[2].face_ids();
+    let added: Vec<_> = shapes.entities()[2]
+        .face_ids()
+        .into_iter()
+        .map(FaceReference::root)
+        .collect();
     assert!(sequences.records()[0].target_faces.ends_with(&added));
     // 加工の対象が変わり、手順のすべての工程の改訂が進む
     for (item, key) in document.operations().iter().zip(keys) {
@@ -217,7 +224,10 @@ fn saved_documents_are_opened_with_the_same_contents_and_no_changes() {
     let (saved_shapes, saved_sequences, saved_sequence, saved_operation) = document.machining();
     assert_eq!((sequence, operation), (saved_sequence, saved_operation));
     assert_eq!(sequences.records(), saved_sequences.records());
-    assert_eq!(shapes.visible_face_ids(), saved_shapes.visible_face_ids());
+    assert_eq!(
+        shapes.visible_face_references(),
+        saved_shapes.visible_face_references()
+    );
 
     // 変えてから保存し直すと、変更なしに戻る
     opened.set_stock(MachiningStock {
@@ -412,8 +422,8 @@ fn placements_of_the_same_part_share_its_triangles() {
             .unwrap();
     }
     let mut builder = ProductShapeMeshesBuilder::default();
-    for shell in store.shells() {
-        builder.add_shell(shell, 0.05).unwrap();
+    for (shell, placement) in store.placed_shells() {
+        builder.add_shell(shell, placement, 0.05).unwrap();
     }
     let meshes = builder.finish();
 

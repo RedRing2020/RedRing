@@ -8,7 +8,7 @@ use cam_core::{
     read_toolpath_artifact_v1,
 };
 use geo_algorithms::{Point3D, TriangleMesh3D, TriangleMesh3DConstructor};
-use geo_entity::FaceId;
+use geo_entity::{FaceId, FaceReference, OccurrenceId};
 
 use super::*;
 use crate::machining_sequence::{
@@ -275,7 +275,7 @@ struct Machining {
 
 impl Machining {
     /// 面 `face_ids` を加工の対象とし、素材 `stock()` で、加工工程を 1 つ持つ加工手順
-    fn new(face_ids: Vec<FaceId>) -> Self {
+    fn new(face_ids: Vec<FaceReference>) -> Self {
         let mut store = MachiningSequenceStore::new();
         let sequence = store.create_sequence("手順".to_string(), face_ids, stock());
         let operation = store.add_operation(sequence, operation_content()).unwrap();
@@ -349,7 +349,7 @@ impl Machining {
 }
 
 /// 四角錐の 1 面だけの製品形状
-fn pyramid_shape() -> (ProductShapeStore, FaceId) {
+fn pyramid_shape() -> (ProductShapeStore, FaceReference) {
     use crate::product_shape::ProductFaceGeometry;
 
     let SolverGeometry::TriangleMesh(pyramid) = request(0.01).solver_input.geometry else {
@@ -357,7 +357,7 @@ fn pyramid_shape() -> (ProductShapeStore, FaceId) {
     };
     let mut shapes = ProductShapeStore::new();
     let face = shapes.add_face(ProductFaceGeometry::Mesh(pyramid)).face_id;
-    (shapes, face)
+    (shapes, FaceReference::root(face))
 }
 
 /// 切削シミュレーションの成果物の、最初の時点の素材の体積
@@ -775,11 +775,20 @@ fn operations_that_cannot_be_machined_are_not_submitted() {
         CamSimulationWorkflowError::ProductShape(ProductShapeError::NoFaces)
     );
     // 加工の対象の面が製品形状にない（参照が切れた）
-    let missing = FaceId::new_random();
-    let broken = Machining::new(vec![face, missing]);
+    let missing = FaceReference::root(FaceId::new_random());
+    let broken = Machining::new(vec![face.clone(), missing.clone()]);
     assert_eq!(
         broken.submit(&mut workflow, &shapes).unwrap_err(),
-        CamSimulationWorkflowError::ProductShape(ProductShapeError::UnknownFace(missing))
+        CamSimulationWorkflowError::ProductShape(ProductShapeError::UnknownFaceReference(missing))
+    );
+    // 道筋の決まりに合わない参照（ルートの形状の面に、道筋がある）も、消えた面と同じに扱う
+    let misplaced = FaceReference::new(vec![OccurrenceId::new_random()], face.face_id());
+    let broken = Machining::new(vec![misplaced.clone()]);
+    assert_eq!(
+        broken.submit(&mut workflow, &shapes).unwrap_err(),
+        CamSimulationWorkflowError::ProductShape(ProductShapeError::UnknownFaceReference(
+            misplaced
+        ))
     );
     // 加工手順にない加工工程と、保管していない加工手順
     let other = Machining::new(vec![face]);
@@ -817,7 +826,7 @@ fn operations_that_cannot_be_machined_are_not_submitted() {
 #[test]
 fn operations_checked_together_have_the_same_results_as_one_by_one() {
     let (shapes, face) = pyramid_shape();
-    let mut machining = Machining::new(vec![face]);
+    let mut machining = Machining::new(vec![face.clone()]);
     // ピックフィードが工具径 6 を超える工程と、正しい工程を足す
     let OperationSpec::Scanline(mut scanline) = operation_content().conditions.spec;
     scanline.stepover = 7.0;
@@ -1319,7 +1328,7 @@ fn toolpaths_are_calculated_for_the_faces_of_a_shell() {
             None,
         )
         .unwrap();
-    let machining = Machining::new(shapes.visible_face_ids());
+    let machining = Machining::new(shapes.visible_face_references());
     assert_eq!(machining.check(&shapes), Ok(()));
     // 工程の工具（半径 3 のボール）で、上の面の中ほどの工具先端は上の面の高さ
     let shape = CamSimulationWorkflow::inverse_offset_shape(
@@ -1357,7 +1366,7 @@ fn operations_with_other_chord_tolerances_cut_the_same_stock_of_a_curved_shell()
             None,
         )
         .unwrap();
-    let mut machining = Machining::new(shapes.visible_face_ids());
+    let mut machining = Machining::new(shapes.visible_face_references());
     let mut finish = operation_content();
     finish.conditions.tolerance_profile = ToleranceProfile::MoldFinish;
     machining
@@ -1664,4 +1673,73 @@ fn cancelling_an_operation_keeps_the_simulation_that_a_later_segment_waits_for()
     // 待つ区間がなければ、切削シミュレーションとツールパス生成を取り消す
     assert_eq!(cancel(&mut workflow, machining.operation), 2);
     assert_eq!(cancel(&mut workflow, rough), 2);
+}
+
+/// 製品形状 `shapes` の、見えている面すべてを対象にした工程で計算した工具経路
+fn toolpath_of_all_faces(shapes: &ProductShapeStore) -> cam_core::ToolPath<f64> {
+    let machining = Machining::new(shapes.visible_face_references());
+    let mut workflow = CamSimulationWorkflow::in_process();
+    let submission = machining.submit(&mut workflow, shapes).unwrap();
+    assert_eq!(workflow.run_queued_jobs().unwrap(), 2);
+    let result = workflow
+        .import(submitted(&workflow, &submission.submission_id).job_id)
+        .unwrap();
+    read_toolpath_artifact_v1(&mut result.toolpath_artifact.as_slice())
+        .unwrap()
+        .1
+}
+
+#[test]
+fn a_definition_placed_by_occurrences_has_the_toolpath_of_shells_placed_one_by_one() {
+    use crate::product_shape::{
+        OccurrenceRecord, PartDefinitionId, PartDefinitionRecord, ProductStructureRecord,
+        SimilarityTransform3D,
+    };
+    use geo_algorithms::Vector3D;
+
+    // 同じ立方体を 2 か所に置く。前の版の形（置いた所ごとのルートの形状のシェル）と、1 つの定義を 2 つの出現で
+    // 置く形で、同じ工具経路になる
+    let brep = std::sync::Arc::new(crate::product_shape::test_fixtures::cube_brep());
+    let placements = [
+        SimilarityTransform3D::translation(Vector3D::new(10.0, 20.0, 80.0)),
+        SimilarityTransform3D::translation(Vector3D::new(30.0, 20.0, 75.0)),
+    ];
+    let mut separate = ProductShapeStore::new();
+    for placement in &placements {
+        separate
+            .add_shell(std::sync::Arc::clone(&brep), *placement, None)
+            .unwrap();
+    }
+
+    let mut shell = separate.shell_records().remove(0);
+    shell.placement = None;
+    let definition = PartDefinitionId::from_uuid(uuid::Uuid::from_u128(1));
+    let structure = ProductStructureRecord {
+        definitions: vec![PartDefinitionRecord {
+            id: definition,
+            name: "立方体".to_string(),
+            shells: vec![shell.entity_id],
+            source: None,
+        }],
+        occurrences: placements
+            .iter()
+            .map(|placement| OccurrenceRecord {
+                id: OccurrenceId::new_random(),
+                definition,
+                parent: None,
+                placement: *placement,
+                name: String::new(),
+                source: None,
+            })
+            .collect(),
+    };
+    let placed = ProductShapeStore::from_records(Vec::new(), vec![shell], structure).unwrap();
+    // 面の ID は定義の面の数だけで、面の参照は置いた所ごと
+    assert_eq!(placed.shell_records()[0].face_ids.len(), 6);
+    assert_eq!(placed.visible_face_references().len(), 2 * 6);
+
+    assert_eq!(
+        toolpath_of_all_faces(&placed),
+        toolpath_of_all_faces(&separate)
+    );
 }

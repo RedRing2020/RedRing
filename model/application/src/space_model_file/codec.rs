@@ -1,4 +1,4 @@
-//! モデルファイルの区画の中身のバイトの並び（`INFO`・`MSEQ`・`SHEL` は版 2、ほかの区画は版 1）
+//! モデルファイルの区画の中身のバイトの並び（`MSEQ`・`SHEL` は版 3、`INFO` は版 2、ほかの区画は版 1）
 //!
 //! 数値はすべてリトルエンディアン。文字列は長さ `u32` と UTF-8 のバイト列、有無は `u8`（0: なし、1: あり）、
 //! ID と改訂の鍵は UUID の 16 バイト、時刻は UNIX 時刻の秒 `i64` とナノ秒 `u32` で表す。
@@ -23,12 +23,21 @@
 //!     `u32` とループごとに稜線の使用の数 `u32` と使用（稜線の番号 `u32`・稜線の向きに沿うか `u8`）、シェルの数
 //!     `u32` とシェルごとに面の数 `u32` と面の番号 `u32`、立体の数 `u32` と立体ごとにシェルの数 `u32` とシェルの
 //!     番号 `u32`。番号は表の中の位置。版 1 の区画は、並びが同じで、押し出しの面がないもの
-//!   - シェル: エンティティの ID、B-rep の表の番号 `u32`（同じ部品の出現は同じ表を指す）、配置（4×4 の行列の
-//!     `f64`×16。行の順）、面の数 `u32` と面の ID（B-rep の面の順）、元の要素（有無と、ファイルの名前（文字列）・
+//!   - シェル: エンティティの ID、B-rep の表の番号 `u32`（同じ表を持つシェルは同じ表を指す）、配置（有無と、4×4 の
+//!     行列の `f64`×16。行の順。配置のあるシェルはルートの形状のシェル、ないシェルは定義のシェル（`INST` の中の
+//!     定義が番号で指す））、面の数 `u32` と面の ID（B-rep の面の順）、元の要素（有無と、ファイルの名前（文字列）・
 //!     出現の数 `u32` と出現のエンティティの番号 `u64`・面の数 `u32` と元の面のエンティティの番号 `u64`）、
-//!     表示の属性・属性・メタデータ（`FACE` と同じ）
+//!     表示の属性・属性・メタデータ（`FACE` と同じ）。版 1・2 の区画は、配置の有無がなく、すべてのシェルが配置を
+//!     持つもの（ルートの形状のシェルとして読む）
+//! - `INST`（製品構造がなければ書かない）: 中の定義の数 `u32` と、定義ごとに定義の ID・名前（文字列）・シェルの数
+//!   `u32` とシェルの番号 `u32`（区画 `SHEL` のシェルの順の位置）・元の要素（有無と、ファイルの名前（文字列）・製品の
+//!   定義のエンティティの番号 `u64`）、外の定義の数 `u32`（今の版では 0）、出現の数 `u32` と、出現ごとに出現の ID・
+//!   定義の ID・親の定義（有無と定義の ID。ない出現は根の出現）・配置（子の定義の座標から親の定義の座標への 4×4 の
+//!   行列の `f64`×16。行の順）・名前（文字列）・元の要素（有無と、出現のエンティティの番号 `u64`）。同じ親の出現は、
+//!   親の中の順に並べる
 //! - `MSEQ`: 加工手順の数 `u32` と、手順ごとに
-//!   - 加工手順の ID、名前（文字列）、加工の対象（数 `u32` と面の ID）
+//!   - 加工手順の ID、名前（文字列）、加工の対象（数 `u32` と面の参照。面の参照は、道筋の出現の数 `u32` と出現の
+//!     ID（根の出現から）・面の ID（版 3 から。版 1・2 の区画は、面の ID だけで、道筋のない参照として読む））
 //!   - 素材: 余裕（−X・+X・−Y・+Y・底・上の `f64`×6）、精度 `f64`
 //!   - 加工工程の数 `u32` と、工程ごとに、加工工程の ID・改訂の番号 `u32`（1 以上）・改訂の鍵と中身
 //!     - 名前（文字列）、加工の段階 `u8`（1: 荒、2: 中、3: 仕上げ）
@@ -56,8 +65,8 @@ use cam_core::{
     ScanlineParams, ScanlineToolRange, StockMargins, ToleranceProfile,
 };
 use geo_entity::{
-    AttributeCode, AttributeValue, Attributes, DisplayAttributes, EntityId, FaceId, Metadata,
-    StrokePattern,
+    AttributeCode, AttributeValue, Attributes, DisplayAttributes, EntityId, FaceId, FaceReference,
+    Metadata, OccurrenceId, StrokePattern,
 };
 use geo_io::binary_geometry::{
     BinaryGeometryError, read_circle, read_cone, read_cylinder, read_ellipse, read_line,
@@ -79,8 +88,9 @@ use crate::machining_sequence::{
 };
 use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{
-    Brep, ProductFaceGeometry, ProductFaceRecord, ProductShellRecord, ShellSource,
-    SimilarityTransform3D,
+    Brep, OccurrenceRecord, PartDefinitionId, PartDefinitionRecord, PartDefinitionSource,
+    ProductFaceGeometry, ProductFaceRecord, ProductShellRecord, ProductStructureRecord,
+    ShellSource, SimilarityTransform3D,
 };
 use crate::tool_library::{read_tool, write_tool};
 
@@ -396,7 +406,11 @@ pub(super) fn write_sequences(
         out.string(&sequence.name, "sequence.name")?;
         out.count(sequence.target_faces.len(), "sequence.target_faces")?;
         for face in &sequence.target_faces {
-            out.uuid(face.as_uuid());
+            out.count(face.path().len(), "sequence.target_faces.path")?;
+            for occurrence in face.path() {
+                out.uuid(occurrence.as_uuid());
+            }
+            out.uuid(face.face_id().as_uuid());
         }
         let margins = sequence.stock.margins;
         for value in [
@@ -421,7 +435,10 @@ pub(super) fn write_sequences(
     Ok(out.into_bytes())
 }
 
-/// 版 `version` の区画 `MSEQ` の中身 `bytes` を読む
+/// 加工の対象を面の参照（道筋と面の ID）で書く区画 `MSEQ` の版
+const SEQUENCE_FACE_REFERENCE_VERSION: u16 = 3;
+
+/// 版 `version` の区画 `MSEQ` の中身 `bytes` を読む（版 1・2 の区画の加工の対象は、道筋のない参照として読む）
 pub(super) fn read_sequences(
     bytes: &[u8],
     version: u16,
@@ -433,10 +450,28 @@ pub(super) fn read_sequences(
     for _ in 0..count {
         let id = MachiningSequenceId::from_uuid(cursor.uuid()?);
         let name = cursor.string("sequence.name")?;
-        let face_count = cursor.count(16).map_err(|_| "sequence.target_faces")?;
+        // 版 3 から、面の参照は道筋の出現の数と、面の ID で 20 バイト以上
+        let face_len = if version >= SEQUENCE_FACE_REFERENCE_VERSION {
+            20
+        } else {
+            16
+        };
+        let face_count = cursor
+            .count(face_len)
+            .map_err(|_| "sequence.target_faces")?;
         let mut target_faces = Vec::with_capacity(face_count);
         for _ in 0..face_count {
-            target_faces.push(FaceId::from_uuid(cursor.uuid()?));
+            let path = if version >= SEQUENCE_FACE_REFERENCE_VERSION {
+                let length = cursor.count(16).map_err(|_| "sequence.target_faces.path")?;
+                let mut path = Vec::with_capacity(length);
+                for _ in 0..length {
+                    path.push(OccurrenceId::from_uuid(cursor.uuid()?));
+                }
+                path
+            } else {
+                Vec::new()
+            };
+            target_faces.push(FaceReference::new(path, FaceId::from_uuid(cursor.uuid()?)));
         }
         let margins = StockMargins {
             minus_x: cursor.f64()?,
@@ -685,6 +720,33 @@ const SURFACE_NURBS: u8 = 6;
 const SURFACE_EXTRUSION: u8 = 7;
 /// 押し出しの面を書く区画 `SHEL` の版
 const SHELL_EXTRUSION_VERSION: u16 = 2;
+/// シェルの配置の有無を書く（定義のシェルを持つ）区画 `SHEL` の版
+const SHELL_DEFINITION_VERSION: u16 = 3;
+
+/// 配置（4×4 の行列の `f64`×16。行の順）を書く
+fn write_placement(out: &mut ByteWriter, placement: &SimilarityTransform3D<f64>) {
+    for row in placement.to_matrix().rows() {
+        for value in row {
+            out.f64(value);
+        }
+    }
+}
+
+/// 配置を読む（`field` は、有限でない値・相似変換でない行列のときの理由）
+fn read_placement(
+    cursor: &mut ByteReader<'_>,
+    field: FieldError,
+) -> Result<SimilarityTransform3D<f64>, FieldError> {
+    let mut matrix = Matrix4x4::zeros();
+    for row in 0..4 {
+        let values = [cursor.f64()?, cursor.f64()?, cursor.f64()?, cursor.f64()?];
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(field);
+        }
+        matrix.set_row(row, values);
+    }
+    SimilarityTransform3D::from_matrix(matrix).map_err(|_| field)
+}
 
 /// シェルの記録を書く（同じ B-rep の表を共有するシェルは、表を 1 回だけ書いて番号で指す）
 pub(super) fn write_shells(shells: &[ProductShellRecord]) -> Result<Vec<u8>, SpaceModelFileError> {
@@ -707,9 +769,11 @@ pub(super) fn write_shells(shells: &[ProductShellRecord]) -> Result<Vec<u8>, Spa
     for (shell, brep) in shells.iter().zip(brep_of) {
         out.uuid(shell.entity_id.as_uuid());
         out.count(brep, "shell.brep")?;
-        for row in shell.placement.to_matrix().rows() {
-            for value in row {
-                out.f64(value);
+        match &shell.placement {
+            None => out.u8(0),
+            Some(placement) => {
+                out.u8(1);
+                write_placement(&mut out, placement);
             }
         }
         out.count(shell.face_ids.len(), "shell.faces")?;
@@ -860,8 +924,14 @@ pub(super) fn read_shells(
         }
         breps.push(Arc::new(brep));
     }
-    // シェル 1 つは、ID・表の番号・配置・面の数・元の要素の有無・表示の属性などだけで 200 バイト以上
-    let count = cursor.count(200).map_err(|_| "shells")?;
+    // シェル 1 つは、ID・表の番号・配置・面の数・元の要素の有無・表示の属性などだけで 200 バイト以上（版 3 からは、
+    // 配置のない定義のシェルがあり、88 バイト以上）
+    let shell_len = if version >= SHELL_DEFINITION_VERSION {
+        88
+    } else {
+        200
+    };
+    let count = cursor.count(shell_len).map_err(|_| "shells")?;
     let mut referenced = vec![false; breps.len()];
     let mut shells = Vec::with_capacity(count);
     for _ in 0..count {
@@ -871,16 +941,12 @@ pub(super) fn read_shells(
         if let Some(flag) = referenced.get_mut(index) {
             *flag = true;
         }
-        let mut matrix = Matrix4x4::zeros();
-        for row in 0..4 {
-            let values = [cursor.f64()?, cursor.f64()?, cursor.f64()?, cursor.f64()?];
-            if values.iter().any(|value| !value.is_finite()) {
-                return Err("shell.placement");
-            }
-            matrix.set_row(row, values);
-        }
-        let placement =
-            SimilarityTransform3D::from_matrix(matrix).map_err(|_| "shell.placement")?;
+        let placed = version < SHELL_DEFINITION_VERSION || cursor.bool("shell.placement")?;
+        let placement = if placed {
+            Some(read_placement(&mut cursor, "shell.placement")?)
+        } else {
+            None
+        };
         let face_count = cursor.count(16).map_err(|_| "shell.faces")?;
         let mut face_ids = Vec::with_capacity(face_count);
         for _ in 0..face_count {
@@ -1020,5 +1086,140 @@ fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f6
         faces,
         shells,
         solids,
+    })
+}
+
+// ---- INST ----
+
+/// 製品構造 `structure` を書く（定義のシェルは、シェルの記録 `shells` の中の位置で指す）
+pub(super) fn write_structure(
+    structure: &ProductStructureRecord,
+    shells: &[ProductShellRecord],
+) -> Result<Vec<u8>, SpaceModelFileError> {
+    let position_of: HashMap<EntityId, usize> = shells
+        .iter()
+        .enumerate()
+        .map(|(position, shell)| (shell.entity_id, position))
+        .collect();
+    let mut out = ByteWriter::default();
+    out.count(structure.definitions.len(), "inst.definitions")?;
+    for definition in &structure.definitions {
+        out.uuid(definition.id.as_uuid());
+        out.string(&definition.name, "inst.definition.name")?;
+        out.count(definition.shells.len(), "inst.definition.shells")?;
+        for shell in &definition.shells {
+            let position = position_of
+                .get(shell)
+                .copied()
+                .ok_or(SpaceModelFileError::Format(
+                    cam_core::BinaryFormatError::InvalidPayload("inst.definition.shells"),
+                ))?;
+            out.count(position, "inst.definition.shells")?;
+        }
+        match &definition.source {
+            None => out.u8(0),
+            Some(source) => {
+                out.u8(1);
+                out.string(&source.file_name, "inst.definition.source.file_name")?;
+                out.u64(source.product);
+            }
+        }
+    }
+    // 外の定義（部品のファイルの参照）は、まだ持たない
+    out.count(0, "inst.external_definitions")?;
+    out.count(structure.occurrences.len(), "inst.occurrences")?;
+    for occurrence in &structure.occurrences {
+        out.uuid(occurrence.id.as_uuid());
+        out.uuid(occurrence.definition.as_uuid());
+        match occurrence.parent {
+            None => out.u8(0),
+            Some(parent) => {
+                out.u8(1);
+                out.uuid(parent.as_uuid());
+            }
+        }
+        write_placement(&mut out, &occurrence.placement);
+        out.string(&occurrence.name, "inst.occurrence.name")?;
+        match occurrence.source {
+            None => out.u8(0),
+            Some(source) => {
+                out.u8(1);
+                out.u64(source);
+            }
+        }
+    }
+    Ok(out.into_bytes())
+}
+
+/// 区画 `INST` の中身 `bytes` を読む（定義のシェルの番号は、シェルの記録 `shells` の中の位置）
+pub(super) fn read_structure(
+    bytes: &[u8],
+    shells: &[ProductShellRecord],
+) -> Result<ProductStructureRecord, FieldError> {
+    let mut cursor = ByteReader::new(bytes);
+    // 定義 1 つは、ID・名前の長さ・シェルの数・元の要素の有無だけで 25 バイト以上
+    let definition_count = cursor.count(25).map_err(|_| "inst.definitions")?;
+    let mut definitions = Vec::with_capacity(definition_count);
+    for _ in 0..definition_count {
+        let id = PartDefinitionId::from_uuid(cursor.uuid()?);
+        let name = cursor.string("inst.definition.name")?;
+        let shell_count = cursor.count(4).map_err(|_| "inst.definition.shells")?;
+        let mut definition_shells = Vec::with_capacity(shell_count);
+        for _ in 0..shell_count {
+            let shell = shells
+                .get(cursor.u32()? as usize)
+                .ok_or("inst.definition.shells")?;
+            definition_shells.push(shell.entity_id);
+        }
+        let source = if cursor.bool("inst.definition.source")? {
+            Some(PartDefinitionSource {
+                file_name: cursor.string("inst.definition.source.file_name")?,
+                product: cursor.u64()?,
+            })
+        } else {
+            None
+        };
+        definitions.push(PartDefinitionRecord {
+            id,
+            name,
+            shells: definition_shells,
+            source,
+        });
+    }
+    // 外の定義（部品のファイルの参照）は、今の版では持たない
+    if cursor.u32()? != 0 {
+        return Err("inst.external_definitions");
+    }
+    // 出現 1 つは、ID・定義の ID・親の有無・配置・名前の長さ・元の要素の有無だけで 166 バイト以上
+    let occurrence_count = cursor.count(166).map_err(|_| "inst.occurrences")?;
+    let mut occurrences = Vec::with_capacity(occurrence_count);
+    for _ in 0..occurrence_count {
+        let id = OccurrenceId::from_uuid(cursor.uuid()?);
+        let definition = PartDefinitionId::from_uuid(cursor.uuid()?);
+        let parent = if cursor.bool("inst.occurrence.parent")? {
+            Some(PartDefinitionId::from_uuid(cursor.uuid()?))
+        } else {
+            None
+        };
+        let placement = read_placement(&mut cursor, "inst.occurrence.placement")?;
+        let name = cursor.string("inst.occurrence.name")?;
+        let source = if cursor.bool("inst.occurrence.source")? {
+            Some(cursor.u64()?)
+        } else {
+            None
+        };
+        occurrences.push(OccurrenceRecord {
+            id,
+            definition,
+            parent,
+            placement,
+            name,
+            source,
+        });
+    }
+    cursor.finish()?;
+    Ok(ProductStructureRecord {
+        definitions,
+        occurrences,
     })
 }

@@ -16,46 +16,49 @@ use geo_topology::Brep;
 
 use super::display_mesh_work::{DisplayMeshWork, MeshItem, MeshItemFaces};
 use super::step_import::{
-    self, ImportedShell, StepImportError, StepImportProgress, StepImportReport,
+    self, ImportedShapes, StepImportError, StepImportProgress, StepImportReport,
 };
 use super::{ProductShapeError, ShellMeshCache};
 use crate::background_task::{TaskContext, TaskFailure};
 use crate::model_tolerance::ModelTolerance;
 
-/// 読んだ STEP の形状（アセンブリの出現ごとのシェル。同じ部品の出現は、B-rep の表と三角形の置き場を共有する）
+/// 読んだ STEP の形状（部品の定義と出現、そのシェル。同じ B-rep の表を持つシェルは、表と三角形の置き場を共有する）
 pub struct StepShapes {
-    /// シェルと、その B-rep の三角形の置き場
-    shells: Vec<(ImportedShell, Arc<ShellMeshCache>)>,
+    shapes: ImportedShapes,
+    /// シェルごとの、その B-rep の三角形の置き場
+    meshes: Vec<Arc<ShellMeshCache>>,
     report: StepImportReport,
 }
 
 impl StepShapes {
-    fn new(shells: Vec<ImportedShell>, report: StepImportReport) -> Self {
-        // 読んだ B-rep は保管先のどのシェルとも共有しないので、同じ部品の出現の間でだけ置き場を共有する
+    fn new(shapes: ImportedShapes, report: StepImportReport) -> Self {
+        // 読んだ B-rep は保管先のどのシェルとも共有しないので、読んだシェルの間でだけ置き場を共有する
         let mut shared: HashMap<*const Brep<f64>, Arc<ShellMeshCache>> = HashMap::new();
-        let shells = shells
-            .into_iter()
-            .map(|shell| {
-                let meshes = Arc::clone(shared.entry(Arc::as_ptr(&shell.brep)).or_default());
-                (shell, meshes)
-            })
+        let meshes = shapes
+            .shells
+            .iter()
+            .map(|shell| Arc::clone(shared.entry(Arc::as_ptr(&shell.brep)).or_default()))
             .collect();
-        Self { shells, report }
+        Self {
+            shapes,
+            meshes,
+            report,
+        }
     }
 
-    /// シェル（三角形の置き場と一緒に）と、読み込みの結果に分ける
-    pub(super) fn into_parts(
-        self,
-    ) -> (Vec<(ImportedShell, Arc<ShellMeshCache>)>, StepImportReport) {
-        (self.shells, self.report)
+    /// 形状と、シェルごとの三角形の置き場と、読み込みの結果に分ける
+    pub(super) fn into_parts(self) -> (ImportedShapes, Vec<Arc<ShellMeshCache>>, StepImportReport) {
+        (self.shapes, self.meshes, self.report)
     }
 
-    /// 表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ部品の出現の B-rep は 1 回）
+    /// 表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回）
     pub fn display_mesh_work(&self, chord_tolerance: f64) -> DisplayMeshWork {
         let mut seen = HashSet::new();
         let items = self
+            .shapes
             .shells
             .iter()
+            .zip(&self.meshes)
             .filter(|(shell, _)| seen.insert(Arc::as_ptr(&shell.brep)))
             .map(|(shell, meshes)| MeshItem {
                 brep: Arc::clone(&shell.brep),
@@ -107,7 +110,7 @@ pub fn read_step_file(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (shells, report) =
+    let (shapes, report) =
         step_import::read_step(&bytes, &file_name, model_tolerance, &mut |progress| {
             context.report_progress(progress);
             if context.is_cancel_requested() {
@@ -120,5 +123,5 @@ pub fn read_step_file(
             TaskFailure::Cancelled => TaskFailure::Cancelled,
             TaskFailure::Failed(error) => TaskFailure::Failed(ProductShapeError::Step(error)),
         })?;
-    Ok(StepShapes::new(shells, report))
+    Ok(StepShapes::new(shapes, report))
 }

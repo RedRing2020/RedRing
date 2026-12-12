@@ -3,10 +3,12 @@
 //! 読み込みは、終わるまで実行中のまま残るコマンドとして始める。毎フレーム、進み具合を画面の下の行に出し、終わって
 //! いれば、結果を文書に反映してコマンドを終える。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use viewmodel::document_command::CommandId;
+use viewmodel::failure_message_mapper::product_shape_failure_message;
+use viewmodel::message_catalog::UiMessage;
 use viewmodel::step_reading::{StepReading, StepReadingOutcome};
 
 use super::AppState;
@@ -56,7 +58,19 @@ impl AppState {
             StepReadingOutcome::Read(shapes) if !cancel_requested => {
                 // 読む時間と、反映して製品形状を表示する時間を分けて出す
                 let shown = Instant::now();
-                let report = self.document.add_step_shapes(shapes);
+                let report = match self.document.add_step_shapes(shapes) {
+                    Ok(report) => report,
+                    Err(error) => {
+                        self.report_shape_import_failure(
+                            &import.path,
+                            file,
+                            elapsed_ms,
+                            &error,
+                            product_shape_failure_message(&error),
+                        );
+                        return;
+                    }
+                };
                 self.show_imported_shapes(Notice::StepImported {
                     file,
                     shapes: report.shells,
@@ -78,17 +92,13 @@ impl AppState {
                 );
             }
             StepReadingOutcome::Failed(error) => {
-                tracing::warn!(
-                    path = %import.path.display(),
-                    elapsed_ms,
-                    "product shape import failed: {error}"
-                );
-                self.set_notice(Notice::ShapeImportFailed {
+                self.report_shape_import_failure(
+                    &import.path,
                     file,
-                    reason: viewmodel::failure_message_mapper::product_shape_failure_message(
-                        &error,
-                    ),
-                });
+                    elapsed_ms,
+                    &error,
+                    product_shape_failure_message(&error),
+                );
             }
             StepReadingOutcome::Read(_) | StepReadingOutcome::Cancelled => {
                 tracing::info!(
@@ -99,6 +109,23 @@ impl AppState {
                 self.set_notice(Notice::ShapeImportCancelled { file });
             }
         }
+    }
+
+    /// 形状ファイル `path`（名前 `file`）の読み込みの失敗 `error` を、ログに出し、画面に理由 `reason` を出す
+    fn report_shape_import_failure(
+        &mut self,
+        path: &Path,
+        file: String,
+        elapsed_ms: u64,
+        error: &dyn std::fmt::Display,
+        reason: UiMessage,
+    ) {
+        tracing::warn!(
+            path = %path.display(),
+            elapsed_ms,
+            "product shape import failed: {error}"
+        );
+        self.set_notice(Notice::ShapeImportFailed { file, reason });
     }
 
     /// 別のスレッドの形状の読み込みに、取り消しを頼む（止まるのを待たない）

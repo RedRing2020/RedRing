@@ -28,7 +28,7 @@ use crate::machining_sequence::{
     MachiningSequenceRestoreError, MachiningSequenceStore,
 };
 use crate::model_tolerance::ModelTolerance;
-use crate::product_shape::{ProductShapeRestoreError, ProductShapeStore};
+use crate::product_shape::{ProductShapeRestoreError, ProductShapeStore, ProductStructureRecord};
 
 /// 読み込むモデルファイルの大きさの上限（バイト）
 pub const MAX_SPACE_MODEL_FILE_BYTES: u64 = 2 << 30;
@@ -40,6 +40,9 @@ const INFO: [u8; 4] = *b"INFO";
 const FACE: [u8; 4] = *b"FACE";
 /// シェルのエンティティ（シェルがあるときだけ書く。面の ID を加工の対象から参照されるため、必須）
 const SHEL: [u8; 4] = *b"SHEL";
+/// 製品構造（部品の定義と出現。製品構造があるときだけ書く。定義のシェルの置き場と、加工の対象の面の参照の道筋を
+/// 決めるため、必須）
+const INST: [u8; 4] = *b"INST";
 const MSEQ: [u8; 4] = *b"MSEQ";
 /// 取り込んだ CL（必須でない区画。古い版のアプリは、そのまま書き戻す）
 const CLDT: [u8; 4] = *b"CLDT";
@@ -50,10 +53,12 @@ const NSET: [u8; 4] = *b"NSET";
 const SECTION_VERSION: u16 = 1;
 /// 区画 `INFO` の版（2: モデルの許容誤差を足した。1 も読み、モデルの許容誤差を既定の値にする）
 const INFO_VERSION: u16 = 2;
-/// 区画 `MSEQ` の版（2: 加工工程の属性に、工具を選んだツールライブラリの項目を足した。1 も読む）
-const MSEQ_VERSION: u16 = 2;
-/// 区画 `SHEL` の版（2: B-rep の表の曲面の種類に、押し出しの面を足した。1 も読む）
-const SHEL_VERSION: u16 = 2;
+/// 区画 `MSEQ` の版（2: 加工工程の属性に、工具を選んだツールライブラリの項目を足した。3: 加工の対象を、面の ID から
+/// 面の参照（出現の道筋と面の ID の組）にした。1・2 も読み、加工の対象を道筋のない参照にする）
+const MSEQ_VERSION: u16 = 3;
+/// 区画 `SHEL` の版（2: B-rep の表の曲面の種類に、押し出しの面を足した。3: 配置を持たない定義のシェルを足した。
+/// 1・2 も読み、すべてのシェルをルートの形状のシェルにする）
+const SHEL_VERSION: u16 = 3;
 
 /// 本モジュールが区画の種類 `kind` を書く版（これより新しい版の区画は、新しい版のアプリで保存したもの）
 pub fn section_version(kind: [u8; 4]) -> u16 {
@@ -176,7 +181,7 @@ pub enum SpaceModelFileError {
     InvalidSectionTable(&'static str),
     /// 区画の中身が正しくない（区画と項目の名前）
     InvalidSection { kind: [u8; 4], field: &'static str },
-    /// 製品形状の検証の誤り（ID の重なり）
+    /// 製品形状の検証の誤り（ID の重なり・製品構造の誤り）
     ProductShape(ProductShapeRestoreError),
     /// 加工手順の検証の誤り（ID の重なり）
     MachiningSequence(MachiningSequenceRestoreError),
@@ -257,6 +262,15 @@ pub(crate) fn write_space_model<W: Write>(
     if !shells.is_empty() {
         sections.push((SHEL, SECTION_REQUIRED, codec::write_shells(&shells)?));
     }
+    // 製品構造がなければ、区画を書かない
+    let structure = model.shapes.structure_record();
+    if !structure.definitions.is_empty() || !structure.occurrences.is_empty() {
+        sections.push((
+            INST,
+            SECTION_REQUIRED,
+            codec::write_structure(&structure, &shells)?,
+        ));
+    }
     // 取り込んだ CL がなければ、区画を書かない
     if !model.toolpaths.records().is_empty() {
         sections.push((CLDT, 0, codec::write_toolpaths(model.toolpaths.records())?));
@@ -321,6 +335,7 @@ pub(crate) fn read_space_model<R: Read>(
     let mut info = None;
     let mut faces = None;
     let mut shells = None;
+    let mut structure = None;
     let mut sequences = None;
     let mut info_version = INFO_VERSION;
     let mut sequences_version = MSEQ_VERSION;
@@ -336,6 +351,7 @@ pub(crate) fn read_space_model<R: Read>(
             INFO => Some(&mut info),
             FACE => Some(&mut faces),
             SHEL => Some(&mut shells),
+            INST => Some(&mut structure),
             MSEQ => Some(&mut sequences),
             CLDT if readable_optional => Some(&mut toolpaths),
             NSET if readable_optional => Some(&mut not_set),
@@ -381,6 +397,10 @@ pub(crate) fn read_space_model<R: Read>(
         Some(bytes) => codec::read_shells(bytes, shells_version).map_err(section_error(SHEL))?,
         None => Vec::new(),
     };
+    let structure = match structure {
+        Some(bytes) => codec::read_structure(bytes, &shells).map_err(section_error(INST))?,
+        None => ProductStructureRecord::default(),
+    };
     let mut sequences = codec::read_sequences(
         sequences.ok_or(SpaceModelFileError::MissingSection(MSEQ))?,
         sequences_version,
@@ -408,7 +428,7 @@ pub(crate) fn read_space_model<R: Read>(
     let model = SpaceModel {
         id: SpaceModelId(id),
         tolerance,
-        shapes: ProductShapeStore::from_records(faces, shells)
+        shapes: ProductShapeStore::from_records(faces, shells, structure)
             .map_err(SpaceModelFileError::ProductShape)?,
         sequences: MachiningSequenceStore::from_records(sequences)
             .map_err(SpaceModelFileError::MachiningSequence)?,

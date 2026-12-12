@@ -617,7 +617,7 @@ impl CamSimulationWorkflow {
             for face in &request.boundary_deviation_faces {
                 tracing::warn!(
                     operation = %operation_id,
-                    face = %face.face_id,
+                    face = %face.face,
                     bound = face.bound,
                     "the triangles near the boundary of a target face follow the surface only within the bound, which is measured at sample points and may be slightly exceeded between them",
                 );

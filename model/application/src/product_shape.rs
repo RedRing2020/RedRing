@@ -1,9 +1,12 @@
 //! 製品形状のエンティティの保持・取り込みと、CAM の入力の形状への解決（設計: PRODUCT_SHAPE_ENTITY_DESIGN.md）。
 //!
 //! 製品形状のエンティティは、シェルと面単体を別の種類とする。面単体は、トリムなしの NURBS 曲面 1 枚、または
-//! 三角形メッシュ 1 つを持つ。シェルは B-rep の表（読み込んだ立体・シェル）を持ち、同じ部品の出現は表を共有して、
-//! 配置と面の ID の表を出現ごとに持つ（設計: BREP_AND_STEP_IMPORT_DESIGN.md 10.1・10.3）。面は全体で一意な面の
-//! ID（`FaceId`）を持ち、面への参照は面の ID だけで指す。
+//! 三角形メッシュ 1 つを持つ。シェルは B-rep の表（読み込んだ立体・シェル）を持つ。
+//!
+//! 製品形状は、製品構造（部品の定義と出現の木）のまま持つ（設計: PRODUCT_STRUCTURE_DESIGN.md 4 章）。部品の定義は、
+//! 定義の座標のシェル（定義のシェル）と子の出現を持ち、同じ部品をいくつ置いても、定義のシェルは 1 つ。出現の外に
+//! ある面単体とシェルは、ルートの形状とし、ファイルの座標への配置を持つ。面の ID（`FaceId`）は面ごとに 1 つで、
+//! 保管先の中で一意。面への参照は、出現の道筋と面の ID の組（`FaceReference`）で指す。
 //!
 //! シェルの面の表示用の三角形は、B-rep の全体を一度に分けて（隣の面と境界の頂点をそろえる）、B-rep の表と一緒に
 //! 共有する置き場に許容弦誤差ごとに残し、同じ部品の出現で使い回す（設計: TRIMMED_FACE_TESSELLATION_DESIGN.md 7 章）。
@@ -30,17 +33,30 @@ pub use geo_contracts::{
     EntityDisplayProperties, FaceSetEntity3DProperties, TriangleMesh3DProperties,
 };
 use geo_contracts::{EntityIdentity, SimilarityTransformable3D, TriangleMesh3DConstructor};
-use geo_entity::{Attributes, DisplayAttributes, EntityId, FaceId, GeometricEntity, Metadata};
+/// 面の参照（出現の道筋と面の ID の組）
+pub use geo_entity::FaceReference;
+use geo_entity::{
+    Attributes, DisplayAttributes, EntityId, FaceId, GeometricEntity, Metadata, OccurrenceId,
+};
 /// シェルの B-rep の表と、配置の型
 pub use geo_primitives::SimilarityTransform3D;
 pub use geo_topology::Brep;
+use product_structure::{Occurrence, PartDefinition, ProductStructure};
+/// 製品構造の記録の型
+pub use product_structure::{
+    OccurrenceRecord, PartDefinitionId, PartDefinitionRecord, PartDefinitionSource,
+    ProductStructureRecord,
+};
+/// シェルの面の、配置した三角形メッシュと、境界から来た離れを受け入れた面の位置と目安の組
+type SolverMesh = (TriangleMesh3D<f64>, Vec<(usize, f64)>);
+
 /// シェルの面を三角形にできない理由
 pub use shell_mesh::ShellFaceError;
 use shell_mesh::{ShellMesh, triangulate_brep};
 /// STEP の読み込みの結果・進み具合・読めない理由・属性のキー
 pub use step_import::{
-    CoarseTolerance, OCCURRENCE_NAMES_KEY, PRODUCT_NAME_KEY, SOLID_NAME_KEY, StepImportError,
-    StepImportLimit, StepImportProgress, StepImportReport, StepImportStage,
+    CoarseTolerance, PRODUCT_NAME_KEY, SOLID_NAME_KEY, StepImportError, StepImportLimit,
+    StepImportProgress, StepImportReport, StepImportStage,
 };
 /// STEP の読み込みの読む処理と、読んだ形状
 pub use step_shapes::{StepShapes, read_step_file};
@@ -163,7 +179,8 @@ fn with_triangle_normals(mesh: &TriangleMesh3D<f64>) -> TriangleMesh3D<f64> {
 pub struct ShellSource {
     /// ファイルの名前
     pub file_name: String,
-    /// アセンブリの出現の並び（根から、出現のエンティティの番号）
+    /// アセンブリの出現の並び（根から、出現のエンティティの番号。出現ごとにシェルを置いた前の版の形のシェルだけが
+    /// 持つ。定義のシェルの出現は、製品構造の出現が持つ）
     pub occurrences: Vec<u64>,
     /// 面ごとの、元の面のエンティティの番号（B-rep の面の順）
     pub faces: Vec<u64>,
@@ -340,7 +357,9 @@ impl fmt::Debug for ShellMeshCache {
 #[derive(Debug, Clone)]
 pub(crate) struct ProductShell {
     brep: Arc<Brep<f64>>,
-    placement: SimilarityTransform3D<f64>,
+    /// ルートの形状のシェルの、ファイルの座標への配置（定義のシェルは `None`。定義の座標で持ち、出現の道筋の配置で
+    /// 置く）
+    placement: Option<SimilarityTransform3D<f64>>,
     face_ids: Vec<FaceId>,
     /// 面の ID から、B-rep の面の順の位置
     face_positions: HashMap<FaceId, usize>,
@@ -351,7 +370,7 @@ pub(crate) struct ProductShell {
 impl ProductShell {
     fn new(
         brep: Arc<Brep<f64>>,
-        placement: SimilarityTransform3D<f64>,
+        placement: Option<SimilarityTransform3D<f64>>,
         face_ids: Vec<FaceId>,
         source: Option<ShellSource>,
         meshes: Arc<ShellMeshCache>,
@@ -429,9 +448,10 @@ impl ProductShell {
         meshes.get(key).is_some() || meshes.failed.contains(&key)
     }
 
-    /// B-rep の面の位置 `positions` の三角形を、境界の頂点を共有した 1 つの三角形メッシュにして、配置を当てる（法線は
-    /// 持たない）。配置した後の許容弦誤差を `chord_tolerance` にする（配置の拡大の分、B-rep の座標では小さくする）。
-    /// 境界から来た離れを受け入れた面も使い、その面を返す
+    /// B-rep の面の位置 `positions` の三角形を、境界の頂点を共有した 1 つの三角形メッシュにして、配置 `placement` を
+    /// 当てる（法線は持たない）。配置した後の許容弦誤差を `chord_tolerance` にする（配置の拡大の分、B-rep の座標では
+    /// 小さくする）。境界から来た離れを受け入れた面も使い、その面の位置と、境界のそばで三角形が曲面に沿う程度の目安
+    /// （[`BoundaryDeviationFace::bound`]）を返す
     ///
     /// # Errors
     ///
@@ -439,10 +459,11 @@ impl ProductShell {
     fn solver_mesh(
         &self,
         positions: &[usize],
+        placement: &SimilarityTransform3D<f64>,
         chord_tolerance: f64,
         entity_id: EntityId,
-    ) -> Result<(TriangleMesh3D<f64>, Vec<BoundaryDeviationFace>), ProductShapeError> {
-        let mesh = self.mesh(chord_tolerance / self.placement.scale_factor(), entity_id);
+    ) -> Result<SolverMesh, ProductShapeError> {
+        let mesh = self.mesh(chord_tolerance / placement.scale_factor(), entity_id);
         // シェルの点の番号から、メッシュの頂点の番号
         let mut vertex_of: Vec<Option<usize>> = vec![None; mesh.points.len()];
         let mut vertices = Vec::new();
@@ -454,16 +475,16 @@ impl ProductShell {
                 .face_within_tolerance(position)
                 .map_err(ProductShapeError::ShellFace)?;
             if face.boundary_deviation_accepted {
-                deviated.push(BoundaryDeviationFace {
-                    face_id: self.face_ids[position],
-                    bound: self.boundary_deviation_bound(position, chord_tolerance),
-                });
+                deviated.push((
+                    position,
+                    self.boundary_deviation_bound(position, placement, chord_tolerance),
+                ));
             }
             for triangle in &face.triangles {
                 triangles.push(triangle.map(|corner| {
                     let point = face.vertices[corner as usize] as usize;
                     *vertex_of[point].get_or_insert_with(|| {
-                        vertices.push(self.placement.apply_point(mesh.points[point]));
+                        vertices.push(placement.apply_point(mesh.points[point]));
                         vertices.len() - 1
                     })
                 }));
@@ -474,9 +495,14 @@ impl ProductShell {
         Ok((mesh, deviated))
     }
 
-    /// B-rep の面の位置 `position` の面の、境界のそばで三角形が曲面に沿う程度の目安（配置した後の座標。配置した後の
-    /// 許容弦誤差 `chord_tolerance`。[`BoundaryDeviationFace::bound`]）
-    fn boundary_deviation_bound(&self, position: usize, chord_tolerance: f64) -> f64 {
+    /// B-rep の面の位置 `position` の面の、境界のそばで三角形が曲面に沿う程度の目安（配置 `placement` で置いた後の
+    /// 座標。配置した後の許容弦誤差 `chord_tolerance`。[`BoundaryDeviationFace::bound`]）
+    fn boundary_deviation_bound(
+        &self,
+        position: usize,
+        placement: &SimilarityTransform3D<f64>,
+        chord_tolerance: f64,
+    ) -> f64 {
         let brep = &self.brep;
         let face = brep
             .face_indices()
@@ -495,15 +521,15 @@ impl ProductShell {
                     .fold(edge.tolerance() / 2.0, f64::max)
             })
             .fold(0.0_f64, f64::max);
-        boundary * self.placement.scale_factor() + chord_tolerance
+        boundary * placement.scale_factor() + chord_tolerance
     }
 }
 
 /// ツールパス生成の入力の形状にした、境界から来た離れを受け入れた面（境界の点・辺が曲面から離れているので、面の
 /// 三角形が、許容弦誤差を超えて曲面から離れる所がある）
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoundaryDeviationFace {
-    pub face_id: FaceId,
+    pub face: FaceReference,
     /// 境界のそばで三角形が曲面に沿う程度の目安（mm。配置した後の座標）。面の稜線の点で稜線の許容誤差の半分、頂点の
     /// 点で頂点と稜線の許容誤差の和の半分の、面の中の最大に、許容弦誤差を足した値。どれも、離れを測る点での目安で、
     /// 点の間ではわずかに超えうる
@@ -540,13 +566,8 @@ impl ProductShellEntity {
         self.0.geometry()
     }
 
-    /// 配置（部品の座標から、空間モデルの座標への相似変換）
-    pub fn placement(&self) -> &SimilarityTransform3D<f64> {
-        &self.shell().placement
-    }
-
-    /// `other` と同じ部品の配置か（B-rep の三角形の置き場を共有し、部品の座標の三角形が同じ。面は、面の ID の
-    /// 並びの同じ位置どうしが同じ面になる）
+    /// `other` と、部品の座標の三角形が同じか（B-rep の三角形の置き場を共有する。面は、面の ID の並びの同じ位置
+    /// どうしが同じ面になる）
     pub fn shares_part_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shell().meshes, &other.shell().meshes)
     }
@@ -624,15 +645,20 @@ impl FaceSetEntity3DProperties<f64> for ProductShellEntity {
         self.shell().face_ids.clone()
     }
 
-    /// 面 `face_id` の三角形を、配置を当てて返す（[`ProductShellEntity::face_part_mesh`] に配置を当てたもの）
+    /// 面 `face_id` の三角形を、ルートの形状のシェルは配置を当てて返す（[`ProductShellEntity::face_part_mesh`] に
+    /// 配置を当てたもの。定義のシェルは、定義の座標のまま返す）
     fn face_display_mesh(
         &self,
         face_id: FaceId,
         chord_tolerance: f64,
     ) -> Result<TriangleMesh3D<f64>, ProductShapeError> {
-        self.face_part_mesh(face_id, chord_tolerance)?
-            .transform_similarity(&self.shell().placement)
-            .map_err(|_| ProductShapeError::ShellFace(ShellFaceError::Placement))
+        let mesh = self.face_part_mesh(face_id, chord_tolerance)?;
+        match &self.shell().placement {
+            Some(placement) => mesh
+                .transform_similarity(placement)
+                .map_err(|_| ProductShapeError::ShellFace(ShellFaceError::Placement)),
+            None => Ok(mesh),
+        }
     }
 }
 
@@ -657,6 +683,8 @@ pub enum ProductShapeError {
     UnknownEntity(EntityId),
     /// 保持していない面
     UnknownFace(FaceId),
+    /// 保持していない面、または道筋の決まりに合わない面の参照
+    UnknownFaceReference(FaceReference),
     /// NURBS 曲面と三角形メッシュの面が混ざっている
     MixedFaceKinds,
     /// 表示用の三角形への離散化の失敗
@@ -683,6 +711,9 @@ impl fmt::Display for ProductShapeError {
             Self::Stl(reason) => write!(f, "failed to load STL: {reason}"),
             Self::UnknownEntity(id) => write!(f, "unknown product shape entity: {id}"),
             Self::UnknownFace(id) => write!(f, "unknown product face: {id}"),
+            Self::UnknownFaceReference(reference) => {
+                write!(f, "unknown product face reference: {reference}")
+            }
             Self::MixedFaceKinds => write!(f, "NURBS surface faces and mesh faces are mixed"),
             Self::Tessellation(error) => write!(f, "failed to tessellate a surface face: {error}"),
             Self::NoFaces => write!(f, "no faces are given"),
@@ -713,9 +744,10 @@ pub struct ProductFaceRecord {
 #[derive(Debug, Clone)]
 pub struct ProductShellRecord {
     pub entity_id: EntityId,
-    /// B-rep の表（同じ部品の出現は、同じ表を共有する）
+    /// B-rep の表（同じ表を持つシェルは、表を共有する）
     pub brep: Arc<Brep<f64>>,
-    pub placement: SimilarityTransform3D<f64>,
+    /// ルートの形状のシェルの、ファイルの座標への配置（定義のシェルは `None`）
+    pub placement: Option<SimilarityTransform3D<f64>>,
     /// 面の ID（B-rep の面の順）
     pub face_ids: Vec<FaceId>,
     pub source: Option<ShellSource>,
@@ -733,6 +765,26 @@ pub enum ProductShapeRestoreError {
     DuplicateFace(FaceId),
     /// シェルの面の ID・元の要素の面の数が、B-rep の面の数と合わない
     FaceCountMismatch(EntityId),
+    /// 部品の定義の ID が重なっている
+    DuplicateDefinition(PartDefinitionId),
+    /// 出現の ID が重なっている
+    DuplicateOccurrence(OccurrenceId),
+    /// 出現の定義、または親の定義がない
+    UnknownDefinition(PartDefinitionId),
+    /// 定義のシェルがない
+    UnknownShell(EntityId),
+    /// 定義が、ルートの形状のシェル（配置を持つシェル）を持つ
+    RootShellInDefinition(EntityId),
+    /// 定義のシェル（配置を持たないシェル）が、ちょうど 1 つの定義から使われていない
+    ShellNotInOneDefinition(EntityId),
+    /// 定義の参照が輪になる（子の出現をたどって、その定義に戻る）
+    DefinitionCycle(PartDefinitionId),
+    /// 出現の道筋の深さか数が、上限を超える
+    OccurrencePathLimit,
+    /// 道筋に置いた定義のシェルの面の数（道筋ごとに数える）が、上限を超える
+    PlacedFaceLimit,
+    /// 出現を道筋で置いた全体の配置が、有限でない
+    NonFinitePlacement(OccurrenceId),
 }
 
 impl fmt::Display for ProductShapeRestoreError {
@@ -743,17 +795,73 @@ impl fmt::Display for ProductShapeRestoreError {
             Self::FaceCountMismatch(id) => {
                 write!(f, "the faces of product shell {id} do not match its B-rep")
             }
+            Self::DuplicateDefinition(id) => write!(f, "duplicate part definition: {id}"),
+            Self::DuplicateOccurrence(id) => write!(f, "duplicate occurrence: {id}"),
+            Self::UnknownDefinition(id) => write!(f, "unknown part definition: {id}"),
+            Self::UnknownShell(id) => write!(f, "unknown shell of a part definition: {id}"),
+            Self::RootShellInDefinition(id) => {
+                write!(f, "a part definition has a placed shell: {id}")
+            }
+            Self::ShellNotInOneDefinition(id) => write!(
+                f,
+                "shell {id} without a placement is not in exactly one part definition"
+            ),
+            Self::DefinitionCycle(id) => {
+                write!(
+                    f,
+                    "part definition {id} contains itself through occurrences"
+                )
+            }
+            Self::OccurrencePathLimit => {
+                write!(
+                    f,
+                    "the occurrence paths exceed the limit of the depth or the number"
+                )
+            }
+            Self::PlacedFaceLimit => {
+                f.write_str("the faces placed along the occurrence paths exceed the limit")
+            }
+            Self::NonFinitePlacement(id) => {
+                write!(
+                    f,
+                    "occurrence {id} is placed with a non-finite transformation"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for ProductShapeRestoreError {}
 
-/// 製品形状のエンティティの保管先（面単体とシェルを、それぞれ加えた順に保持する）
+/// 製品形状のエンティティの保管先（面単体とシェルを、それぞれ加えた順に保持する。シェルは、ルートの形状のシェルと
+/// 定義のシェルの両方を持ち、製品構造の定義は、定義のシェルを保管先の位置で指す）
 #[derive(Debug, Default)]
 pub struct ProductShapeStore {
     entities: Vec<ProductFaceEntity>,
     shells: Vec<ProductShellEntity>,
+    structure: ProductStructure,
+}
+
+/// 面の参照が指す面
+enum ReferencedFace<'a> {
+    /// 面単体の番号
+    Single(usize),
+    /// シェルの番号と B-rep の面の順の位置、全体の座標への配置と、道筋の位置（ルートの形状のシェルは `None`）
+    Shell {
+        shell: usize,
+        position: usize,
+        placement: &'a SimilarityTransform3D<f64>,
+        path: Option<usize>,
+    },
+}
+
+/// 形状にするシェルの面（同じシェル・同じ道筋の面を 1 つにまとめる）
+struct ShellFaces<'a> {
+    shell: usize,
+    path: Option<usize>,
+    placement: &'a SimilarityTransform3D<f64>,
+    /// B-rep の面の順の位置（初めに選んだ順）
+    positions: Vec<usize>,
 }
 
 impl ProductShapeStore {
@@ -761,15 +869,19 @@ impl ProductShapeStore {
         Self::default()
     }
 
-    /// 面単体の記録 `records` とシェルの記録 `shells` を、その順に持つ保管先を作る（ID は記録のまま）
+    /// 面単体の記録 `records` とシェルの記録 `shells` を、その順に持ち、製品構造を `structure` とする保管先を作る
+    /// （ID は記録のまま）
     ///
     /// # Errors
     ///
     /// エンティティの ID、または面の ID が（面単体とシェルをまたいでも）重なっている場合、シェルの面の ID・元の
-    /// 要素の面の数が、B-rep の面の数と合わない場合。
+    /// 要素の面の数が、B-rep の面の数と合わない場合。製品構造が正しくない場合（定義・出現の ID の重なり・ない定義・
+    /// ないシェル・ルートの形状のシェルを持つ定義・ちょうど 1 つの定義から使われていない定義のシェル・定義の参照の
+    /// 輪・道筋の上限）。
     pub fn from_records(
         records: Vec<ProductFaceRecord>,
         shells: Vec<ProductShellRecord>,
+        structure: ProductStructureRecord,
     ) -> Result<Self, ProductShapeRestoreError> {
         let mut entity_ids = HashSet::new();
         let mut face_ids = HashSet::new();
@@ -793,7 +905,7 @@ impl ProductShapeStore {
             )));
         }
         let mut shell_entities = Vec::with_capacity(shells.len());
-        // 同じ B-rep の表（同じ部品の出現）の三角形の置き場
+        // 同じ B-rep の表を持つシェルの三角形の置き場
         let mut shared: HashMap<*const Brep<f64>, Arc<ShellMeshCache>> = HashMap::new();
         for record in shells {
             if !entity_ids.insert(record.entity_id) {
@@ -827,9 +939,22 @@ impl ProductShapeStore {
                 record.metadata,
             )));
         }
+        let kinds: Vec<(EntityId, bool, usize)> = shell_entities
+            .iter()
+            .map(|entity| {
+                let shell = entity.shell();
+                (
+                    entity.id(),
+                    shell.placement.is_none(),
+                    shell.brep.face_count(),
+                )
+            })
+            .collect();
+        let structure = ProductStructure::from_record(structure, &kinds)?;
         Ok(Self {
             entities,
             shells: shell_entities,
+            structure,
         })
     }
 
@@ -853,9 +978,15 @@ impl ProductShapeStore {
             .collect()
     }
 
-    /// B-rep の表 `brep` を配置 `placement` で置くシェルのエンティティを加える（面ごとに新しい面の ID を作る。
-    /// 同じ部品の出現は、同じ表を渡して共有する。配置は、合成の丸めで回転が直交からずれていても、直交に直して
-    /// 持つ）
+    /// 製品構造の記録（定義は加えた順。出現は、根の出現、続けて定義の順に、その子の出現）
+    pub(crate) fn structure_record(&self) -> ProductStructureRecord {
+        let shell_ids: Vec<EntityId> = self.shells.iter().map(ProductShellEntity::id).collect();
+        self.structure.record(&shell_ids)
+    }
+
+    /// B-rep の表 `brep` を配置 `placement` で置く、ルートの形状のシェルのエンティティを加える（面ごとに新しい面の
+    /// ID を作る。同じ表を渡したシェルは、表と三角形を共有する。配置は、合成の丸めで回転が直交からずれていても、
+    /// 直交に直して持つ）
     ///
     /// # Errors
     ///
@@ -874,25 +1005,32 @@ impl ProductShapeStore {
             return Err(ProductShapeError::SourceFaceCountMismatch);
         }
         let meshes = shared_meshes(self.shells.iter(), &brep);
-        Ok(self.push_shell(brep, placement, source, Metadata::default(), meshes))
+        let position = self.push_shell(
+            brep,
+            Some(placement.renormalized()),
+            source,
+            Metadata::default(),
+            meshes,
+        );
+        Ok(self.shells[position].id())
     }
 
-    /// シェルのエンティティを、三角形の置き場 `meshes` と一緒に加える（面ごとに新しい面の ID を作る。面の数は
-    /// 確かめてある）
+    /// シェルのエンティティを、三角形の置き場 `meshes` と一緒に加え、その位置を返す（面ごとに新しい面の ID を作る。
+    /// 面の数は確かめてある）
     fn push_shell(
         &mut self,
         brep: Arc<Brep<f64>>,
-        placement: SimilarityTransform3D<f64>,
+        placement: Option<SimilarityTransform3D<f64>>,
         source: Option<ShellSource>,
         metadata: Metadata,
         meshes: Arc<ShellMeshCache>,
-    ) -> EntityId {
+    ) -> usize {
         let face_count = brep.face_count();
         let entity = ProductShellEntity(GeometricEntity::restore(
             EntityId::new_random(),
             ProductShell::new(
                 brep,
-                placement.renormalized(),
+                placement,
                 (0..face_count).map(|_| FaceId::new_random()).collect(),
                 source,
                 meshes,
@@ -901,25 +1039,80 @@ impl ProductShapeStore {
             Attributes::new(),
             metadata,
         ));
-        let id = entity.id();
         self.shells.push(entity);
-        id
+        self.shells.len() - 1
     }
 
-    /// 読んだ STEP の形状 `shapes` を、アセンブリの出現ごとにシェルのエンティティとして加え、読み込みの結果を返す
-    /// （同じ部品の B-rep と、作ってある表示用の三角形は、出現の間で共有する）
-    pub fn add_step_shapes(&mut self, shapes: StepShapes) -> StepImportReport {
-        let (shells, report) = shapes.into_parts();
-        for (shell, meshes) in shells {
+    /// 読んだ STEP の形状 `shapes` を加え、読み込みの結果を返す（製品の定義ごとに部品の定義を作り、その形状を定義の
+    /// シェルにする。STEP の根の製品は、根の出現で置く。製品構造でたどれなかった形状は、ルートの形状のシェルにする。
+    /// 作ってある表示用の三角形は、そのまま使う）
+    ///
+    /// # Errors
+    ///
+    /// 加えた後の製品形状の全体の、出現の道筋・道筋に置いた面の数が上限を超える、または道筋の全体の配置が有限で
+    /// ない場合（何も加えない。上限を超えたモデルファイルは、開けないため）。
+    pub fn add_step_shapes(
+        &mut self,
+        shapes: StepShapes,
+    ) -> Result<StepImportReport, ProductShapeError> {
+        let (imported, meshes, report) = shapes.into_parts();
+        let first = self.shells.len();
+        let occurrence = |occurrence: step_import::ImportedOccurrence| Occurrence {
+            id: OccurrenceId::new_random(),
+            definition: occurrence.definition,
+            placement: occurrence.placement,
+            name: occurrence.name,
+            source: occurrence.source,
+        };
+        let shells = &imported.shells;
+        let definitions = imported
+            .definitions
+            .into_iter()
+            .map(|definition| PartDefinition {
+                id: PartDefinitionId::new_random(),
+                name: definition.name,
+                faces: definition
+                    .shells
+                    .iter()
+                    .map(|&shell| shells[shell].brep.face_count())
+                    .sum(),
+                shells: definition
+                    .shells
+                    .into_iter()
+                    .map(|shell| first + shell)
+                    .collect(),
+                occurrences: definition.occurrences.into_iter().map(occurrence).collect(),
+                source: Some(PartDefinitionSource {
+                    file_name: imported.file_name.clone(),
+                    product: definition.product,
+                }),
+            })
+            .collect();
+        let roots = imported.roots.into_iter().map(occurrence).collect();
+        // 道筋が多すぎれば、シェルも加えない
+        self.structure.append(definitions, roots).map_err(|error| {
+            let limit = match error {
+                ProductShapeRestoreError::PlacedFaceLimit => StepImportLimit::PlacedFaces,
+                ProductShapeRestoreError::NonFinitePlacement(_) => StepImportLimit::PlacementRange,
+                _ => StepImportLimit::OccurrencePaths,
+            };
+            ProductShapeError::Step(StepImportError::Limit(limit))
+        })?;
+        let root_shells: HashSet<usize> = imported.root_shells.iter().copied().collect();
+        for (index, (shell, meshes)) in imported.shells.into_iter().zip(meshes).enumerate() {
+            // 製品構造でたどれなかった形状は、配置なしで置く
+            let placement = root_shells
+                .contains(&index)
+                .then(SimilarityTransform3D::identity);
             self.push_shell(
                 shell.brep,
-                shell.placement,
+                placement,
                 Some(shell.source),
                 shell.metadata,
                 meshes,
             );
         }
-        report
+        Ok(report)
     }
 
     /// 保持しているエンティティの記録（加えた順）
@@ -978,13 +1171,32 @@ impl ProductShapeStore {
         &self.entities
     }
 
-    /// 保持しているシェルのエンティティ（加えた順）
+    /// 保持しているシェルのエンティティ（加えた順。ルートの形状のシェルと定義のシェル）
     pub fn shells(&self) -> &[ProductShellEntity] {
         &self.shells
     }
 
-    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ部品の配置の
-    /// B-rep は 1 回）
+    /// シェルと、その全体の座標への配置（ルートの形状のシェル、続けて道筋ごとに、その定義のシェル。道筋は、根の
+    /// 出現から深さ優先の順。同じ定義のシェルは、道筋の数だけ現れる）
+    pub fn placed_shells(&self) -> Vec<(&ProductShellEntity, &SimilarityTransform3D<f64>)> {
+        let roots = self.shells.iter().filter_map(|entity| {
+            entity
+                .shell()
+                .placement
+                .as_ref()
+                .map(|placement| (entity, placement))
+        });
+        let definitions = self.structure.definitions();
+        let placed = self.structure.paths().iter().flat_map(|path| {
+            definitions[path.definition]
+                .shells
+                .iter()
+                .map(move |&shell| (&self.shells[shell], &path.placement))
+        });
+        roots.chain(placed).collect()
+    }
+
+    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回）
     pub fn display_mesh_work(&self, chord_tolerance: f64) -> DisplayMeshWork {
         let mut seen = HashSet::new();
         let items = self
@@ -1007,7 +1219,8 @@ impl ProductShapeStore {
         DisplayMeshWork::new(items, chord_tolerance)
     }
 
-    /// エンティティ `entity_id`（面単体かシェル）の表示・非表示を切り替える
+    /// エンティティ `entity_id`（面単体かシェル）の表示・非表示を切り替える（定義のシェルは、その定義のすべての
+    /// 出現で切り替わる）
     ///
     /// # Errors
     ///
@@ -1034,20 +1247,55 @@ impl ProductShapeStore {
         Ok(())
     }
 
-    /// 表示中のすべてのエンティティの面の ID（面単体、続けてシェルの面。それぞれ加えた順で、シェルの面は B-rep の
-    /// 面の順）
-    pub fn visible_face_ids(&self) -> Vec<FaceId> {
+    /// すべての面の参照（表示・非表示によらない。[`Self::visible_face_references`] と同じ順）
+    pub fn face_references(&self) -> Vec<FaceReference> {
+        self.face_references_where(|_| true)
+    }
+
+    /// 表示中のすべての面の参照（面単体、続けてルートの形状のシェルの面、続けて道筋ごとに、その定義のシェルの面。
+    /// それぞれ加えた順で、道筋は [`Self::placed_shells`] の順、シェルの面は B-rep の面の順）
+    pub fn visible_face_references(&self) -> Vec<FaceReference> {
+        self.face_references_where(|display| display.visible)
+    }
+
+    /// 表示の属性が `shown` に合うエンティティの、面の参照
+    fn face_references_where(
+        &self,
+        shown: impl Fn(&DisplayAttributes) -> bool + Copy,
+    ) -> Vec<FaceReference> {
         let singles = self
             .entities
             .iter()
-            .filter(|entity| entity.display().visible)
-            .map(|entity| entity.face().id());
-        let shells = self
+            .filter(|entity| shown(entity.display()))
+            .map(|entity| FaceReference::root(entity.face().id()));
+        let roots = self
             .shells
             .iter()
-            .filter(|shell| shell.0.display().visible)
-            .flat_map(|shell| shell.shell().face_ids.iter().copied());
-        singles.chain(shells).collect()
+            .filter(|entity| entity.shell().placement.is_some() && shown(entity.0.display()))
+            .flat_map(|entity| {
+                entity
+                    .shell()
+                    .face_ids
+                    .iter()
+                    .copied()
+                    .map(FaceReference::root)
+            });
+        let definitions = self.structure.definitions();
+        let placed = self.structure.paths().iter().flat_map(move |path| {
+            definitions[path.definition]
+                .shells
+                .iter()
+                .map(|&shell| &self.shells[shell])
+                .filter(move |entity| shown(entity.0.display()))
+                .flat_map(move |entity| {
+                    entity
+                        .shell()
+                        .face_ids
+                        .iter()
+                        .map(move |&face_id| FaceReference::new(path.path.clone(), face_id))
+                })
+        });
+        singles.chain(roots).chain(placed).collect()
     }
 
     /// すべての面の ID が指す面
@@ -1068,42 +1316,93 @@ impl ProductShapeStore {
         singles.chain(shells).collect()
     }
 
-    /// 面の ID の集合を、ツールパス生成の入力の形状にする
+    /// 面の参照 `reference` が指す面（`locations` は [`Self::face_locations`]）。道筋の決まりに合わない参照（ルートの
+    /// 形状の面に道筋がある・定義のシェルの面に、その定義の出現で終わる道筋がない）は `None`
+    fn locate(
+        &self,
+        locations: &HashMap<FaceId, FaceLocation>,
+        reference: &FaceReference,
+    ) -> Option<ReferencedFace<'_>> {
+        match *locations.get(&reference.face_id())? {
+            FaceLocation::Single(index) => reference
+                .path()
+                .is_empty()
+                .then_some(ReferencedFace::Single(index)),
+            FaceLocation::Shell { shell, position } => {
+                let (placement, path) = match &self.shells[shell].shell().placement {
+                    Some(placement) => (placement, None),
+                    None => {
+                        let index = self.structure.path_position(reference.path())?;
+                        let placed = &self.structure.paths()[index];
+                        if self.structure.definition_of_shell(shell) != Some(placed.definition) {
+                            return None;
+                        }
+                        (&placed.placement, Some(index))
+                    }
+                };
+                if path.is_none() && !reference.path().is_empty() {
+                    return None;
+                }
+                Some(ReferencedFace::Shell {
+                    shell,
+                    position,
+                    placement,
+                    path,
+                })
+            }
+        }
+    }
+
+    /// 面の参照の集合を、ツールパス生成の入力の形状にする
     ///
     /// 面単体の三角形メッシュの面とシェルの面は 1 つのメッシュにつなげ、NURBS 曲面の面単体は曲面の集合にする。シェル
-    /// の面は、許容弦誤差 `chord_tolerance` で三角形に分け、シェルごとに境界の頂点を共有する。同じ面の ID は 1 回
-    /// だけ使う。
+    /// の面は、許容弦誤差 `chord_tolerance` で三角形に分け、シェルと道筋の組ごとに境界の頂点を共有して、道筋の全体の
+    /// 配置で置く。同じ面の参照は 1 回だけ使う。
     ///
     /// # Errors
     ///
-    /// 面がない場合、保持していない面がある場合、NURBS 曲面の面単体とほかの面が混ざっている場合、シェルの面を
-    /// 三角形に分けられない場合。
+    /// 面がない場合、保持していない面・道筋の決まりに合わない参照がある場合、NURBS 曲面の面単体とほかの面が混ざって
+    /// いる場合、シェルの面を三角形に分けられない場合。
     ///
-    /// 形状と一緒に、シェルの面のうち、境界から来た離れを受け入れた面を返す（面の ID の順）。
+    /// 形状と一緒に、シェルの面のうち、境界から来た離れを受け入れた面を返す（面の参照の順）。
     pub(crate) fn resolve_solver_geometry(
         &self,
-        face_ids: &[FaceId],
+        faces: &[FaceReference],
         chord_tolerance: f64,
     ) -> Result<(SolverGeometry, Vec<BoundaryDeviationFace>), ProductShapeError> {
         let locations = self.face_locations();
         let mut seen = HashSet::new();
         let mut singles = Vec::new();
-        // シェルの番号と、選んだ面の位置（シェルを初めに選んだ順）
-        let mut shell_faces: Vec<(usize, Vec<usize>)> = Vec::new();
-        for &face_id in face_ids {
-            if !seen.insert(face_id) {
+        // シェルと道筋の組ごとの面（初めに選んだ順）
+        let mut shell_faces: Vec<ShellFaces<'_>> = Vec::new();
+        let mut group_of: HashMap<(usize, Option<usize>), usize> = HashMap::new();
+        for reference in faces {
+            if !seen.insert(reference) {
                 continue;
             }
-            match *locations
-                .get(&face_id)
-                .ok_or(ProductShapeError::UnknownFace(face_id))?
-            {
-                FaceLocation::Single(index) => singles.push(self.entities[index].face().geometry()),
-                FaceLocation::Shell { shell, position } => {
-                    match shell_faces.iter_mut().find(|(index, _)| *index == shell) {
-                        Some((_, positions)) => positions.push(position),
-                        None => shell_faces.push((shell, vec![position])),
-                    }
+            let located = self
+                .locate(&locations, reference)
+                .ok_or_else(|| ProductShapeError::UnknownFaceReference(reference.clone()))?;
+            match located {
+                ReferencedFace::Single(index) => {
+                    singles.push(self.entities[index].face().geometry())
+                }
+                ReferencedFace::Shell {
+                    shell,
+                    position,
+                    placement,
+                    path,
+                } => {
+                    let group = *group_of.entry((shell, path)).or_insert_with(|| {
+                        shell_faces.push(ShellFaces {
+                            shell,
+                            path,
+                            placement,
+                            positions: Vec::new(),
+                        });
+                        shell_faces.len() - 1
+                    });
+                    shell_faces[group].positions.push(position);
                 }
             }
         }
@@ -1135,54 +1434,78 @@ impl ProductShapeStore {
             .collect::<Result<Vec<_>, _>>()?;
         let (shell_meshes, deviated): (Vec<_>, Vec<_>) = shell_faces
             .iter()
-            .map(|(index, positions)| {
-                let entity = &self.shells[*index];
-                entity
-                    .shell()
-                    .solver_mesh(positions, chord_tolerance, entity.id())
-            })
+            .map(|group| self.shell_solver_mesh(group, chord_tolerance))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .unzip();
         let meshes: Vec<&TriangleMesh3D<f64>> =
             single_meshes.into_iter().chain(&shell_meshes).collect();
-        // 面の ID の順にする
+        // 面の参照の順にする
         let mut deviated: Vec<BoundaryDeviationFace> = deviated.into_iter().flatten().collect();
-        let order: HashMap<FaceId, usize> = face_ids
+        let order: HashMap<&FaceReference, usize> = faces
             .iter()
             .enumerate()
             .rev()
-            .map(|(position, &face_id)| (face_id, position))
+            .map(|(position, face)| (face, position))
             .collect();
-        deviated.sort_by_key(|face| order[&face.face_id]);
+        deviated.sort_by_key(|face| order[&face.face]);
         Ok((
             SolverGeometry::TriangleMesh(concatenate_triangle_meshes(&meshes)),
             deviated,
         ))
     }
 
-    /// 面の ID の集合 `face_ids` を [`Self::resolve_solver_geometry`] で形状にするときに、シェルの面を許容弦誤差
+    /// シェルと道筋の組 `group` の面を、許容弦誤差 `chord_tolerance` で三角形に分けて道筋の全体の配置で置き、境界から
+    /// 来た離れを受け入れた面を返す
+    fn shell_solver_mesh(
+        &self,
+        group: &ShellFaces<'_>,
+        chord_tolerance: f64,
+    ) -> Result<(TriangleMesh3D<f64>, Vec<BoundaryDeviationFace>), ProductShapeError> {
+        let entity = &self.shells[group.shell];
+        let shell = entity.shell();
+        let (mesh, deviated) = shell.solver_mesh(
+            &group.positions,
+            group.placement,
+            chord_tolerance,
+            entity.id(),
+        )?;
+        let path = group
+            .path
+            .map_or(&[][..], |index| &self.structure.paths()[index].path[..]);
+        let deviated = deviated
+            .into_iter()
+            .map(|(position, bound)| BoundaryDeviationFace {
+                face: FaceReference::new(path.to_vec(), shell.face_ids[position]),
+                bound,
+            })
+            .collect();
+        Ok((mesh, deviated))
+    }
+
+    /// 面の参照の集合 `faces` を [`Self::resolve_solver_geometry`] で形状にするときに、シェルの面を許容弦誤差
     /// `chord_tolerance` で三角形に分け終えているか（分けていないシェルは、別のスレッドで分け始める。シェルの面が
     /// なければ、分け終えているとする）
     pub(crate) fn prepare_solver_geometry(
         &self,
-        face_ids: &[FaceId],
+        faces: &[FaceReference],
         chord_tolerance: f64,
     ) -> bool {
-        // 加工の対象の面を持つシェルと、B-rep の座標の許容弦誤差
-        let targets: Vec<(&ProductShellEntity, f64)> = self
-            .shells
-            .iter()
-            .filter(|entity| {
-                face_ids
-                    .iter()
-                    .any(|face_id| entity.shell().face_positions.contains_key(face_id))
-            })
-            .map(|entity| {
-                let shell = entity.shell();
-                (entity, chord_tolerance / shell.placement.scale_factor())
-            })
-            .collect();
+        let locations = self.face_locations();
+        // 加工の対象の面を持つシェルと、B-rep の座標の許容弦誤差（同じ組は 1 回）
+        let mut targets: Vec<(&ProductShellEntity, f64)> = Vec::new();
+        let mut seen = HashSet::new();
+        for reference in faces {
+            if let Some(ReferencedFace::Shell {
+                shell, placement, ..
+            }) = self.locate(&locations, reference)
+            {
+                let tolerance = chord_tolerance / placement.scale_factor();
+                if seen.insert((shell, tolerance.to_bits())) {
+                    targets.push((&self.shells[shell], tolerance));
+                }
+            }
+        }
         // 同じ置き場で、置き場に入らない数の許容弦誤差が要る（同じ B-rep を違う拡大で置いた）ときは、作り終えた
         // 三角形が互いを捨て合うため、別のスレッドでは作らない（形状にするときに、そのスレッドで作る）
         let mut keys: Vec<(*const ShellMeshCache, u64)> = targets
@@ -1211,6 +1534,7 @@ impl ProductShapeStore {
 }
 
 mod display_mesh_work;
+mod product_structure;
 mod shell_mesh;
 mod step_import;
 mod step_shapes;

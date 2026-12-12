@@ -34,8 +34,8 @@ pub(super) struct Measured {
 
 /// STEP のバイト列を読み、1 つのシェルを配置なしの位置で三角形にして測る
 pub(super) fn measure(bytes: &[u8]) -> Measured {
-    let (shells, report) = read_shells(bytes, "part.step").unwrap();
-    let [shell] = shells.as_slice() else {
+    let (shapes, report) = read_shells(bytes, "part.step").unwrap();
+    let [shell] = shapes.shells.as_slice() else {
         panic!("one shell is read");
     };
     let mesh = triangulate_brep(&shell.brep, CHORD_TOLERANCE);
@@ -348,11 +348,15 @@ fn degenerate_tori_keep_their_shape_through_the_model_file() {
         SpaceModel, SpaceModelSaveInfo, read_space_model, write_space_model,
     };
     // 外側（りんご形）と内側（レモン形）を、保存して読み直しても、三角形にした形と面の向きが同じ
-    let (shells, _) = read_shells(&fixture("apple_with_lemon_void.step"), "part.step").unwrap();
+    let (shapes, _) = read_shells(&fixture("apple_with_lemon_void.step"), "part.step").unwrap();
     let mut store = ProductShapeStore::new();
-    for shell in shells {
+    for shell in placed(&shapes) {
         store
-            .add_shell(shell.brep, shell.placement, Some(shell.source))
+            .add_shell(
+                Arc::clone(&shell.shell.brep),
+                shell.placement,
+                Some(shell.shell.source.clone()),
+            )
             .unwrap();
     }
     let model = SpaceModel::new(
