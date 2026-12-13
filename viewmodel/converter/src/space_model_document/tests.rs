@@ -407,6 +407,34 @@ fn imported_step_shapes_are_displayed_and_added_to_the_target() {
 }
 
 #[test]
+fn a_model_without_shapes_takes_the_tolerance_of_a_coarser_step_file() {
+    let mut document = SpaceModelDocument::new(NAMES);
+    let path = crate::step_reading::tests::coarse_block("empty_document");
+
+    let report = document.import_step(&path);
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(report.unwrap().coarse_tolerance, None);
+    assert_eq!(
+        document.model_tolerance().value(),
+        crate::step_reading::tests::COARSE_FILE_TOLERANCE
+    );
+}
+
+#[test]
+fn a_model_with_shapes_keeps_its_tolerance_when_a_coarser_step_file_is_read() {
+    let mut document = SpaceModelDocument::new(NAMES);
+    document.import_step(&step_fixture("block.step")).unwrap();
+    let path = crate::step_reading::tests::coarse_block("document_with_shapes");
+
+    let report = document.import_step(&path);
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(report.unwrap().coarse_tolerance.is_some());
+    assert_eq!(document.model_tolerance(), ModelTolerance::DEFAULT);
+}
+
+#[test]
 fn placements_of_the_same_part_share_its_triangles() {
     let mut document = SpaceModelDocument::new(NAMES);
     document.import_step(&step_fixture("block.step")).unwrap();

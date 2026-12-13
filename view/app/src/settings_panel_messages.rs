@@ -7,7 +7,21 @@ const SETTINGS_PANEL_TEMPLATE_JA: &[(&str, &str)] = &[
     ("settings.intro", "カテゴリごとに設定を確認・調整します。"),
     ("settings.tab.display", "表示"),
     ("settings.tab.tool", "工具"),
+    ("settings.tab.file", "ファイル"),
     ("settings.tab.debug", "デバッグ"),
+    ("settings.header.step_import", "STEP の読み込み"),
+    (
+        "settings.step_tolerance.intro",
+        "形状のないモデルに読み込むとき、ファイルの許容誤差がモデルの許容誤差より大きい場合の、モデルの許容誤差",
+    ),
+    (
+        "settings.step_tolerance.match",
+        "ファイルの許容誤差に合わせる",
+    ),
+    (
+        "settings.step_tolerance.ask",
+        "読み込みの途中で、合わせるかを聞く",
+    ),
     (
         "settings.debug.intro",
         "開発用の確認の表示です。押すと今の表示を置き換えます。",
@@ -115,7 +129,18 @@ const SETTINGS_PANEL_TEMPLATE_EN: &[(&str, &str)] = &[
     ("settings.intro", "Review and adjust settings by category."),
     ("settings.tab.display", "Display"),
     ("settings.tab.tool", "Tool"),
+    ("settings.tab.file", "File"),
     ("settings.tab.debug", "Debug"),
+    ("settings.header.step_import", "STEP loading"),
+    (
+        "settings.step_tolerance.intro",
+        "The model tolerance when the file tolerance is larger than it, for a model without shapes",
+    ),
+    ("settings.step_tolerance.match", "Match the file tolerance"),
+    (
+        "settings.step_tolerance.ask",
+        "Ask whether to match it during the loading",
+    ),
     (
         "settings.debug.intro",
         "Development views. Each button replaces the current view.",

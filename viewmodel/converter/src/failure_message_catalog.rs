@@ -101,6 +101,10 @@ const FAILURE_TEMPLATE_JA: &[(&str, &str)] = &[
     ),
     ("failure.shape.step_no_shapes", "読める形状がありません"),
     (
+        "failure.shape.model_tolerance",
+        "読み込みの間にモデルの形状が変わったため、加えられません",
+    ),
+    (
         "failure.shape.source_faces",
         "元のファイルの面の数が形状の面の数と合いません",
     ),
@@ -324,6 +328,10 @@ const FAILURE_TEMPLATE_EN: &[(&str, &str)] = &[
     (
         "failure.shape.step_no_shapes",
         "There are no shapes that can be loaded",
+    ),
+    (
+        "failure.shape.model_tolerance",
+        "The shapes cannot be added because the shapes of the model changed during the loading",
     ),
     (
         "failure.shape.source_faces",

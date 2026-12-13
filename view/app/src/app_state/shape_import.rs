@@ -2,6 +2,8 @@
 //!
 //! 読み込みは、終わるまで実行中のまま残るコマンドとして始める。毎フレーム、進み具合を画面の下の行に出し、終わって
 //! いれば、結果を文書に反映してコマンドを終える。新規読み込みでは、新しい文書に加え、今の文書と入れ替える。
+//! 形状のないモデルで、モデルの許容誤差を STEP に合わせるかを聞く設定のときは、読み込みが止まったところで聞き、
+//! 答えで続ける。
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -10,7 +12,7 @@ use viewmodel::document_command::CommandId;
 use viewmodel::failure_message_mapper::product_shape_failure_message;
 use viewmodel::message_catalog::UiMessage;
 use viewmodel::space_model_document::SpaceModelDocument;
-use viewmodel::step_reading::{StepReading, StepReadingOutcome};
+use viewmodel::step_reading::{StepReading, StepReadingOutcome, StepToleranceQuestion};
 
 use super::AppState;
 use super::model_file::{file_bytes, file_name, millis_since};
@@ -31,7 +33,9 @@ pub(super) struct RunningShapeImport {
 impl AppState {
     /// 形状ファイル `path`（STEP）の読み込みを、コマンド `command` の処理として、別のスレッドで始める
     pub(super) fn start_shape_import(&mut self, command: CommandId, path: PathBuf) {
-        let reading = self.document.start_step_reading(&path);
+        let reading = self
+            .document
+            .start_step_reading(&path, self.app_settings.step_tolerance_matching());
         self.shape_import = Some(RunningShapeImport {
             command,
             reading,
@@ -51,7 +55,8 @@ impl AppState {
         if let Some(stem) = path.file_stem() {
             document.set_unsaved_name(stem.to_string_lossy().into_owned());
         }
-        let reading = document.start_step_reading(&path);
+        let reading =
+            document.start_step_reading(&path, self.app_settings.step_tolerance_matching());
         self.shape_import = Some(RunningShapeImport {
             command,
             reading,
@@ -78,6 +83,10 @@ impl AppState {
         else {
             return;
         };
+        if let StepReadingOutcome::Asking(question) = outcome {
+            self.answer_step_tolerance_question(question);
+            return;
+        }
         let Some(mut import) = self.shape_import.take() else {
             return;
         };
@@ -90,6 +99,7 @@ impl AppState {
                 // 読む時間と、反映して製品形状を表示する時間を分けて出す
                 let shown = Instant::now();
                 let document = import.new_document.as_mut().unwrap_or(&mut self.document);
+                let tolerance_before = document.model_tolerance();
                 let report = match document.add_step_shapes(shapes) {
                     Ok(report) => report,
                     Err(error) => {
@@ -103,9 +113,11 @@ impl AppState {
                         return;
                     }
                 };
+                let tolerance = document.model_tolerance();
                 let notice = Notice::StepImported {
                     file,
                     shapes: report.shells,
+                    matched_tolerance: (tolerance != tolerance_before).then(|| tolerance.value()),
                     issues: StepImportIssues {
                         skipped_elements: report.skipped_elements,
                         unplaced_parts: report.unplaced_occurrences,
@@ -142,7 +154,9 @@ impl AppState {
                     product_shape_failure_message(&error),
                 );
             }
-            StepReadingOutcome::Read(_) | StepReadingOutcome::Cancelled => {
+            StepReadingOutcome::Read(_)
+            | StepReadingOutcome::Cancelled
+            | StepReadingOutcome::Asking(_) => {
                 tracing::info!(
                     path = %import.path.display(),
                     elapsed_ms,
@@ -150,6 +164,40 @@ impl AppState {
                 );
                 self.set_notice(Notice::ShapeImportCancelled { file });
             }
+        }
+    }
+
+    /// 読み込みを止めて聞いている問い `question`（モデルの許容誤差を STEP に合わせるか）を、OS のメッセージの画面で
+    /// 聞き、答えで読み込みを続ける（取り消すと、読み込みを取り消す。ボタンは OS の標準の「はい・いいえ・
+    /// キャンセル」）
+    fn answer_step_tolerance_question(&mut self, question: StepToleranceQuestion) {
+        let answer = rfd::MessageDialog::new()
+            .set_parent(&*self.window)
+            .set_level(rfd::MessageLevel::Info)
+            .set_title(crate::app::APP_TITLE)
+            .set_description(resolve_help_text(
+                self.ui_locale,
+                "confirm.step_tolerance",
+                &[
+                    ("file", question.file.to_string()),
+                    ("model", question.model.to_string()),
+                ],
+            ))
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
+            .show();
+        let Some(import) = self.shape_import.as_mut() else {
+            return;
+        };
+        tracing::info!(
+            ?answer,
+            file = question.file,
+            model = question.model,
+            "STEP tolerance question answered"
+        );
+        match answer {
+            rfd::MessageDialogResult::Yes => import.reading.answer(true),
+            rfd::MessageDialogResult::No => import.reading.answer(false),
+            _ => import.reading.request_cancel(),
         }
     }
 

@@ -85,10 +85,12 @@ pub(crate) enum Notice {
     ShapeImportFailed { file: String, reason: UiMessage },
     /// 形状の読み込みを取り消した（ファイルの名前）
     ShapeImportCancelled { file: String },
-    /// STEP ファイルを読み込んだ（ファイルの名前・加えた形状の数・注意として知らせる数。理由はログに出す）
+    /// STEP ファイルを読み込んだ（ファイルの名前・加えた形状の数・モデルの許容誤差をファイルに合わせたときのその値・
+    /// 注意として知らせる数。理由はログに出す）
     StepImported {
         file: String,
         shapes: usize,
+        matched_tolerance: Option<f64>,
         issues: StepImportIssues,
     },
     /// 切削シミュレーションを取り込む前に、再生の操作をした
@@ -256,6 +258,7 @@ impl Notice {
             Self::StepImported {
                 file,
                 shapes,
+                matched_tolerance,
                 issues,
             } => {
                 let mut args = vec![("file", file.clone()), ("shapes", shapes.to_string())];
@@ -265,7 +268,16 @@ impl Notice {
                     args.push(("issues", issues.text(locale)));
                     "notice.step_imported_with_issues"
                 };
-                resolve_help_text(locale, key, &args)
+                let imported = resolve_help_text(locale, key, &args);
+                match matched_tolerance {
+                    Some(value) => resolve_help_text(
+                        locale,
+                        "notice.step_tolerance_matched",
+                        // ファイルの名前を置き換え直さないよう、読み込みの文は最後に埋める
+                        &[("value", value.to_string()), ("imported", imported)],
+                    ),
+                    None => imported,
+                }
             }
             Self::ShapeImportFailed { file, reason } => resolve_help_text(
                 locale,
@@ -708,11 +720,19 @@ mod tests {
                 Notice::StepImported {
                     file: "a.step".to_string(),
                     shapes: 2,
+                    matched_tolerance: None,
                     issues: StepImportIssues::default(),
                 },
                 Notice::StepImported {
                     file: "a.step".to_string(),
                     shapes: 2,
+                    matched_tolerance: Some(MATCHED_MODEL_TOLERANCE),
+                    issues: StepImportIssues::default(),
+                },
+                Notice::StepImported {
+                    file: "a.step".to_string(),
+                    shapes: 2,
+                    matched_tolerance: None,
                     issues: StepImportIssues {
                         skipped_elements: 1,
                         unplaced_parts: 2,
@@ -783,6 +803,7 @@ mod tests {
         let notice = |issues| Notice::StepImported {
             file: "a.step".to_string(),
             shapes: 93,
+            matched_tolerance: None,
             issues,
         };
         let elements_only = notice(StepImportIssues {
@@ -840,6 +861,45 @@ mod tests {
         let clean = notice(StepImportIssues::default());
         assert_eq!(clean.level(), NoticeLevel::Info);
         assert!(!clean.text(UiLocale::Ja).contains("読めなかった"));
+    }
+
+    /// 合わせた後のモデルの許容誤差（mm）
+    const MATCHED_MODEL_TOLERANCE: f64 = 0.005;
+
+    #[test]
+    fn a_step_import_notice_tells_that_the_model_tolerance_was_matched() {
+        let notice = Notice::StepImported {
+            file: "a.step".to_string(),
+            shapes: 1,
+            matched_tolerance: Some(MATCHED_MODEL_TOLERANCE),
+            issues: StepImportIssues::default(),
+        };
+        // 合わせたことは注意ではない
+        assert_eq!(notice.level(), NoticeLevel::Info);
+        let japanese = notice.text(UiLocale::Ja);
+        assert!(
+            japanese.ends_with(
+                "（形状 1 個）。モデルの許容誤差を、ファイルの許容誤差に合わせて 0.005 mm にしました"
+            ),
+            "{japanese}"
+        );
+        let english = notice.text(UiLocale::En);
+        assert!(
+            english.ends_with("(1 shapes). Set the model tolerance to the file tolerance 0.005 mm"),
+            "{english}"
+        );
+    }
+
+    #[test]
+    fn the_file_name_in_a_matched_tolerance_notice_is_kept_as_it_is() {
+        let notice = Notice::StepImported {
+            file: "{value}.step".to_string(),
+            shapes: 1,
+            matched_tolerance: Some(MATCHED_MODEL_TOLERANCE),
+            issues: StepImportIssues::default(),
+        };
+        let japanese = notice.text(UiLocale::Ja);
+        assert!(japanese.contains("{value}.step"), "{japanese}");
     }
 
     #[test]

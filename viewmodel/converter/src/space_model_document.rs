@@ -37,7 +37,7 @@ use crate::product_shape_converter::{
     ProductShapeDisplaySettings, ProductShapeMesh, ProductShapeMeshes, ProductShapeMeshesBuilder,
     face_set_entity_to_mesh,
 };
-use crate::step_reading::{StepReading, StepShapes};
+use crate::step_reading::{ModelToleranceChoice, StepReading, StepShapes, StepToleranceMatching};
 use crate::tool_library_session::ToolLibrarySession;
 use crate::toolpath_converter::ToolPathVisualizationSettings;
 
@@ -244,8 +244,17 @@ impl SpaceModelDocument {
 
     /// STEP ファイル `path` の読み込みを、別のスレッドで始める（この文書のモデルの許容誤差で読み、表示の設定で、
     /// 表示用の三角形まで作る。文書は変えない。読めた形状は、[`Self::add_step_shapes`] で加える）
-    pub fn start_step_reading(&self, path: &Path) -> StepReading {
-        StepReading::start(path.to_path_buf(), self.model_tolerance(), self.display)
+    ///
+    /// 形状を持たないモデルでは、STEP の許容誤差がモデルの許容誤差より大きいとき、`matching` に従って、STEP の
+    /// 許容誤差に合わせて読む・合わせるかを聞く。
+    pub fn start_step_reading(&self, path: &Path, matching: StepToleranceMatching) -> StepReading {
+        let tolerance = self.model_tolerance();
+        let choice = if self.model.shapes.is_empty() {
+            ModelToleranceChoice::Undecided(tolerance, matching)
+        } else {
+            ModelToleranceChoice::Keep(tolerance)
+        };
+        StepReading::start(path.to_path_buf(), choice, self.display)
     }
 
     /// 表示中のシェルの表示用の三角形（表示の設定の許容弦誤差）の作成を、別のスレッドで始める（作った三角形は、
@@ -259,17 +268,19 @@ impl SpaceModelDocument {
     }
 
     /// 読んだ STEP の形状 `shapes`（部品の定義と出現）を、今の空間モデルに加え、その面を編集の対象の加工手順の
-    /// 加工の対象に加えて、読み込みの結果を返す
+    /// 加工の対象に加えて、読み込みの結果を返す（形状を持たないモデルでは、モデルの許容誤差を、形状を作ったときの
+    /// 許容誤差にする）
     ///
     /// # Errors
     ///
-    /// 加えた後の製品形状が、上限を超える場合（何も加えない）。
+    /// 加えた後の製品形状が、上限を超える場合。形状を持つモデルで、形状を作ったときの許容誤差がモデルの許容誤差と
+    /// 違う場合（何も加えない）。
     pub fn add_step_shapes(
         &mut self,
         shapes: StepShapes,
     ) -> Result<StepImportReport, ProductShapeError> {
         let before = self.face_references_before_import();
-        let report = self.model.shapes.add_step_shapes(shapes)?;
+        let report = self.model.add_step_shapes(shapes)?;
         self.target_imported_faces(&before);
         Ok(report)
     }
@@ -282,12 +293,14 @@ impl SpaceModelDocument {
     ) -> Result<StepImportReport, ProductShapeError> {
         use crate::step_reading::StepReadingOutcome;
 
-        let mut reading = self.start_step_reading(path);
+        let mut reading = self.start_step_reading(path, StepToleranceMatching::Match);
         loop {
             match reading.take_outcome() {
                 Some(StepReadingOutcome::Read(shapes)) => return self.add_step_shapes(shapes),
                 Some(StepReadingOutcome::Failed(error)) => return Err(error),
-                Some(StepReadingOutcome::Cancelled) => panic!("the reading is not cancelled"),
+                Some(StepReadingOutcome::Cancelled | StepReadingOutcome::Asking(_)) => {
+                    panic!("the reading is neither cancelled nor asking")
+                }
                 None => std::thread::sleep(std::time::Duration::from_millis(1)),
             }
         }

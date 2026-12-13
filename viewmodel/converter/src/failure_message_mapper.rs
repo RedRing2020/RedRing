@@ -143,6 +143,7 @@ pub fn product_shape_failure_message(error: &ProductShapeError) -> UiMessage {
         ProductShapeError::Step(StepImportError::NoShapes) => {
             message("failure.shape.step_no_shapes")
         }
+        ProductShapeError::ModelToleranceMismatch => message("failure.shape.model_tolerance"),
     }
 }
 

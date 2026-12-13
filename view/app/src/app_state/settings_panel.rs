@@ -33,6 +33,7 @@ impl AppState {
             open: self.settings_panel_open,
             active_tab: self.settings_panel_active_tab,
             locale: self.ui_locale,
+            step_tolerance_matching: self.app_settings.step_tolerance_matching(),
             camera_control_sensitivity: self.viewing_operation_settings.camera_control_sensitivity,
             snapshot_overlay_style: self.snapshot_overlay_style,
             snapshot_shaded_colors: self.snapshot_shaded_color_settings,
@@ -56,6 +57,11 @@ impl AppState {
         self.tool_wireframe_visualization_settings = panel_state.tool_wireframe_settings;
         self.toolpath_visualization_settings = panel_state.toolpath_settings;
         self.debug_snapshot.frame_step_distance_mm = panel_state.frame_step_distance_mm;
+        if panel_state.step_tolerance_matching != self.app_settings.step_tolerance_matching() {
+            self.app_settings
+                .set_step_tolerance_matching(panel_state.step_tolerance_matching);
+            self.save_app_settings();
+        }
 
         if panel_state.redraw_animation_requested {
             self.redraw_cutting_animation();
