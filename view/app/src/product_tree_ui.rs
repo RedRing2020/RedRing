@@ -20,6 +20,8 @@ pub struct ProductTreeUiState<'a> {
     pub locale: UiLocale,
     /// ウィンドウを開いているか
     pub open: bool,
+    /// 表示・非表示を変えられるか
+    pub editable: bool,
     /// 製品構造の木の行
     pub rows: &'a [ProductTreeRow],
     /// 表示・非表示を切り替える行と、表示にするか
@@ -83,7 +85,10 @@ impl ProductTreeUiState<'_> {
         let row = &self.rows[index];
         let label = self.row_label(row);
         let instances = (row.instances > 1).then(|| {
-            let count = [("count", row.instances.to_string())];
+            let count = [
+                ("index", row.instance.to_string()),
+                ("count", row.instances.to_string()),
+            ];
             (
                 self.text_with("product_tree.instances", &count),
                 self.text_with("product_tree.instances.hint", &count),
@@ -94,15 +99,14 @@ impl ProductTreeUiState<'_> {
         ui.horizontal(|ui| {
             ui.add_space(INDENT * row.depth as f32);
             toggled = ui
-                .checkbox(&mut checked, "")
+                .add_enabled(self.editable, egui::Checkbox::without_text(&mut checked))
                 .on_hover_text(self.text("product_tree.visible.hint"))
                 .changed();
-            // 上の行を隠して見えない行は、薄く出す
-            if row.shown {
-                ui.label(label);
-            } else {
-                ui.weak(label);
-            }
+            // 名前は 1 行に収め（行の高さをそろえる）、収まらない分は、重ねたときに全文を出す。上の行を隠して見えない
+            // 行は、薄く出す
+            let text = egui::RichText::new(label);
+            let text = if row.shown { text } else { text.weak() };
+            ui.add(egui::Label::new(text).truncate());
             if let Some((mark, hint)) = instances {
                 ui.weak(mark).on_hover_text(hint);
             }

@@ -31,6 +31,8 @@ pub struct ProductTreeRow {
     pub name: String,
     /// 同じ部品の定義の出現が、木の中にいくつあるか（ルートの形状は 1）
     pub instances: usize,
+    /// 同じ部品の定義の出現のうち、木の上から何番目か（1 から。ルートの形状は 1）
+    pub instance: usize,
     /// この行を隠したか
     pub hidden: bool,
     /// 表示されているか（この行も、その上の行も隠していない）
@@ -46,6 +48,7 @@ impl ProductShapeStore {
             depth: 0,
             name: name.cloned().unwrap_or_default(),
             instances: 1,
+            instance: 1,
             hidden: !visible,
             shown: visible,
         };
@@ -78,6 +81,7 @@ impl ProductShapeStore {
         let hidden: HashSet<&[OccurrenceId]> =
             self.hidden_paths.iter().map(Vec::as_slice).collect();
         let shown = self.shown_paths();
+        let mut ordinals = vec![0_usize; definitions.len()];
         let mut index = 0;
         self.structure.walk(&mut |depth, occurrence| {
             let path = &paths[index].path;
@@ -86,17 +90,52 @@ impl ProductShapeStore {
             } else {
                 &occurrence.name
             };
+            ordinals[occurrence.definition] += 1;
             rows.push(ProductTreeRow {
                 item: ProductTreeItem::Occurrence(path.clone()),
                 depth,
                 name: name.clone(),
                 instances: instances[occurrence.definition],
+                instance: ordinals[occurrence.definition],
                 hidden: hidden.contains(path.as_slice()),
                 shown: shown[index],
             });
             index += 1;
         });
         rows
+    }
+
+    /// 木の行 `item` を、表示・非表示にする（面単体の行は面単体、シェルの行はルートの形状のシェルだけを指す。出現の
+    /// 行は [`Self::set_path_visible`]）。変わったかを返す
+    ///
+    /// # Errors
+    ///
+    /// 行の指すものが木にない場合（定義のシェルを指すシェルの行を含む）。
+    pub fn set_tree_item_visible(
+        &mut self,
+        item: &ProductTreeItem,
+        visible: bool,
+    ) -> Result<bool, ProductShapeError> {
+        let entity = match item {
+            ProductTreeItem::Occurrence(path) => return self.set_path_visible(path, visible),
+            ProductTreeItem::Face(entity) => self
+                .entities
+                .iter()
+                .any(|face| face.id() == *entity)
+                .then_some(*entity),
+            ProductTreeItem::Shell(entity) => self
+                .shells
+                .iter()
+                .any(|shell| shell.id() == *entity && shell.shell().placement.is_some())
+                .then_some(*entity),
+        };
+        let entity = entity.ok_or(match item {
+            ProductTreeItem::Face(entity) | ProductTreeItem::Shell(entity) => {
+                ProductShapeError::UnknownEntity(*entity)
+            }
+            ProductTreeItem::Occurrence(_) => ProductShapeError::UnknownOccurrencePath,
+        })?;
+        self.set_visible(entity, visible)
     }
 
     /// 出現の道筋 `path` の行を、表示・非表示にする（隠した道筋で始まる道筋の面を、すべて隠す。同じ部品のほかの

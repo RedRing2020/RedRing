@@ -141,6 +141,11 @@ impl AppState {
         }
     }
 
+    /// 製品構造の行の表示・非表示を変えられるか（モデルファイルを開いている間は変えられない）
+    pub(super) fn product_tree_editable(&self) -> bool {
+        self.model_open.is_none()
+    }
+
     /// 製品構造のウィンドウを開いていて、木の行を作っていなければ作る
     pub(super) fn prepare_product_tree_rows(&mut self) {
         if self.product_tree_open && self.product_tree_rows.is_none() {
@@ -163,14 +168,24 @@ impl AppState {
         let Some((item, visible)) = request else {
             return;
         };
-        if !self.document.set_tree_item_visible(&item, visible) {
+        // モデルファイルを開いている間は、開き終えると今の文書を入れ替えるため、変えない
+        if self.model_open.is_some() || !self.document.set_tree_item_visible(&item, visible) {
             return;
         }
         self.product_tree_rows = None;
         if self.cutting_animation.is_none() {
-            // デバッグ表示は、隠す前の製品形状のものなので、通常の表示に戻してから描き直す
+            // デバッグ表示は、隠す前の製品形状のものなので、通常の表示に戻してから描き直す。ワイヤーフレームの表示は
+            // 引き継ぐ
             self.restore_main_view();
+            let wireframe = self
+                .main_mesh_stage()
+                .is_some_and(|stage| stage.is_wireframe());
             self.build_product_shape_stage(false);
+            if let Some(stage) = self.main_mesh_stage()
+                && stage.is_wireframe() != wireframe
+            {
+                stage.toggle_wireframe();
+            }
         }
     }
 

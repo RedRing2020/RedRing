@@ -347,14 +347,10 @@ impl SpaceModelDocument {
     /// 製品構造の木の行 `item` を、表示・非表示にする（出現の行は、その下の出現もすべて隠す）。変わったら、保存して
     /// いない変更にして `true` を返す（木にない行は、変えずに `false`）
     pub fn set_tree_item_visible(&mut self, item: &ProductTreeItem, visible: bool) -> bool {
-        let shapes = &mut self.model.shapes;
-        let changed = match item {
-            ProductTreeItem::Face(entity) | ProductTreeItem::Shell(entity) => {
-                shapes.set_visible(*entity, visible)
-            }
-            ProductTreeItem::Occurrence(path) => shapes.set_path_visible(path, visible),
-        };
-        let changed = changed
+        let changed = self
+            .model
+            .shapes
+            .set_tree_item_visible(item, visible)
             .inspect_err(|error| tracing::warn!("product tree row is not changed: {error}"))
             .unwrap_or(false);
         if changed {

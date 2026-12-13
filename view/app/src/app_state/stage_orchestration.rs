@@ -50,6 +50,7 @@ impl AppState {
         let mut product_tree_state = ProductTreeUiState {
             locale: self.ui_locale,
             open: self.product_tree_open,
+            editable: self.product_tree_editable(),
             rows: self.product_tree_rows.as_deref().unwrap_or_default(),
             requested: None,
         };

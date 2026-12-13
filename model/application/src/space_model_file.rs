@@ -237,7 +237,7 @@ impl From<cam_core::BinaryFormatError> for SpaceModelFileError {
 ///
 /// # Errors
 ///
-/// 書き込みの失敗、個数・長さが形式に収まらない場合。
+/// 書き込みの失敗、個数・長さが形式に収まらない場合、区画の数が読み込みの上限を超える場合。
 pub(crate) fn write_space_model<W: Write>(
     writer: &mut W,
     model: &SpaceModel,
@@ -294,6 +294,10 @@ pub(crate) fn write_space_model<W: Write>(
         .collect();
     if !not_set.is_empty() {
         sections.push((NSET, 0, codec::write_operations_not_set(&not_set)?));
+    }
+    // 読む側の区画の数の上限を超えるファイルは、書けても開けないため、書かない（書き戻す区画は捨てない）
+    if sections.len() + model.preserved.len() > MAX_SECTIONS {
+        return Err(SpaceModelFileError::InvalidSectionTable("sections"));
     }
     let mut payload = ByteWriter::default();
     // 書き戻す区画は、今の版で書いた区画と同じ種類（読めない版の CL と、その後で取り込んだ CL）でも、すべて残す

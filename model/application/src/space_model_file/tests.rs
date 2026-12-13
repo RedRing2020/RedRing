@@ -1561,3 +1561,23 @@ fn broken_hidden_paths_are_rejected_with_the_reason() {
         );
     }
 }
+
+#[test]
+fn models_with_more_sections_than_the_reader_accepts_are_not_written() {
+    // 今の版の区画（INFO・FACE・MSEQ・SHEL・INST）と、知らない区画で、読める上限ちょうどの区画のファイル
+    let mut file = bytes(&model_with_structure());
+    for index in 0..MAX_SECTIONS - 5 {
+        file = with_extra_section(&file, *b"XTRA", index as u16 + 1, 0, b"");
+    }
+    let (mut model, _) = read(&file).unwrap();
+    assert_eq!(bytes(&model), file);
+    // 道筋を隠すと区画 `VIEW` が加わり、上限を超えるため、書かない（知らない区画は捨てない）
+    model
+        .shapes
+        .set_path_visible(&[occurrence_id(230)], false)
+        .unwrap();
+    assert!(matches!(
+        write_space_model(&mut Vec::new(), &model, &info()),
+        Err(SpaceModelFileError::InvalidSectionTable("sections"))
+    ));
+}

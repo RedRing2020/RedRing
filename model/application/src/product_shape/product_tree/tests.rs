@@ -135,6 +135,9 @@ fn tree_rows_expand_the_structure_per_path_with_names_and_shared_definitions() {
     assert_eq!(names, vec!["", "上の組立", "左", "部品", "部品"]);
     let instances: Vec<usize> = rows.iter().map(|row| row.instances).collect();
     assert_eq!(instances, vec![1, 1, 3, 3, 3]);
+    // 同じ部品の出現は、木の上から 1・2・3 番目
+    let instance: Vec<usize> = rows.iter().map(|row| row.instance).collect();
+    assert_eq!(instance, vec![1, 1, 1, 2, 3]);
     assert!(rows.iter().all(|row| row.shown && !row.hidden));
 }
 
@@ -230,4 +233,33 @@ fn a_path_not_in_the_structure_is_refused() {
         );
     }
     assert!(assembly.store.hidden_paths().is_empty());
+}
+
+#[test]
+fn face_and_shell_rows_point_only_at_root_shapes() {
+    let mut assembly = assembly();
+    // 面単体の行は、その面単体を隠す
+    assert_eq!(
+        assembly
+            .store
+            .set_tree_item_visible(&ProductTreeItem::Face(assembly.face), false),
+        Ok(true)
+    );
+    assert!(!assembly.store.tree_rows()[0].shown);
+    // 定義のシェルには行がないため、シェルの行として指しても変えない（同じ部品のすべての出現を消さない）
+    let definition_shell = assembly.store.shells()[0].id();
+    assert_eq!(
+        assembly
+            .store
+            .set_tree_item_visible(&ProductTreeItem::Shell(definition_shell), false),
+        Err(ProductShapeError::UnknownEntity(definition_shell))
+    );
+    // 面単体を、シェルの行として指しても変えない
+    assert!(
+        assembly
+            .store
+            .set_tree_item_visible(&ProductTreeItem::Shell(assembly.face), true)
+            .is_err()
+    );
+    assert_eq!(assembly.store.visible_placed_shells().len(), 3);
 }

@@ -11,10 +11,10 @@ const PRODUCT_TREE_TEMPLATE_JA: &[(&str, &str)] = &[
     ("product_tree.unnamed.shell", "名前のないシェル"),
     ("product_tree.unnamed.occurrence", "名前のない部品"),
     ("product_tree.visible.hint", "表示・非表示を切り替えます"),
-    ("product_tree.instances", "×{count}"),
+    ("product_tree.instances", "{index}/{count}"),
     (
         "product_tree.instances.hint",
-        "同じ部品を {count} か所に置いています",
+        "同じ部品を {count} か所に置いたうちの {index} 番目です",
     ),
 ];
 
@@ -25,10 +25,10 @@ const PRODUCT_TREE_TEMPLATE_EN: &[(&str, &str)] = &[
     ("product_tree.unnamed.shell", "Unnamed shell"),
     ("product_tree.unnamed.occurrence", "Unnamed part"),
     ("product_tree.visible.hint", "Shows or hides this row"),
-    ("product_tree.instances", "×{count}"),
+    ("product_tree.instances", "{index}/{count}"),
     (
         "product_tree.instances.hint",
-        "The same part is placed at {count} places",
+        "Placement {index} of the {count} placements of the same part",
     ),
 ];
 
