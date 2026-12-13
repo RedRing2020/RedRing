@@ -137,7 +137,7 @@ impl StepReading {
     }
 
     /// 終わっていれば、結果を受け取る（終わっていないとき・受け取った後は `None`）。止めて聞いているときは、問いを
-    /// 1 回だけ返す
+    /// 1 回だけ返す（取り消しを頼んであれば、聞かずに取り消す）
     ///
     /// # Panics
     ///
@@ -152,6 +152,9 @@ impl StepReading {
         }
         Some(match self.task.take_outcome()? {
             TaskOutcome::Succeeded(ReadStep::Shapes(shapes)) => StepReadingOutcome::Read(shapes),
+            TaskOutcome::Succeeded(ReadStep::Question(_)) if self.task.is_cancel_requested() => {
+                StepReadingOutcome::Cancelled
+            }
             TaskOutcome::Succeeded(ReadStep::Question(paused)) => {
                 let question = paused.question();
                 self.paused = Some(paused);

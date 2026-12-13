@@ -128,15 +128,23 @@ fn read_shapes_are_added_as_one_definition_shell_placed_by_each_occurrence() {
     );
 }
 
+/// モデルの既定の許容誤差より大きい、ファイルの許容誤差（mm）
+const COARSE_FILE_TOLERANCE: f64 = 0.005;
+
 #[test]
 fn the_file_tolerance_is_known_before_the_shapes_are_built_with_the_chosen_tolerance() {
-    let path = temporary_step(&step(
-        &PART.replace("LENGTH_MEASURE(1.E-07)", "LENGTH_MEASURE(0.005)"),
-    ));
+    let path = temporary_step(&step(&PART.replace(
+        "LENGTH_MEASURE(1.E-07)",
+        &format!("LENGTH_MEASURE({COARSE_FILE_TOLERANCE})"),
+    )));
     let mut task = BackgroundTask::run_on_current_thread(|context| {
         let contents = read_step_contents(&path, context)?;
         let file = contents.file_tolerance();
-        let shapes = build_step_shapes(contents, ModelTolerance::new(0.005).unwrap(), context)?;
+        let shapes = build_step_shapes(
+            contents,
+            ModelTolerance::new(COARSE_FILE_TOLERANCE).unwrap(),
+            context,
+        )?;
         Ok::<_, TaskFailure<ProductShapeError>>((file, shapes))
     });
     std::fs::remove_file(&path).unwrap();
@@ -144,10 +152,10 @@ fn the_file_tolerance_is_known_before_the_shapes_are_built_with_the_chosen_toler
     let Some(TaskOutcome::Succeeded((file, shapes))) = task.take_outcome() else {
         panic!("the file is read");
     };
-    assert_eq!(file, Some(0.005));
+    assert_eq!(file, Some(COARSE_FILE_TOLERANCE));
     assert_eq!(
         shapes.model_tolerance(),
-        ModelTolerance::new(0.005).unwrap()
+        ModelTolerance::new(COARSE_FILE_TOLERANCE).unwrap()
     );
     // ファイルの許容誤差に合わせたモデルの許容誤差では、粗いという結果にならない
     assert_eq!(shapes.report.coarse_tolerance, None);
@@ -315,9 +323,14 @@ fn a_model_without_shapes_takes_the_tolerance_the_shapes_were_built_with() {
         crate::machining_sequence::MachiningSequenceStore::new(),
     );
 
-    model.add_step_shapes(part_built_with(0.005)).unwrap();
+    model
+        .add_step_shapes(part_built_with(COARSE_FILE_TOLERANCE))
+        .unwrap();
 
-    assert_eq!(model.tolerance(), ModelTolerance::new(0.005).unwrap());
+    assert_eq!(
+        model.tolerance(),
+        ModelTolerance::new(COARSE_FILE_TOLERANCE).unwrap()
+    );
 }
 
 #[test]
@@ -332,7 +345,9 @@ fn a_model_with_shapes_keeps_its_tolerance() {
         .unwrap();
     let shells = model.shapes.shells().len();
 
-    let error = model.add_step_shapes(part_built_with(0.005)).unwrap_err();
+    let error = model
+        .add_step_shapes(part_built_with(COARSE_FILE_TOLERANCE))
+        .unwrap_err();
 
     assert_eq!(error, ProductShapeError::ModelToleranceMismatch);
     assert_eq!(model.tolerance(), ModelTolerance::DEFAULT);

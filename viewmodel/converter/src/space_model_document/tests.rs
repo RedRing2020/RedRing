@@ -415,7 +415,10 @@ fn a_model_without_shapes_takes_the_tolerance_of_a_coarser_step_file() {
     std::fs::remove_file(&path).unwrap();
 
     assert_eq!(report.unwrap().coarse_tolerance, None);
-    assert_eq!(document.model_tolerance().value(), 0.005);
+    assert_eq!(
+        document.model_tolerance().value(),
+        crate::step_reading::tests::COARSE_FILE_TOLERANCE
+    );
 }
 
 #[test]

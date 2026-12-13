@@ -136,7 +136,10 @@ fn building_the_display_meshes_stops_when_cancellation_is_requested() {
     assert_eq!(outcome, TaskOutcome::Cancelled);
 }
 
-/// 許容誤差を 0.005 mm と宣言した直方体（`block.step`）を書いた、試験ごとの一時のファイル
+/// [`coarse_block`] のファイルの許容誤差（mm。モデルの既定の許容誤差より大きい）
+pub(crate) const COARSE_FILE_TOLERANCE: f64 = 0.005;
+
+/// 許容誤差を [`COARSE_FILE_TOLERANCE`] と宣言した直方体（`block.step`）を書いた、試験ごとの一時のファイル
 pub(crate) fn coarse_block(name: &str) -> PathBuf {
     let text = std::fs::read_to_string(step_fixture("block.step")).unwrap();
     let path = std::env::temp_dir().join(format!(
@@ -181,7 +184,7 @@ fn a_coarser_file_is_read_without_asking_when_the_tolerance_is_matched() {
     // ファイルの許容誤差で作ったので、粗いという結果にならず、モデルの許容誤差はファイルの許容誤差になる
     let (report, tolerance) = added_to_a_new_document(shapes);
     assert_eq!(report.coarse_tolerance, None);
-    assert_eq!(tolerance, 0.005);
+    assert_eq!(tolerance, COARSE_FILE_TOLERANCE);
 }
 
 #[test]
@@ -195,7 +198,7 @@ fn the_reading_stops_to_ask_and_goes_on_with_the_answer() {
     assert_eq!(
         question,
         StepToleranceQuestion {
-            file: 0.005,
+            file: COARSE_FILE_TOLERANCE,
             model: ModelTolerance::DEFAULT.value(),
         }
     );
@@ -212,8 +215,11 @@ fn the_reading_stops_to_ask_and_goes_on_with_the_answer() {
     // 合わせなかったので、モデルの許容誤差のまま読み、粗いという結果になる
     let (report, tolerance) = added_to_a_new_document(shapes);
     let coarse = report.coarse_tolerance.unwrap();
-    assert_eq!((coarse.file, coarse.model), (0.005, 0.001));
-    assert_eq!(tolerance, 0.001);
+    assert_eq!(
+        (coarse.file, coarse.model),
+        (COARSE_FILE_TOLERANCE, ModelTolerance::DEFAULT.value())
+    );
+    assert_eq!(tolerance, ModelTolerance::DEFAULT.value());
 }
 
 #[test]
@@ -225,6 +231,37 @@ fn cancelling_while_asking_ends_the_reading() {
         StepReadingOutcome::Asking(_)
     ));
 
+    reading.request_cancel();
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(matches!(
+        reading.take_outcome(),
+        Some(StepReadingOutcome::Cancelled)
+    ));
+    assert!(reading.take_outcome().is_none());
+}
+
+#[test]
+fn a_reading_cancelled_before_its_question_is_taken_does_not_ask() {
+    let path = coarse_block("cancel_before_asking");
+    let read_path = path.clone();
+    let display = ProductShapeDisplaySettings::default();
+    // 問いを返して終わった処理の結果を、受け取る前に取り消しを頼む
+    let mut reading = StepReading {
+        task: BackgroundTask::run_on_current_thread(move |context| {
+            read_step_shapes(
+                &read_path,
+                ModelToleranceChoice::Undecided(
+                    ModelTolerance::DEFAULT,
+                    StepToleranceMatching::Ask,
+                ),
+                display,
+                context,
+            )
+        }),
+        display,
+        paused: None,
+    };
     reading.request_cancel();
     std::fs::remove_file(&path).unwrap();
 
@@ -252,5 +289,5 @@ fn a_model_with_shapes_is_not_asked() {
     };
     let (report, tolerance) = added_to_a_new_document(shapes);
     assert!(report.coarse_tolerance.is_some());
-    assert_eq!(tolerance, 0.001);
+    assert_eq!(tolerance, ModelTolerance::DEFAULT.value());
 }
