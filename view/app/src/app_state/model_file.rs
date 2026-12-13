@@ -1,5 +1,5 @@
-//! AppState のモデルファイルの操作（新規・開く・保存・名前を付けて保存・読み込み・終了）と、保存していない変更の
-//! 確かめを扱うモジュール。
+//! AppState のモデルファイルの操作（新規・開く・保存・名前を付けて保存・新規読み込み・読み込み・終了）と、保存して
+//! いない変更の確かめを扱うモジュール。
 //!
 //! 確かめの画面は描画を止めるため、操作は要求として積み、イベントの処理が終わった後に行う。ファイルを選ぶ画面は
 //! 別のスレッドで開き、閉じるまで残りの操作を待たせる。
@@ -51,6 +51,11 @@ pub(crate) enum FileAction {
     Save,
     /// ファイルを選んで保存する
     SaveAs,
+    /// STEP ファイルを選んで、新しい空間モデルを作る（選んだファイルは `NewFromStepPath` として読む）
+    NewFromStep,
+    /// STEP ファイルを別のスレッドで読み、読めたら、その形状の新しい空間モデルと入れ替える（保存していない変更は、
+    /// 読み始めるときに確かめる）
+    NewFromStepPath(PathBuf),
     /// 形状ファイルを選んで、今の空間モデルに加える
     Load,
     /// 形状ファイル（ドロップしたファイル）を、今の空間モデルに加える
@@ -65,10 +70,12 @@ impl FileAction {
         match self {
             Self::New => DocumentCommandKind::ReplaceModel,
             // 開いた後、表示用の三角形を別のスレッドで作る
-            Self::OpenPath(_) => DocumentCommandKind::ReplaceModelInBackground,
+            Self::OpenPath(_) | Self::NewFromStepPath(_) => {
+                DocumentCommandKind::ReplaceModelInBackground
+            }
             Self::Save | Self::SaveAs => DocumentCommandKind::SaveModel,
             // ファイルを選ぶ画面を開くだけで、選んだファイルは `OpenPath`・`LoadPath` として開く・読み込む
-            Self::Open | Self::Load => DocumentCommandKind::NoAccess,
+            Self::Open | Self::NewFromStep | Self::Load => DocumentCommandKind::NoAccess,
             Self::LoadPath(path) if is_step_file(path) => {
                 DocumentCommandKind::ImportShapeInBackground
             }
@@ -195,6 +202,13 @@ impl AppState {
                     self.commands.finish(id);
                 }
             }
+            FileAction::NewFromStepPath(path) => {
+                if self.confirm_discard(&FileAction::NewFromStepPath(path.clone())) {
+                    self.start_new_model_import(id, path);
+                } else {
+                    self.commands.finish(id);
+                }
+            }
             action => {
                 self.run_file_action(action);
                 self.commands.finish(id);
@@ -222,6 +236,10 @@ impl AppState {
             }
             FileAction::OpenPath(_) => {
                 unreachable!("a model file is opened by a command that stays running")
+            }
+            FileAction::NewFromStep => self.pick_step_file_for_new_model(),
+            FileAction::NewFromStepPath(_) => {
+                unreachable!("a STEP file is read by a command that stays running")
             }
             FileAction::Save => {
                 self.save_document(None);
@@ -293,7 +311,7 @@ impl AppState {
             },
             None => dialog.set_file_name(format!(
                 "{}.{MODEL_FILE_EXTENSION}",
-                resolve_menu_bar_text(self.ui_locale, "file.untitled")
+                self.unsaved_document_name()
             )),
         };
         let picking = dialog.save_file();
@@ -374,12 +392,29 @@ impl AppState {
         self.open_file_dialog(FileDialogPurpose::LoadShape, one_file(picking));
     }
 
+    /// STEP ファイルを選ぶ画面を開く（選んだファイルから、新しい空間モデルを作る）
+    fn pick_step_file_for_new_model(&mut self) {
+        let picking = rfd::AsyncFileDialog::new()
+            .set_parent(&*self.window)
+            .add_filter("STEP", STEP_EXTENSIONS)
+            .pick_file();
+        self.open_file_dialog(FileDialogPurpose::NewModelFromStep, one_file(picking));
+    }
+
+    /// まだ保存していない文書の名前（名前を付けていなければ「無題」）
+    fn unsaved_document_name(&self) -> String {
+        self.document.unsaved_name().map_or_else(
+            || resolve_menu_bar_text(self.ui_locale, "file.untitled"),
+            str::to_string,
+        )
+    }
+
     /// ウィンドウのタイトルの先頭（モデルファイルの名前と、保存していない変更の印）
     pub(super) fn document_title(&self) -> String {
-        let name = self.document.path().map_or_else(
-            || resolve_menu_bar_text(self.ui_locale, "file.untitled"),
-            file_name,
-        );
+        let name = self
+            .document
+            .path()
+            .map_or_else(|| self.unsaved_document_name(), file_name);
         let modified = if self.document.is_modified() { "*" } else { "" };
         format!("{name}{modified}")
     }
@@ -456,6 +491,12 @@ mod tests {
         assert_eq!(kind(FileAction::Save), DocumentCommandKind::SaveModel);
         assert_eq!(kind(FileAction::SaveAs), DocumentCommandKind::SaveModel);
         assert_eq!(kind(FileAction::Load), DocumentCommandKind::NoAccess);
+        // STEP から新しい空間モデルを作るのは、読み終えてから入れ替える
+        assert_eq!(kind(FileAction::NewFromStep), DocumentCommandKind::NoAccess);
+        assert_eq!(
+            kind(FileAction::NewFromStepPath(PathBuf::from("a.step"))),
+            DocumentCommandKind::ReplaceModelInBackground
+        );
         assert_eq!(kind(FileAction::Exit), DocumentCommandKind::Exit);
         // STEP は別のスレッドで読み、ほかの形状ファイルはその場で読む（拡張子の大文字と小文字は区別しない）
         for step in ["a.step", "a.STP"] {

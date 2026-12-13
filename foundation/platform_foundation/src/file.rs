@@ -69,9 +69,15 @@ fn write_synced<E: From<io::Error>>(
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     rename_with_retry(
         || std::fs::rename(from, to),
-        |error| platform::is_transient_refusal(error) && !refused_for_good(to),
+        |error| worth_retrying(error, to),
         std::thread::sleep,
     )
+}
+
+/// 名前の変更の先 `to` で断られた誤り `error` を、試し直すか（一時的な拒否で、`to` が試し直しても置き換えられない
+/// ものでない）
+fn worth_retrying(error: &io::Error, to: &Path) -> bool {
+    platform::is_transient_refusal(error) && !refused_for_good(to)
 }
 
 /// 名前の変更の先 `to` が、試し直しても置き換えられないもの（すでにあるフォルダ・読み取り専用のファイル）か

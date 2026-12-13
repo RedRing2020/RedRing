@@ -1,7 +1,7 @@
 //! AppState の、別のスレッドで行う形状の読み込み（STEP）を扱うモジュール。
 //!
 //! 読み込みは、終わるまで実行中のまま残るコマンドとして始める。毎フレーム、進み具合を画面の下の行に出し、終わって
-//! いれば、結果を文書に反映してコマンドを終える。
+//! いれば、結果を文書に反映してコマンドを終える。新規読み込みでは、新しい文書に加え、今の文書と入れ替える。
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -9,6 +9,7 @@ use std::time::Instant;
 use viewmodel::document_command::CommandId;
 use viewmodel::failure_message_mapper::product_shape_failure_message;
 use viewmodel::message_catalog::UiMessage;
+use viewmodel::space_model_document::SpaceModelDocument;
 use viewmodel::step_reading::{StepReading, StepReadingOutcome};
 
 use super::AppState;
@@ -23,6 +24,8 @@ pub(super) struct RunningShapeImport {
     reading: StepReading,
     path: PathBuf,
     started: Instant,
+    /// 新規読み込みの新しい文書（読めた形状を加えて、今の文書と入れ替える。今の文書に加えるときは `None`）
+    new_document: Option<SpaceModelDocument>,
 }
 
 impl AppState {
@@ -34,7 +37,35 @@ impl AppState {
             reading,
             path,
             started: Instant::now(),
+            new_document: None,
         });
+    }
+
+    /// STEP ファイル `path` から新しい空間モデルを作る読み込みを、コマンド `command` の処理として、別のスレッドで
+    /// 始める（新しい文書は、既定のモデルの許容誤差で作り、名前は STEP のファイルの名前にする）
+    pub(super) fn start_new_model_import(&mut self, command: CommandId, path: PathBuf) {
+        let mut document = super::machining_conditions::with_default_names(
+            self.ui_locale,
+            SpaceModelDocument::new,
+        );
+        if let Some(stem) = path.file_stem() {
+            document.set_unsaved_name(stem.to_string_lossy().into_owned());
+        }
+        let reading = document.start_step_reading(&path);
+        self.shape_import = Some(RunningShapeImport {
+            command,
+            reading,
+            path,
+            started: Instant::now(),
+            new_document: Some(document),
+        });
+    }
+
+    /// 新規読み込みで、今の文書を入れ替えようとしているか（その間に今の文書を変えても、入れ替えで捨てる）
+    pub(super) fn new_model_import_running(&self) -> bool {
+        self.shape_import
+            .as_ref()
+            .is_some_and(|import| import.new_document.is_some())
     }
 
     /// 別のスレッドの形状の読み込みが終わっていれば、結果を文書に反映して、コマンドを終える（取り消した・読めなかった
@@ -47,7 +78,7 @@ impl AppState {
         else {
             return;
         };
-        let Some(import) = self.shape_import.take() else {
+        let Some(mut import) = self.shape_import.take() else {
             return;
         };
         self.commands.finish(import.command);
@@ -58,7 +89,8 @@ impl AppState {
             StepReadingOutcome::Read(shapes) if !cancel_requested => {
                 // 読む時間と、反映して製品形状を表示する時間を分けて出す
                 let shown = Instant::now();
-                let report = match self.document.add_step_shapes(shapes) {
+                let document = import.new_document.as_mut().unwrap_or(&mut self.document);
+                let report = match document.add_step_shapes(shapes) {
                     Ok(report) => report,
                     Err(error) => {
                         self.report_shape_import_failure(
@@ -71,7 +103,7 @@ impl AppState {
                         return;
                     }
                 };
-                self.show_imported_shapes(Notice::StepImported {
+                let notice = Notice::StepImported {
                     file,
                     shapes: report.shells,
                     issues: StepImportIssues {
@@ -82,9 +114,19 @@ impl AppState {
                             .coarse_tolerance
                             .map(|coarse| (coarse.file, coarse.model)),
                     },
-                });
+                };
+                let new_model = import.new_document.is_some();
+                match import.new_document.take() {
+                    // 新規読み込みは、読めたときだけ、今の文書と入れ替える（入れ替えで、製品形状を描き直す）
+                    Some(document) => {
+                        self.replace_document(document);
+                        self.set_notice(notice);
+                    }
+                    None => self.show_imported_shapes(notice),
+                }
                 tracing::info!(
                     path = %import.path.display(),
+                    new_model,
                     elapsed_ms,
                     display_ms = millis_since(shown),
                     bytes = file_bytes(&import.path),

@@ -94,6 +94,8 @@ pub struct SpaceModelDocument {
     operation: MachiningOperationId,
     /// 開いた・保存したモデルファイル（まだなければ `None`）
     path: Option<PathBuf>,
+    /// まだ保存していない文書の名前（なければ `None`。保存すると、保存したファイルの名前になる）
+    unsaved_name: Option<String>,
     /// 保存していない変更があるか
     modified: bool,
     display: ProductShapeDisplaySettings,
@@ -156,6 +158,7 @@ impl SpaceModelDocument {
             sequence,
             operation,
             path,
+            unsaved_name: None,
             modified: false,
             display: ProductShapeDisplaySettings::default(),
         };
@@ -180,6 +183,19 @@ impl SpaceModelDocument {
     /// 開いた・保存したモデルファイル
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// まだ保存していない文書の名前（保存した・開いた文書と、名前を付けていない文書は `None`）
+    pub fn unsaved_name(&self) -> Option<&str> {
+        match self.path {
+            Some(_) => None,
+            None => self.unsaved_name.as_deref(),
+        }
+    }
+
+    /// まだ保存していない文書の名前を `name` にする（保存すると、保存したファイルの名前になる）
+    pub fn set_unsaved_name(&mut self, name: String) {
+        self.unsaved_name = Some(name);
     }
 
     /// 保存していない変更があるか
@@ -207,6 +223,7 @@ impl SpaceModelDocument {
         };
         save_space_model(path, &self.model, &info)?;
         self.path = Some(path.to_path_buf());
+        self.unsaved_name = None;
         self.modified = false;
         Ok(())
     }
