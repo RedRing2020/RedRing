@@ -20,6 +20,7 @@ pub enum FileMenuItem {
     Open,
     Save,
     SaveAs,
+    NewFromStep,
     Load,
     Exit,
 }
@@ -35,6 +36,7 @@ const FILE_MENU: &[Option<(FileMenuItem, &str, Option<&str>)>] = &[
         Some("Ctrl+Shift+S"),
     )),
     None,
+    Some((FileMenuItem::NewFromStep, "menu.file.new_from_step", None)),
     Some((FileMenuItem::Load, "menu.file.load", None)),
     None,
     Some((FileMenuItem::Exit, "menu.file.exit", None)),

@@ -29,6 +29,7 @@ impl AppState {
                 FileMenuItem::Open => FileAction::Open,
                 FileMenuItem::Save => FileAction::Save,
                 FileMenuItem::SaveAs => FileAction::SaveAs,
+                FileMenuItem::NewFromStep => FileAction::NewFromStep,
                 FileMenuItem::Load => FileAction::Load,
                 FileMenuItem::Exit => FileAction::Exit,
             });

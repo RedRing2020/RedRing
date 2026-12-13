@@ -25,6 +25,8 @@ pub(super) enum FileDialogPurpose {
     SaveModelAs { then: Option<FileAction> },
     /// 形状ファイルを今の空間モデルに加える
     LoadShape,
+    /// STEP ファイルから新しい空間モデルを作る
+    NewModelFromStep,
     /// ツールライブラリを新しく作る（`source` があれば、その番号のライブラリを複写する）
     NewToolLibrary { source: Option<usize> },
     /// ツールライブラリのファイルを一覧に足す
@@ -104,6 +106,11 @@ impl AppState {
             FileDialogPurpose::LoadShape => {
                 if let Some(path) = paths.first() {
                     self.request_file_action(FileAction::LoadPath(path.clone()));
+                }
+            }
+            FileDialogPurpose::NewModelFromStep => {
+                if let Some(path) = paths.first() {
+                    self.request_file_action(FileAction::NewFromStepPath(path.clone()));
                 }
             }
             FileDialogPurpose::NewToolLibrary { source } => {

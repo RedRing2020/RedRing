@@ -505,3 +505,17 @@ fn hiding_a_product_tree_row_hides_its_shapes_keeps_the_target_and_is_saved() {
     assert!(opened.set_tree_item_visible(&item, true));
     assert_eq!(opened.visible_meshes().placements.len(), 1);
 }
+
+#[test]
+fn an_unsaved_name_is_used_until_the_document_is_saved() {
+    let mut document = SpaceModelDocument::new(NAMES);
+    assert_eq!(document.unsaved_name(), None);
+    document.set_unsaved_name("bracket".to_string());
+    assert_eq!(document.unsaved_name(), Some("bracket"));
+    // 保存すると、保存したファイルの名前になる
+    let dir = tempfile::tempdir().unwrap();
+    document
+        .save_as(&dir.path().join("saved.rrm"), "test")
+        .unwrap();
+    assert_eq!(document.unsaved_name(), None);
+}

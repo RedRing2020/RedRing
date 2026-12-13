@@ -141,9 +141,10 @@ impl AppState {
         }
     }
 
-    /// 製品構造の行の表示・非表示を変えられるか（モデルファイルを開いている間は変えられない）
+    /// 製品構造の行の表示・非表示を変えられるか（モデルファイルを開いている間・新規読み込みの間は、開き終える・読み
+    /// 終えると今の文書を入れ替えるため、変えられない）
     pub(super) fn product_tree_editable(&self) -> bool {
-        self.model_open.is_none()
+        self.model_open.is_none() && !self.new_model_import_running()
     }
 
     /// 製品構造のウィンドウを開いていて、木の行を作っていなければ作る
@@ -168,8 +169,7 @@ impl AppState {
         let Some((item, visible)) = request else {
             return;
         };
-        // モデルファイルを開いている間は、開き終えると今の文書を入れ替えるため、変えない
-        if self.model_open.is_some() || !self.document.set_tree_item_visible(&item, visible) {
+        if !self.product_tree_editable() || !self.document.set_tree_item_visible(&item, visible) {
             return;
         }
         self.product_tree_rows = None;
