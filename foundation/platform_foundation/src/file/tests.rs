@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{RENAME_WAITS_MS, rename, rename_with_retry, replace_file};
+use super::{RENAME_WAITS_MS, refused_for_good, rename, rename_with_retry, replace_file};
 
 /// 試験ごとの空のフォルダ（一時のフォルダの下）
 struct Folder(PathBuf);
@@ -86,13 +86,13 @@ fn a_failed_write_keeps_the_old_file_and_removes_the_temporary_file() {
 #[test]
 fn a_failed_replace_keeps_the_target_and_removes_the_temporary_file_at_once() {
     let folder = Folder::new("failed-replace");
-    // フォルダの名前のところは、ファイルで置き換えられない（試し直しても通らないため、待たない）
+    // フォルダの名前のところは、ファイルで置き換えられない（試し直しても通らないため、待たない。待たないことは、
+    // かかった時間ではなく、試し直さないと見分けることで確かめる）
     let (path, temporary) = (folder.join("a"), folder.join("a.tmp"));
     std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("inside"), b"kept").unwrap();
-    let started = std::time::Instant::now();
+    assert!(refused_for_good(&path));
     assert!(replace(&path, &temporary, b"new").is_err());
-    assert!(started.elapsed() < Duration::from_millis(500));
     assert_eq!(std::fs::read(path.join("inside")).unwrap(), b"kept");
     assert_eq!(folder.names(), ["a"]);
 }
@@ -189,7 +189,7 @@ mod windows {
     use std::os::windows::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
 
-    use super::{Folder, replace};
+    use super::{Folder, refused_for_good, replace};
 
     #[test]
     fn a_reader_holding_the_target_for_a_while_delays_the_replace_without_failing_it() {
@@ -222,17 +222,14 @@ mod windows {
         let mut permissions = std::fs::metadata(&path).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&path, permissions.clone()).unwrap();
-        let started = Instant::now();
+        // 試し直しても通らないため、待たない（かかった時間ではなく、試し直さないと見分けることで確かめる）
+        let refused = refused_for_good(&path);
         let result = replace(&path, &temporary, b"new");
-        let elapsed = started.elapsed();
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
+        assert!(refused);
         assert!(result.is_err());
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "not retried: {elapsed:?}"
-        );
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert_eq!(folder.names(), ["a.json"]);
     }
