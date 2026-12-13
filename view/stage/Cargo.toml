@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-wgpu = "30.0.0"
+wgpu = "31.0.1"
 render = { path = "../render" }
 bytemuck = "1.23.2"
 tracing = "0.1"

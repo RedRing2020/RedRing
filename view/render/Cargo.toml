@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 winit = "0.30.13"
-wgpu = "30.0.0"
+wgpu = "31.0.1"
 tracing = "0.1"
 bytemuck = "1.23.2"
 pollster.workspace = true
