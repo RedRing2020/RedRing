@@ -93,6 +93,14 @@ const HELP_TEMPLATE_JA: &[(&str, &str)] = &[
         "STEP ファイルを読み込みました: {file}（形状 {shapes} 個。{issues}。理由はログを確認してください）",
     ),
     (
+        "notice.step_tolerance_matched",
+        "{imported}。モデルの許容誤差を、ファイルの許容誤差に合わせて {value} mm にしました",
+    ),
+    (
+        "confirm.step_tolerance",
+        "ファイルの許容誤差 {file} mm は、モデルの許容誤差 {model} mm より大きいです。モデルの許容誤差をファイルに合わせて {file} mm にしますか？",
+    ),
+    (
         "notice.step_issue.skipped_elements",
         "読めなかった要素 {count} 個",
     ),
@@ -307,6 +315,14 @@ const HELP_TEMPLATE_EN: &[(&str, &str)] = &[
     (
         "notice.step_imported_with_issues",
         "Loaded the STEP file: {file} ({shapes} shapes; {issues}; see the log for the reasons)",
+    ),
+    (
+        "notice.step_tolerance_matched",
+        "{imported}. Set the model tolerance to the file tolerance {value} mm",
+    ),
+    (
+        "confirm.step_tolerance",
+        "The file tolerance {file} mm is larger than the model tolerance {model} mm. Do you want to set the model tolerance to the file tolerance {file} mm?",
     ),
     (
         "notice.step_issue.skipped_elements",

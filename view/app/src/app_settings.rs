@@ -1,4 +1,4 @@
-//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧）を、利用者ごとのフォルダの JSON のファイルに保存する。
+//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧・STEP の読み込みでのモデルの許容誤差の決め方）を、利用者ごとのフォルダの JSON のファイルに保存する。
 //!
 //! 置き場所は、Windows では `%APPDATA%\RedRing\settings.json`、ほかの OS では `$XDG_CONFIG_HOME/RedRing/settings.json`
 //! （ない場合は `~/.config/RedRing/settings.json`）。知らない項目は、書くときにそのまま残す（後の版の設定を消さない）。
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use viewmodel::message_catalog::UiLocale;
+use viewmodel::step_reading::StepToleranceMatching;
 
 /// 設定のフォルダの名前
 const SETTINGS_DIR_NAME: &str = "RedRing";
@@ -26,6 +27,9 @@ pub(crate) struct AppSettings {
     /// 使うツールライブラリのファイルの場所（一覧の順）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_libraries: Vec<PathBuf>,
+    /// 形状のないモデルに STEP を読むときの、モデルの許容誤差の決め方（`match`・`ask`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step_tolerance: Option<String>,
     /// この版の知らない項目（書くときにそのまま残す）
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -55,6 +59,22 @@ impl AppSettings {
 
     pub(crate) fn set_tool_libraries(&mut self, paths: Vec<PathBuf>) {
         self.tool_libraries = paths;
+    }
+
+    /// 形状のないモデルに STEP を読むときの、モデルの許容誤差の決め方（ない・知らない値のときは、合わせる）
+    pub(crate) fn step_tolerance_matching(&self) -> StepToleranceMatching {
+        match self.step_tolerance.as_deref() {
+            Some("ask") => StepToleranceMatching::Ask,
+            _ => StepToleranceMatching::Match,
+        }
+    }
+
+    pub(crate) fn set_step_tolerance_matching(&mut self, matching: StepToleranceMatching) {
+        let code = match matching {
+            StepToleranceMatching::Match => "match",
+            StepToleranceMatching::Ask => "ask",
+        };
+        self.step_tolerance = Some(code.to_string());
     }
 }
 
@@ -153,6 +173,29 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(saved.get("tool_libraries").is_none());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_saved_way_of_deciding_the_step_tolerance_is_read_back() {
+        let path = temp_settings_path("step_tolerance");
+        let mut settings = AppSettings::default();
+        // 既定は、合わせる
+        assert_eq!(
+            settings.step_tolerance_matching(),
+            StepToleranceMatching::Match
+        );
+        settings.set_step_tolerance_matching(StepToleranceMatching::Ask);
+        save_settings(&path, &settings).unwrap();
+        assert_eq!(
+            load_settings(&path).unwrap().step_tolerance_matching(),
+            StepToleranceMatching::Ask
+        );
+        let unknown: AppSettings = serde_json::from_str(r#"{"step_tolerance":"later"}"#).unwrap();
+        assert_eq!(
+            unknown.step_tolerance_matching(),
+            StepToleranceMatching::Match
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

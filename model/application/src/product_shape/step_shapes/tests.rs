@@ -28,6 +28,16 @@ fn temporary_step(bytes: &[u8]) -> PathBuf {
     path
 }
 
+/// STEP ファイル `path` を、モデルの許容誤差 `model_tolerance` で終わりまで読む
+fn read_step_file(
+    path: &Path,
+    model_tolerance: ModelTolerance,
+    context: &TaskContext<StepImportProgress>,
+) -> Result<StepShapes, TaskFailure<ProductShapeError>> {
+    let contents = read_step_contents(path, context)?;
+    build_step_shapes(contents, model_tolerance, context)
+}
+
 /// STEP のバイト列 `bytes` を、今のスレッドで終わりまで読んだ形状と、最後に知らせた進み具合
 fn read(bytes: &[u8]) -> (StepShapes, Option<StepImportProgress>) {
     let path = temporary_step(bytes);
@@ -119,10 +129,48 @@ fn read_shapes_are_added_as_one_definition_shell_placed_by_each_occurrence() {
 }
 
 #[test]
+fn the_file_tolerance_is_known_before_the_shapes_are_built_with_the_chosen_tolerance() {
+    let path = temporary_step(&step(
+        &PART.replace("LENGTH_MEASURE(1.E-07)", "LENGTH_MEASURE(0.005)"),
+    ));
+    let mut task = BackgroundTask::run_on_current_thread(|context| {
+        let contents = read_step_contents(&path, context)?;
+        let file = contents.file_tolerance();
+        let shapes = build_step_shapes(contents, ModelTolerance::new(0.005).unwrap(), context)?;
+        Ok::<_, TaskFailure<ProductShapeError>>((file, shapes))
+    });
+    std::fs::remove_file(&path).unwrap();
+
+    let Some(TaskOutcome::Succeeded((file, shapes))) = task.take_outcome() else {
+        panic!("the file is read");
+    };
+    assert_eq!(file, Some(0.005));
+    assert_eq!(
+        shapes.model_tolerance(),
+        ModelTolerance::new(0.005).unwrap()
+    );
+    // ファイルの許容誤差に合わせたモデルの許容誤差では、粗いという結果にならない
+    assert_eq!(shapes.report.coarse_tolerance, None);
+}
+
+#[test]
+fn a_file_without_a_tolerance_has_no_file_tolerance() {
+    let path = temporary_step(&step(
+        &PART.replace(" GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((%4))", ""),
+    ));
+    let mut task = BackgroundTask::run_on_current_thread(|context| {
+        read_step_contents(&path, context).map(|contents| contents.file_tolerance())
+    });
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(task.take_outcome(), Some(TaskOutcome::Succeeded(None)));
+}
+
+#[test]
 fn a_missing_file_fails_without_shapes() {
     let path = std::env::temp_dir().join("redring_step_shapes_missing.step");
     let mut task = BackgroundTask::run_on_current_thread(|context| {
-        read_step_file(&path, ModelTolerance::DEFAULT, context).map(|_| ())
+        read_step_contents(&path, context).map(|_| ())
     });
 
     let Some(TaskOutcome::Failed(ProductShapeError::StepFile { kind, .. })) = task.take_outcome()
@@ -212,6 +260,7 @@ fn display_meshes_are_built_from_several_threads_without_repeating_a_brep() {
             root_shells,
         },
         StepImportReport::default(),
+        ModelTolerance::DEFAULT,
     );
     let work = shapes.display_mesh_work(CHORD_TOLERANCE);
     assert_eq!(work.brep_count(), breps.len());
@@ -243,4 +292,49 @@ fn display_meshes_are_built_from_several_threads_without_repeating_a_brep() {
         assert!(meshes.get(CHORD_TOLERANCE.to_bits()).is_some());
         assert!(meshes.building.is_empty());
     }
+}
+
+/// 部品（`PART`）を、モデルの許容誤差 `value`（mm）で読んだ形状
+fn part_built_with(value: f64) -> StepShapes {
+    let path = temporary_step(&step(PART));
+    let mut task = BackgroundTask::run_on_current_thread(|context| {
+        read_step_file(&path, ModelTolerance::new(value).unwrap(), context)
+    });
+    std::fs::remove_file(&path).unwrap();
+    match task.take_outcome() {
+        Some(TaskOutcome::Succeeded(shapes)) => shapes,
+        _ => panic!("the file is read"),
+    }
+}
+
+#[test]
+fn a_model_without_shapes_takes_the_tolerance_the_shapes_were_built_with() {
+    let mut model = crate::space_model_file::SpaceModel::new(
+        ModelTolerance::DEFAULT,
+        ProductShapeStore::new(),
+        crate::machining_sequence::MachiningSequenceStore::new(),
+    );
+
+    model.add_step_shapes(part_built_with(0.005)).unwrap();
+
+    assert_eq!(model.tolerance(), ModelTolerance::new(0.005).unwrap());
+}
+
+#[test]
+fn a_model_with_shapes_keeps_its_tolerance() {
+    let mut model = crate::space_model_file::SpaceModel::new(
+        ModelTolerance::DEFAULT,
+        ProductShapeStore::new(),
+        crate::machining_sequence::MachiningSequenceStore::new(),
+    );
+    model
+        .add_step_shapes(part_built_with(ModelTolerance::DEFAULT.value()))
+        .unwrap();
+    let shells = model.shapes.shells().len();
+
+    let error = model.add_step_shapes(part_built_with(0.005)).unwrap_err();
+
+    assert_eq!(error, ProductShapeError::ModelToleranceMismatch);
+    assert_eq!(model.tolerance(), ModelTolerance::DEFAULT);
+    assert_eq!(model.shapes.shells().len(), shells);
 }

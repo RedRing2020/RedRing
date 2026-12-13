@@ -9,6 +9,7 @@ use egui::{
 };
 use viewmodel::cam_sim_visualization_converter::ToolWireframeVisualizationSettings;
 use viewmodel::message_catalog::UiLocale;
+use viewmodel::step_reading::StepToleranceMatching;
 use viewmodel::toolpath_converter::{
     DisplayCurveDiscretizationSettings, ToolPathVisualizationSettings,
 };
@@ -19,6 +20,7 @@ pub enum SettingsPanelTab {
     #[default]
     Display,
     Tool,
+    File,
     Debug,
 }
 
@@ -69,6 +71,8 @@ pub struct SettingsPanelUiState {
     pub snapshot_shaded_colors: SnapshotShadedColorSettings,
     pub tool_wireframe_settings: ToolWireframeVisualizationSettings,
     pub toolpath_settings: ToolPathVisualizationSettings,
+    /// 形状のないモデルに STEP を読むときの、モデルの許容誤差の決め方
+    pub step_tolerance_matching: StepToleranceMatching,
     /// コマ送り（k キー・j キー）で経路に沿って移る距離（mm）
     pub frame_step_distance_mm: f64,
     /// コマ送りの移動量の初期値（取り込んでいなければ `None`）
@@ -158,6 +162,7 @@ impl SettingsPanelUiState {
                     .show(ui, |ui| {
                         let display_tab_label = self.text("settings.tab.display");
                         let tool_tab_label = self.text("settings.tab.tool");
+                        let file_tab_label = self.text("settings.tab.file");
                         let debug_tab_label = self.text("settings.tab.debug");
 
                         ui.label(self.text("settings.intro"));
@@ -176,6 +181,11 @@ impl SettingsPanelUiState {
                             );
                             ui.selectable_value(
                                 &mut self.active_tab,
+                                SettingsPanelTab::File,
+                                file_tab_label,
+                            );
+                            ui.selectable_value(
+                                &mut self.active_tab,
                                 SettingsPanelTab::Debug,
                                 debug_tab_label,
                             );
@@ -185,6 +195,7 @@ impl SettingsPanelUiState {
                         match self.active_tab {
                             SettingsPanelTab::Display => self.show_display_tab(ui),
                             SettingsPanelTab::Tool => self.show_tool_tab(ui),
+                            SettingsPanelTab::File => self.show_file_tab(ui),
                             SettingsPanelTab::Debug => self.show_debug_tab(ui),
                         }
 
@@ -353,6 +364,27 @@ impl SettingsPanelUiState {
                         ui.color_edit_button_rgba_unmultiplied(color);
                         ui.label(label);
                     });
+                }
+            });
+    }
+
+    fn show_file_tab(&mut self, ui: &mut egui::Ui) {
+        let choices = [
+            (
+                StepToleranceMatching::Match,
+                self.text("settings.step_tolerance.match"),
+            ),
+            (
+                StepToleranceMatching::Ask,
+                self.text("settings.step_tolerance.ask"),
+            ),
+        ];
+        CollapsingHeader::new(self.text("settings.header.step_import"))
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(self.text("settings.step_tolerance.intro"));
+                for (matching, label) in choices {
+                    ui.radio_value(&mut self.step_tolerance_matching, matching, label);
                 }
             });
     }

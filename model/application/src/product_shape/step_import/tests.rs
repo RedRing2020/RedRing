@@ -4,6 +4,17 @@ mod broken_files;
 mod conformance;
 mod large_files;
 
+/// STEP のバイト列 `bytes`（ファイルの名前 `file_name`）を、モデルの許容誤差 `model_tolerance` で終わりまで読む
+fn read_step(
+    bytes: &[u8],
+    file_name: &str,
+    model_tolerance: ModelTolerance,
+    progress: &mut ReportProgress<'_>,
+) -> Result<(ImportedShapes, StepImportReport), TaskFailure<StepImportError>> {
+    let contents = read_contents(bytes, progress)?;
+    build_shapes(contents, file_name, model_tolerance, progress)
+}
+
 /// STEP のバイト列を、進み具合を見ずに終わりまで読む
 fn read_shells(
     bytes: &[u8],

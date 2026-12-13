@@ -63,7 +63,7 @@ pub use step_import::{
     StepImportProgress, StepImportReport, StepImportStage,
 };
 /// STEP の読み込みの読む処理と、読んだ形状
-pub use step_shapes::{StepShapes, read_step_file};
+pub use step_shapes::{StepFileContents, StepShapes, build_step_shapes, read_step_contents};
 
 /// 面の形状
 #[derive(Debug, Clone)]
@@ -708,6 +708,8 @@ pub enum ProductShapeError {
     Step(StepImportError),
     /// 製品構造にない出現の道筋
     UnknownOccurrencePath,
+    /// 読んだ STEP の形状を作ったときの許容誤差が、形状のあるモデルの許容誤差と違う（読み込みの間に形状が加わった）
+    ModelToleranceMismatch,
 }
 
 impl fmt::Display for ProductShapeError {
@@ -730,6 +732,9 @@ impl fmt::Display for ProductShapeError {
             Self::StepFile { reason, .. } => write!(f, "failed to read the STEP file: {reason}"),
             Self::Step(error) => write!(f, "failed to load STEP: {error}"),
             Self::UnknownOccurrencePath => f.write_str("unknown occurrence path"),
+            Self::ModelToleranceMismatch => f.write_str(
+                "the shapes were built with a tolerance other than that of the model with shapes",
+            ),
         }
     }
 }
@@ -1179,6 +1184,11 @@ impl ProductShapeStore {
     /// 保持している面単体のエンティティ（加えた順）
     pub fn entities(&self) -> &[ProductFaceEntity] {
         &self.entities
+    }
+
+    /// 形状（面単体のエンティティ・シェル）を 1 つも持っていないか
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty() && self.shells.is_empty()
     }
 
     /// 保持しているシェルのエンティティ（加えた順。ルートの形状のシェルと定義のシェル）

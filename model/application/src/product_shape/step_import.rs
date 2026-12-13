@@ -15,7 +15,7 @@ use std::sync::Arc;
 use geo_contracts::{NurbsCurve3DProperties, NurbsSurface3DProperties, ToleranceSettings};
 use geo_entity::Metadata;
 use geo_shapes::{CurveRef, SurfaceRef};
-use geo_step::geometry::{PlacementError, rigid_transformation};
+use geo_step::geometry::{Geometries, PlacementError, rigid_transformation};
 use geo_step::record::Records;
 use geo_step::syntax::{Limits, SyntaxError, SyntaxErrorKind};
 use geo_step::topology::{BuildError, Built, Correction, ImportToleranceSettings, Topologies};
@@ -232,22 +232,36 @@ pub(crate) struct ImportedShapes {
 /// 進み具合を受け取り、続けるか止めるかを返す閉包
 pub(crate) type ReportProgress<'a> = dyn FnMut(StepImportProgress) -> ControlFlow<()> + 'a;
 
-/// STEP のバイト列 `bytes`（ファイルの名前 `file_name`）を、モデルの許容誤差 `model_tolerance` で読み、部品の定義と
-/// 出現、そのシェルにする（B-rep の全体の許容誤差を、モデルの許容誤差にする）
+/// 段 1〜3 まで読んだ STEP（幾何と位相の記録と、曲線・曲面。B-rep はまだ作らない）
+pub(crate) struct StepContents {
+    records: Records,
+    geometries: Geometries,
+}
+
+impl StepContents {
+    /// ファイルの許容誤差（mm）。立体・シェルを載せた表現の文脈の許容誤差の最大（なければ `None`）
+    pub(crate) fn file_tolerance(&self) -> Option<f64> {
+        self.records
+            .representations
+            .values()
+            .filter_map(|representation| self.records.contexts.get(&representation.context))
+            .filter_map(|context| context.uncertainty_mm)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .reduce(f64::max)
+    }
+}
+
+/// STEP のバイト列 `bytes` を、段 1〜3（構文・記録・曲線と曲面）まで読む
 ///
-/// 段の初めと、段の中の区切り（エンティティ 4,096 個ごと。B-rep を作る段は、表現の要素ごと）で、`progress` に
-/// 進み具合を知らせる。
+/// 段の初めと、段の中の区切り（エンティティ 4,096 個ごと）で、`progress` に進み具合を知らせる。
 ///
 /// # Errors
 ///
-/// 構文の誤り、上限を超える、形状が 1 つも読めない場合。`progress` が止めると返した場合
-/// （[`TaskFailure::Cancelled`]）。
-pub(crate) fn read_step(
+/// 構文の誤り、構文の段の上限を超える場合。`progress` が止めると返した場合（[`TaskFailure::Cancelled`]）。
+pub(crate) fn read_contents(
     bytes: &[u8],
-    file_name: &str,
-    model_tolerance: ModelTolerance,
     progress: &mut ReportProgress<'_>,
-) -> Result<(ImportedShapes, StepImportReport), TaskFailure<StepImportError>> {
+) -> Result<StepContents, TaskFailure<StepImportError>> {
     let mut report_stage = |stage: StepImportStage, done: usize, total: usize| {
         progress(StepImportProgress::in_stage(stage, done, total))
     };
@@ -280,6 +294,34 @@ pub(crate) fn read_step(
         report_stage(StepImportStage::Geometry, done, total)
     })
     .map_err(|geo_step::Cancelled| TaskFailure::Cancelled)?;
+    Ok(StepContents {
+        records,
+        geometries,
+    })
+}
+
+/// 段 1〜3 まで読んだ STEP `contents`（ファイルの名前 `file_name`）から、モデルの許容誤差 `model_tolerance` で
+/// B-rep を作り、部品の定義と出現、そのシェルにする（B-rep の全体の許容誤差を、モデルの許容誤差にする）
+///
+/// 段の初めと、B-rep を作る段の表現の要素ごとに、`progress` に進み具合を知らせる。
+///
+/// # Errors
+///
+/// 上限を超える、形状が 1 つも読めない場合。`progress` が止めると返した場合（[`TaskFailure::Cancelled`]）。
+pub(crate) fn build_shapes(
+    contents: StepContents,
+    file_name: &str,
+    model_tolerance: ModelTolerance,
+    progress: &mut ReportProgress<'_>,
+) -> Result<(ImportedShapes, StepImportReport), TaskFailure<StepImportError>> {
+    let mut report_stage = |stage: StepImportStage, done: usize, total: usize| {
+        progress(StepImportProgress::in_stage(stage, done, total))
+    };
+    let StepContents {
+        records,
+        geometries,
+    } = contents;
+    let tolerances = ToleranceSettings::<f64>::standard();
 
     begin(&mut report_stage, StepImportStage::Topology)?;
     let topologies = geo_step::topology::build(

@@ -28,7 +28,10 @@ use crate::machining_sequence::{
     MachiningSequenceRestoreError, MachiningSequenceStore,
 };
 use crate::model_tolerance::ModelTolerance;
-use crate::product_shape::{ProductShapeRestoreError, ProductShapeStore, ProductStructureRecord};
+use crate::product_shape::{
+    ProductShapeError, ProductShapeRestoreError, ProductShapeStore, ProductStructureRecord,
+    StepImportReport, StepShapes,
+};
 
 /// 読み込むモデルファイルの大きさの上限（バイト）
 pub const MAX_SPACE_MODEL_FILE_BYTES: u64 = 2 << 30;
@@ -103,7 +106,7 @@ struct PreservedSection {
 #[derive(Debug)]
 pub struct SpaceModel {
     pub id: SpaceModelId,
-    /// モデルの許容誤差（作るときに決め、あとからは変えない）
+    /// モデルの許容誤差（作るときに決める。形状を持たない間だけ、STEP の読み込みで決め直せる）
     tolerance: ModelTolerance,
     pub shapes: ProductShapeStore,
     pub sequences: MachiningSequenceStore,
@@ -118,6 +121,28 @@ impl SpaceModel {
     /// モデルの許容誤差
     pub fn tolerance(&self) -> ModelTolerance {
         self.tolerance
+    }
+
+    /// 読んだ STEP の形状 `shapes` を製品形状に加え、読み込みの結果を返す
+    ///
+    /// 形状を持たないモデルでは、モデルの許容誤差を、形状を作ったときの許容誤差に決め直す（形状を加えられたとき
+    /// だけ）。
+    ///
+    /// # Errors
+    ///
+    /// 形状を持つモデルで、形状を作ったときの許容誤差がモデルの許容誤差と違う場合
+    /// （[`ProductShapeError::ModelToleranceMismatch`]）。加えた後の製品形状が上限を超える場合（何も加えない）。
+    pub fn add_step_shapes(
+        &mut self,
+        shapes: StepShapes,
+    ) -> Result<StepImportReport, ProductShapeError> {
+        let tolerance = shapes.model_tolerance();
+        if tolerance != self.tolerance && !self.shapes.is_empty() {
+            return Err(ProductShapeError::ModelToleranceMismatch);
+        }
+        let report = self.shapes.add_step_shapes(shapes)?;
+        self.tolerance = tolerance;
+        Ok(report)
     }
 
     /// 加工手順 `sequence` から加工工程 `operation` を除き、その工程の取り込んだ CL も除く
