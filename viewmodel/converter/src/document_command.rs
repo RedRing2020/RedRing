@@ -31,8 +31,6 @@ pub enum DocumentCommandKind {
     ReplaceModelInBackground,
     /// モデルファイルに保存する
     SaveModel,
-    /// 形状ファイルを、その場で読み込んで製品形状に加える
-    ImportShape,
     /// 形状ファイルを、別のスレッドで読み込み、終わったら製品形状に加える
     ImportShapeInBackground,
     /// 空間モデルに触らない（ファイルを選ぶ画面を開くなど）
@@ -89,7 +87,6 @@ impl DocumentCommandKind {
                 when_blocked: WhenBlocked::Wait,
                 cancellable: true,
             },
-            Self::ImportShape => synchronous(import_shape, WhenBlocked::Wait),
             Self::ImportShapeInBackground => CommandDeclaration {
                 execution: Execution::Asynchronous,
                 touches: import_shape,
@@ -118,8 +115,7 @@ pub type DocumentCommandScheduler<C> = CommandScheduler<DocumentTarget, C>;
 #[cfg(test)]
 mod tests {
     use super::DocumentCommandKind::{
-        Exit, ImportShape, ImportShapeInBackground, NoAccess, ReplaceModel,
-        ReplaceModelInBackground, SaveModel,
+        Exit, ImportShapeInBackground, NoAccess, ReplaceModel, ReplaceModelInBackground, SaveModel,
     };
     use super::*;
 
@@ -148,7 +144,6 @@ mod tests {
             ReplaceModel,
             ReplaceModelInBackground,
             SaveModel,
-            ImportShape,
             ImportShapeInBackground,
             NoAccess,
             Exit,
@@ -175,22 +170,19 @@ mod tests {
         let mut scheduler = DocumentCommandScheduler::default();
         let import = start(&mut scheduler, ImportShapeInBackground);
 
-        for kind in [ImportShape, ImportShapeInBackground, ReplaceModel] {
+        for kind in [ImportShapeInBackground, ReplaceModel] {
             assert_eq!(submit(&mut scheduler, kind), Submission::Queued, "{kind:?}");
         }
         // 待つだけのコマンドは、読み込みを取り消さない
         assert!(scheduler.take_cancel_requests().is_empty());
 
-        // 読み込みが終わると、待たせた順に始まる（その場で終わるコマンドは、下ろしてから次を受け取る）
+        // 読み込みが終わると、待たせた順に始まる
         scheduler.finish(import);
-        let first = scheduler.take_ready().unwrap();
-        assert_eq!(first.command, ImportShape);
-        scheduler.finish(first.id);
-        let second = scheduler.take_ready().unwrap();
-        assert_eq!(second.command, ImportShapeInBackground);
+        let next = scheduler.take_ready().unwrap();
+        assert_eq!(next.command, ImportShapeInBackground);
         // 次の読み込みの最中は、入れ替えるコマンドは待ったまま
         assert_eq!(scheduler.take_ready(), None);
-        scheduler.finish(second.id);
+        scheduler.finish(next.id);
         assert_eq!(scheduler.take_ready().unwrap().command, ReplaceModel);
     }
 
@@ -212,7 +204,7 @@ mod tests {
 
     #[test]
     fn only_the_background_commands_stay_running_and_can_be_cancelled() {
-        for kind in [ReplaceModel, SaveModel, ImportShape, NoAccess, Exit] {
+        for kind in [ReplaceModel, SaveModel, NoAccess, Exit] {
             let declaration = kind.declaration();
             assert_eq!(declaration.execution, Execution::Synchronous, "{kind:?}");
             assert!(!declaration.cancellable, "{kind:?}");
@@ -235,7 +227,6 @@ mod tests {
         // 保存・形状の読み込み・入れ替えは、開き終えるまで待つ
         for kind in [
             SaveModel,
-            ImportShape,
             ImportShapeInBackground,
             ReplaceModel,
             ReplaceModelInBackground,

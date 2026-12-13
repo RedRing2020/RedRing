@@ -1,4 +1,4 @@
-//! AppState の、別のスレッドで行う形状の読み込み（STEP）を扱うモジュール。
+//! AppState の、別のスレッドで行う形状の読み込み（STEP・STL）を扱うモジュール。
 //!
 //! 読み込みは、終わるまで実行中のまま残るコマンドとして始める。毎フレーム、進み具合を画面の下の行に出し、終わって
 //! いれば、結果を文書に反映してコマンドを終える。新規読み込みでは、新しい文書に加え、今の文書と入れ替える。
@@ -13,9 +13,10 @@ use viewmodel::failure_message_mapper::product_shape_failure_message;
 use viewmodel::message_catalog::UiMessage;
 use viewmodel::space_model_document::SpaceModelDocument;
 use viewmodel::step_reading::{StepReading, StepReadingOutcome, StepToleranceQuestion};
+use viewmodel::stl_reading::{StlReading, StlReadingOutcome};
 
 use super::AppState;
-use super::model_file::{file_bytes, file_name, millis_since};
+use super::model_file::{file_bytes, file_name, is_step_file, millis_since};
 use crate::help_messages::resolve_help_text;
 use crate::help_ui::{Notice, ProgressLine, StepImportIssues};
 
@@ -23,19 +24,75 @@ use crate::help_ui::{Notice, ProgressLine, StepImportIssues};
 pub(super) struct RunningShapeImport {
     /// 実行中のコマンドの識別子
     command: CommandId,
-    reading: StepReading,
+    reading: ShapeReading,
     path: PathBuf,
     started: Instant,
     /// 新規読み込みの新しい文書（読めた形状を加えて、今の文書と入れ替える。今の文書に加えるときは `None`）
     new_document: Option<SpaceModelDocument>,
 }
 
+/// 形式ごとの、別のスレッドの読み込み
+enum ShapeReading {
+    /// STEP（止めて聞いている間の中身を持ち、大きいので箱に入れる）
+    Step(Box<StepReading>),
+    Stl(StlReading),
+}
+
+/// 形式ごとの、読み込みの結果
+enum ShapeReadingOutcome {
+    Step(StepReadingOutcome),
+    Stl(StlReadingOutcome),
+}
+
+impl ShapeReading {
+    /// 終わっていれば、結果を受け取る（終わっていないとき・受け取った後は `None`）
+    fn take_outcome(&mut self) -> Option<ShapeReadingOutcome> {
+        match self {
+            Self::Step(reading) => reading.take_outcome().map(ShapeReadingOutcome::Step),
+            Self::Stl(reading) => reading.take_outcome().map(ShapeReadingOutcome::Stl),
+        }
+    }
+
+    /// 取り消しを頼む（止まるのを待たない）
+    fn request_cancel(&self) {
+        match self {
+            Self::Step(reading) => reading.request_cancel(),
+            Self::Stl(reading) => reading.request_cancel(),
+        }
+    }
+
+    /// 取り消しを頼んであるか
+    fn is_cancel_requested(&self) -> bool {
+        match self {
+            Self::Step(reading) => reading.is_cancel_requested(),
+            Self::Stl(reading) => reading.is_cancel_requested(),
+        }
+    }
+
+    /// 進み具合の割合（まだ知らせていなければ `None`）
+    fn fraction(&self) -> Option<f32> {
+        match self {
+            Self::Step(reading) => reading
+                .progress()
+                .map(|progress| progress.done as f32 / progress.total.max(1) as f32),
+            Self::Stl(reading) => reading
+                .progress()
+                .map(|progress| progress.done as f32 / progress.total.max(1) as f32),
+        }
+    }
+}
+
 impl AppState {
-    /// 形状ファイル `path`（STEP）の読み込みを、コマンド `command` の処理として、別のスレッドで始める
+    /// 形状ファイル `path`（STEP・STL）の読み込みを、コマンド `command` の処理として、別のスレッドで始める
     pub(super) fn start_shape_import(&mut self, command: CommandId, path: PathBuf) {
-        let reading = self
-            .document
-            .start_step_reading(&path, self.app_settings.step_tolerance_matching());
+        let reading = if is_step_file(&path) {
+            ShapeReading::Step(Box::new(
+                self.document
+                    .start_step_reading(&path, self.app_settings.step_tolerance_matching()),
+            ))
+        } else {
+            ShapeReading::Stl(self.document.start_stl_reading(&path))
+        };
         self.shape_import = Some(RunningShapeImport {
             command,
             reading,
@@ -55,8 +112,9 @@ impl AppState {
         if let Some(stem) = path.file_stem() {
             document.set_unsaved_name(stem.to_string_lossy().into_owned());
         }
-        let reading =
-            document.start_step_reading(&path, self.app_settings.step_tolerance_matching());
+        let reading = ShapeReading::Step(Box::new(
+            document.start_step_reading(&path, self.app_settings.step_tolerance_matching()),
+        ));
         self.shape_import = Some(RunningShapeImport {
             command,
             reading,
@@ -83,14 +141,22 @@ impl AppState {
         else {
             return;
         };
-        if let StepReadingOutcome::Asking(question) = outcome {
+        if let ShapeReadingOutcome::Step(StepReadingOutcome::Asking(question)) = outcome {
             self.answer_step_tolerance_question(question);
             return;
         }
-        let Some(mut import) = self.shape_import.take() else {
+        let Some(import) = self.shape_import.take() else {
             return;
         };
         self.commands.finish(import.command);
+        match outcome {
+            ShapeReadingOutcome::Step(outcome) => self.finish_step_import(import, outcome),
+            ShapeReadingOutcome::Stl(outcome) => self.finish_stl_import(&import, outcome),
+        }
+    }
+
+    /// 終わった STEP の読み込み `import` の結果 `outcome` を、文書に反映する
+    fn finish_step_import(&mut self, mut import: RunningShapeImport, outcome: StepReadingOutcome) {
         let file = file_name(&import.path);
         let elapsed_ms = millis_since(import.started);
         let cancel_requested = import.reading.is_cancel_requested();
@@ -157,14 +223,52 @@ impl AppState {
             StepReadingOutcome::Read(_)
             | StepReadingOutcome::Cancelled
             | StepReadingOutcome::Asking(_) => {
+                self.report_shape_import_cancelled(&import.path, file, elapsed_ms);
+            }
+        }
+    }
+
+    /// 終わった STL の読み込み `import` の結果 `outcome` を、今の文書に反映する
+    fn finish_stl_import(&mut self, import: &RunningShapeImport, outcome: StlReadingOutcome) {
+        let file = file_name(&import.path);
+        let elapsed_ms = millis_since(import.started);
+        match outcome {
+            StlReadingOutcome::Read(shape) if !import.reading.is_cancel_requested() => {
+                // 読む時間と、反映して製品形状を表示する時間を分けて出す
+                let shown = Instant::now();
+                self.document.add_stl_shape(shape);
+                self.show_imported_shapes(Notice::ShapeImported { file });
                 tracing::info!(
                     path = %import.path.display(),
                     elapsed_ms,
-                    "product shape import cancelled"
+                    display_ms = millis_since(shown),
+                    bytes = file_bytes(&import.path),
+                    "product shape imported"
                 );
-                self.set_notice(Notice::ShapeImportCancelled { file });
+            }
+            StlReadingOutcome::Failed(error) => {
+                self.report_shape_import_failure(
+                    &import.path,
+                    file,
+                    elapsed_ms,
+                    &error,
+                    product_shape_failure_message(&error),
+                );
+            }
+            StlReadingOutcome::Read(_) | StlReadingOutcome::Cancelled => {
+                self.report_shape_import_cancelled(&import.path, file, elapsed_ms);
             }
         }
+    }
+
+    /// 形状ファイル `path`（名前 `file`）の読み込みを取り消したことを、ログと画面に出す
+    fn report_shape_import_cancelled(&mut self, path: &Path, file: String, elapsed_ms: u64) {
+        tracing::info!(
+            path = %path.display(),
+            elapsed_ms,
+            "product shape import cancelled"
+        );
+        self.set_notice(Notice::ShapeImportCancelled { file });
     }
 
     /// 読み込みを止めて聞いている問い `question`（モデルの許容誤差を STEP に合わせるか）を、OS のメッセージの画面で
@@ -185,7 +289,11 @@ impl AppState {
             ))
             .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show();
-        let Some(import) = self.shape_import.as_mut() else {
+        let Some(RunningShapeImport {
+            reading: ShapeReading::Step(reading),
+            ..
+        }) = self.shape_import.as_mut()
+        else {
             return;
         };
         tracing::info!(
@@ -195,9 +303,9 @@ impl AppState {
             "STEP tolerance question answered"
         );
         match answer {
-            rfd::MessageDialogResult::Yes => import.reading.answer(true),
-            rfd::MessageDialogResult::No => import.reading.answer(false),
-            _ => import.reading.request_cancel(),
+            rfd::MessageDialogResult::Yes => reading.answer(true),
+            rfd::MessageDialogResult::No => reading.answer(false),
+            _ => reading.request_cancel(),
         }
     }
 
@@ -240,10 +348,7 @@ impl AppState {
     /// 画面の下の行に出す、形状の読み込みの進み具合（読み込んでいなければ `None`）
     pub(super) fn shape_import_progress(&self) -> Option<ProgressLine> {
         let import = self.shape_import.as_ref()?;
-        let fraction = import
-            .reading
-            .progress()
-            .map(|progress| progress.done as f32 / progress.total.max(1) as f32);
+        let fraction = import.reading.fraction();
         Some(ProgressLine {
             text: resolve_help_text(
                 self.ui_locale,

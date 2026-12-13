@@ -76,10 +76,7 @@ impl FileAction {
             Self::Save | Self::SaveAs => DocumentCommandKind::SaveModel,
             // ファイルを選ぶ画面を開くだけで、選んだファイルは `OpenPath`・`LoadPath` として開く・読み込む
             Self::Open | Self::NewFromStep | Self::Load => DocumentCommandKind::NoAccess,
-            Self::LoadPath(path) if is_step_file(path) => {
-                DocumentCommandKind::ImportShapeInBackground
-            }
-            Self::LoadPath(_) => DocumentCommandKind::ImportShape,
+            Self::LoadPath(_) => DocumentCommandKind::ImportShapeInBackground,
             Self::Exit => DocumentCommandKind::Exit,
         }
     }
@@ -192,9 +189,7 @@ impl AppState {
     fn run_started(&mut self, started: Started<FileAction>) {
         let Started { id, command } = started;
         match command {
-            FileAction::LoadPath(path) if is_step_file(&path) => {
-                self.start_shape_import(id, path);
-            }
+            FileAction::LoadPath(path) => self.start_shape_import(id, path),
             FileAction::OpenPath(path) => {
                 if self.confirm_discard(&FileAction::OpenPath(path.clone())) {
                     self.start_model_open(id, path);
@@ -246,7 +241,9 @@ impl AppState {
             }
             FileAction::SaveAs => self.save_document_as(None),
             FileAction::Load => self.load_shape_file(),
-            FileAction::LoadPath(path) => self.import_stl_shape(&path),
+            FileAction::LoadPath(_) => {
+                unreachable!("a shape file is read by a command that stays running")
+            }
             FileAction::Exit => {
                 if self.confirm_discard(&FileAction::Exit) {
                     self.exit_confirmed = true;
@@ -498,17 +495,13 @@ mod tests {
             DocumentCommandKind::ReplaceModelInBackground
         );
         assert_eq!(kind(FileAction::Exit), DocumentCommandKind::Exit);
-        // STEP は別のスレッドで読み、ほかの形状ファイルはその場で読む（拡張子の大文字と小文字は区別しない）
-        for step in ["a.step", "a.STP"] {
+        // 形状ファイルは、形式によらず別のスレッドで読む
+        for shape in ["a.step", "a.STP", "a.stl"] {
             assert_eq!(
-                kind(FileAction::LoadPath(PathBuf::from(step))),
+                kind(FileAction::LoadPath(PathBuf::from(shape))),
                 DocumentCommandKind::ImportShapeInBackground
             );
         }
-        assert_eq!(
-            kind(FileAction::LoadPath(PathBuf::from("a.stl"))),
-            DocumentCommandKind::ImportShape
-        );
     }
 
     #[test]

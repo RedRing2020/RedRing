@@ -13,7 +13,7 @@ pub(crate) const NAMES: DefaultNames<'static> = DefaultNames {
 };
 
 /// 試験ごとの一時のファイルの名前（並べて走る試験どうしで分ける）
-fn temporary_file(extension: &str) -> PathBuf {
+pub(crate) fn temporary_file(extension: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     std::env::temp_dir().join(format!(
         "redring_space_model_document_{}_{}.{extension}",
@@ -22,7 +22,7 @@ fn temporary_file(extension: &str) -> PathBuf {
     ))
 }
 
-fn pyramid() -> TriangleMesh3D<f64> {
+pub(crate) fn pyramid() -> TriangleMesh3D<f64> {
     TriangleMesh3D::new(
         vec![
             Point3D::new(0.0, 0.0, 0.0),

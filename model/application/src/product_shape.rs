@@ -14,7 +14,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -64,6 +63,7 @@ pub use step_import::{
 };
 /// STEP の読み込みの読む処理と、読んだ形状
 pub use step_shapes::{StepFileContents, StepShapes, build_step_shapes, read_step_contents};
+pub use stl_import::{StlImportProgress, read_stl_mesh};
 
 /// 面の形状
 #[derive(Debug, Clone)]
@@ -1160,27 +1160,6 @@ impl ProductShapeStore {
         added
     }
 
-    /// STL ファイルを読み、面単体のエンティティ（メッシュ全体を面 1 つ）として加える
-    ///
-    /// # Errors
-    ///
-    /// STL の読み込みの失敗。
-    pub fn import_stl(&mut self, path: &Path) -> Result<AddedProductFace, ProductShapeError> {
-        let mesh = geo_io::stl::load_stl::<f64>(path).map_err(|error| match &error {
-            geo_io::StlError::Io(geo_io::IoError::FileSystem(io)) => ProductShapeError::StlFile {
-                kind: io.kind(),
-                reason: error.to_string(),
-            },
-            _ => ProductShapeError::Stl(error.to_string()),
-        })?;
-        if mesh.is_empty() {
-            return Err(ProductShapeError::Stl(
-                "the STL file has no triangles".to_string(),
-            ));
-        }
-        Ok(self.add_face(ProductFaceGeometry::Mesh(mesh)))
-    }
-
     /// 保持している面単体のエンティティ（加えた順）
     pub fn entities(&self) -> &[ProductFaceEntity] {
         &self.entities
@@ -1598,6 +1577,7 @@ mod product_tree;
 mod shell_mesh;
 mod step_import;
 mod step_shapes;
+mod stl_import;
 
 #[cfg(test)]
 mod tests;

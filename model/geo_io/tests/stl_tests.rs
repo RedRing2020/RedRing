@@ -7,7 +7,73 @@ use geo_contracts::{
 use geo_io::stl;
 use geo_primitives::{Point3D, TriangleMesh3D};
 use std::io::Write;
+use std::ops::ControlFlow;
 use tempfile::NamedTempFile;
+
+/// 進み具合を見ずに、いつも続けると返す
+fn keep_going(_done: u64, _total: u64) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+/// 同じ 3 頂点の三角形を `count` 個並べた Binary STL のバイト列
+fn binary_stl(count: u32) -> Vec<u8> {
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for _ in 0..count {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for vertex in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for value in vertex {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    bytes
+}
+
+/// 同じ 3 頂点の三角形を `count` 個並べた ASCII STL のテキスト
+fn ascii_stl(count: usize) -> String {
+    let facet = "  facet normal 0 0 1\n    outer loop\n      vertex 0 0 0\n      vertex 1 0 0\n      vertex 0 1 0\n    endloop\n  endfacet\n";
+    format!("solid test\n{}endsolid test\n", facet.repeat(count))
+}
+
+/// バイト列 `bytes` を書いた一時ファイル
+fn temporary_file(bytes: &[u8]) -> NamedTempFile {
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(bytes).unwrap();
+    file
+}
+
+#[test]
+fn reading_reports_the_bytes_read_and_stops_when_told_to() {
+    // 進み具合を知らせる区切り（4096 個）を超える数の三角形
+    const TRIANGLES: usize = 5000;
+    let binary = binary_stl(TRIANGLES as u32);
+    let ascii = ascii_stl(TRIANGLES);
+    for (name, bytes) in [("binary", binary.as_slice()), ("ascii", ascii.as_bytes())] {
+        let file = temporary_file(bytes);
+        let total = bytes.len() as u64;
+
+        let mut reported = Vec::new();
+        let mesh: TriangleMesh3D<f64> = stl::load_stl(file.path(), &mut |done, all| {
+            reported.push((done, all));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(mesh.triangle_count(), TRIANGLES, "{name}");
+        let [(done, all)] = reported[..] else {
+            panic!("{name}: the progress is reported once per 4096 triangles: {reported:?}");
+        };
+        assert_eq!(all, total, "{name}");
+        assert!(0 < done && done < total, "{name}: {done}");
+
+        let stopped = stl::load_stl::<f64>(file.path(), &mut |_, _| ControlFlow::Break(()));
+        assert!(
+            matches!(stopped, Err(geo_io::StlError::Cancelled)),
+            "{name}: {stopped:?}"
+        );
+    }
+}
 
 #[test]
 fn test_ascii_stl_roundtrip() {
@@ -26,7 +92,8 @@ fn test_ascii_stl_roundtrip() {
     stl::save_ascii_stl(&original_mesh, temp_file.path()).unwrap();
 
     // 読み込み
-    let loaded_mesh: TriangleMesh3D<f64> = stl::load_ascii_stl(temp_file.path()).unwrap();
+    let loaded_mesh: TriangleMesh3D<f64> =
+        stl::load_ascii_stl(temp_file.path(), &mut keep_going).unwrap();
 
     // 検証
     assert_eq!(loaded_mesh.triangle_count(), 1);
@@ -58,7 +125,7 @@ endsolid test
     let mut temp_file = NamedTempFile::new().unwrap();
     temp_file.write_all(stl_content.as_bytes()).unwrap();
 
-    let mesh: TriangleMesh3D<f64> = stl::load_ascii_stl(temp_file.path()).unwrap();
+    let mesh: TriangleMesh3D<f64> = stl::load_ascii_stl(temp_file.path(), &mut keep_going).unwrap();
 
     assert_eq!(mesh.triangle_count(), 1);
     assert_eq!(mesh.vertex_count(), 3);
@@ -91,7 +158,8 @@ fn test_quad_mesh_ascii_stl() {
     let temp_file = NamedTempFile::new().unwrap();
     stl::save_ascii_stl(&original_mesh, temp_file.path()).unwrap();
 
-    let loaded_mesh: TriangleMesh3D<f64> = stl::load_ascii_stl(temp_file.path()).unwrap();
+    let loaded_mesh: TriangleMesh3D<f64> =
+        stl::load_ascii_stl(temp_file.path(), &mut keep_going).unwrap();
 
     assert_eq!(loaded_mesh.triangle_count(), 2);
     assert_eq!(loaded_mesh.vertex_count(), 4);
@@ -104,7 +172,8 @@ fn test_empty_stl() {
     let temp_file = NamedTempFile::new().unwrap();
     stl::save_ascii_stl(&empty_mesh, temp_file.path()).unwrap();
 
-    let loaded_mesh: TriangleMesh3D<f64> = stl::load_ascii_stl(temp_file.path()).unwrap();
+    let loaded_mesh: TriangleMesh3D<f64> =
+        stl::load_ascii_stl(temp_file.path(), &mut keep_going).unwrap();
 
     assert_eq!(loaded_mesh.triangle_count(), 0);
     assert_eq!(loaded_mesh.vertex_count(), 0);
@@ -129,7 +198,7 @@ endsolid test
     temp_file.write_all(stl_content.as_bytes()).unwrap();
 
     // 自動判定で読み込み
-    let mesh: TriangleMesh3D<f64> = stl::load_stl(temp_file.path()).unwrap();
+    let mesh: TriangleMesh3D<f64> = stl::load_stl(temp_file.path(), &mut keep_going).unwrap();
 
     assert_eq!(mesh.triangle_count(), 1);
     assert_eq!(mesh.vertex_count(), 3);
