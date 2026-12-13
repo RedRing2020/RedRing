@@ -50,11 +50,13 @@
 //!       2: 小物金型仕上げ）
 //! - `NSET`（必須でない）: 計算の条件を設定していない加工工程の数 `u32` と、その加工工程の ID（なければ、すべての
 //!   工程を設定した工程とする）
+//! - `VIEW`（必須でない。隠した出現の道筋がなければ書かない）: 隠した出現の道筋の数 `u32` と、道筋ごとに出現の数
+//!   `u32`（1 以上、道筋の深さの上限以下）と出現の ID（根の出現から）。同じ道筋は 2 回書かない
 //! - `CLDT`（必須でない）: 取り込んだ CL の数 `u32` と、CL ごとに、もとにした加工工程の ID・取り込んだときの改訂の番号
 //!   `u32`（1 以上）・改訂の鍵・CL の編集の番号 `u32`（0 は編集していない）・CL（ツールパスの成果物のバイト列の長さ
 //!   `u64` とバイト列）
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -88,9 +90,9 @@ use crate::machining_sequence::{
 };
 use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{
-    Brep, OccurrenceRecord, PartDefinitionId, PartDefinitionRecord, PartDefinitionSource,
-    ProductFaceGeometry, ProductFaceRecord, ProductShellRecord, ProductStructureRecord,
-    ShellSource, SimilarityTransform3D,
+    Brep, MAX_OCCURRENCE_DEPTH, OccurrenceRecord, PartDefinitionId, PartDefinitionRecord,
+    PartDefinitionSource, ProductFaceGeometry, ProductFaceRecord, ProductShellRecord,
+    ProductStructureRecord, ShellSource, SimilarityTransform3D,
 };
 use crate::tool_library::{read_tool, write_tool};
 
@@ -392,6 +394,47 @@ pub(super) fn read_operations_not_set(
     }
     cursor.finish()?;
     Ok(operations)
+}
+
+// ---- VIEW ----
+
+/// 隠した出現の道筋（`VIEW`）を書く
+pub(super) fn write_view(
+    hidden_paths: &[Vec<OccurrenceId>],
+) -> Result<Vec<u8>, SpaceModelFileError> {
+    let mut out = ByteWriter::default();
+    out.count(hidden_paths.len(), "view.hidden_paths")?;
+    for path in hidden_paths {
+        out.count(path.len(), "view.hidden_path")?;
+        for occurrence in path {
+            out.uuid(occurrence.as_uuid());
+        }
+    }
+    Ok(out.into_bytes())
+}
+
+/// 隠した出現の道筋（`VIEW`）を読む（出現のない道筋・深さの上限を超える道筋・重なった道筋は誤り）
+pub(super) fn read_view(bytes: &[u8]) -> Result<Vec<Vec<OccurrenceId>>, FieldError> {
+    let mut cursor = ByteReader::new(bytes);
+    let count = cursor.count(4).map_err(|_| "view.hidden_paths")?;
+    let mut paths = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
+    for _ in 0..count {
+        let length = cursor.count(16).map_err(|_| "view.hidden_path")?;
+        if !(1..=MAX_OCCURRENCE_DEPTH).contains(&length) {
+            return Err("view.hidden_path");
+        }
+        let mut path = Vec::with_capacity(length);
+        for _ in 0..length {
+            path.push(OccurrenceId::from_uuid(cursor.uuid()?));
+        }
+        if !seen.insert(path.clone()) {
+            return Err("view.hidden_path.duplicate");
+        }
+        paths.push(path);
+    }
+    cursor.finish()?;
+    Ok(paths)
 }
 
 // ---- MSEQ ----

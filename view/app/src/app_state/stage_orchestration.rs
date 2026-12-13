@@ -2,6 +2,7 @@
 
 use super::AppState;
 use crate::help_ui::NoticeBarUiState;
+use crate::product_tree_ui::ProductTreeUiState;
 use crate::settings_panel_renderer::UiFrameStates;
 use stage::MeshStage;
 
@@ -45,6 +46,14 @@ impl AppState {
         let mut machining_conditions_state = self.prepare_machining_conditions_state();
         let mut help_state = self.prepare_help_state();
         let mut tool_library_state = self.prepare_tool_library_state();
+        self.prepare_product_tree_rows();
+        let mut product_tree_state = ProductTreeUiState {
+            locale: self.ui_locale,
+            open: self.product_tree_open,
+            editable: self.product_tree_editable(),
+            rows: self.product_tree_rows.as_deref().unwrap_or_default(),
+            requested: None,
+        };
         let mut notice_bar_state = NoticeBarUiState {
             locale: self.ui_locale,
             notice: &self.notice,
@@ -67,8 +76,11 @@ impl AppState {
                 conditions: &mut machining_conditions_state,
                 help: &mut help_state,
                 tool_library: &mut tool_library_state,
+                product_tree: &mut product_tree_state,
             },
         );
+        let (product_tree_open, product_tree_request) =
+            (product_tree_state.open, product_tree_state.requested);
         let (log_opened, cancel_requested) = (
             notice_bar_state.log_opened,
             notice_bar_state.cancel_requested,
@@ -76,6 +88,7 @@ impl AppState {
         self.apply_notice_bar_state(log_opened, cancel_requested);
         self.apply_help_state(help_state);
         self.apply_tool_library_state(tool_library_state);
+        self.apply_product_tree_state(product_tree_open, product_tree_request);
         self.apply_settings_panel_state(settings_panel_state);
         self.apply_machining_conditions_state(machining_conditions_state);
         self.apply_menu_bar_state(menu_bar_state);

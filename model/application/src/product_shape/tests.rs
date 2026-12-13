@@ -991,7 +991,7 @@ fn a_nested_occurrence_is_placed_by_the_placements_along_its_path() {
     )
     .unwrap();
 
-    let [(_, placement)] = store.placed_shells().try_into().unwrap();
+    let [(_, placement)] = store.visible_placed_shells().try_into().unwrap();
     let origin = placement.apply_point(Point3D::new(0.0, 0.0, 0.0));
     assert_eq!((origin.x(), origin.y(), origin.z()), (10.0, 0.0, 5.0));
     // 面は、出現の道筋と面の ID の組で指す。道筋の途中までや、道筋のない参照では指せない

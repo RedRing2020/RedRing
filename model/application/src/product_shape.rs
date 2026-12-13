@@ -50,6 +50,10 @@ pub use product_structure::{
 /// シェルの面の、配置した三角形メッシュと、境界から来た離れを受け入れた面の位置と目安の組
 type SolverMesh = (TriangleMesh3D<f64>, Vec<(usize, f64)>);
 
+/// 出現の道筋の深さの上限
+pub(crate) use product_structure::MAX_OCCURRENCE_DEPTH;
+/// 製品構造の木の行
+pub use product_tree::{ProductTreeItem, ProductTreeRow};
 /// シェルの面を三角形にできない理由
 pub use shell_mesh::ShellFaceError;
 use shell_mesh::{ShellMesh, triangulate_brep};
@@ -702,6 +706,8 @@ pub enum ProductShapeError {
     },
     /// STEP の内容を形状にできない
     Step(StepImportError),
+    /// 製品構造にない出現の道筋
+    UnknownOccurrencePath,
 }
 
 impl fmt::Display for ProductShapeError {
@@ -723,6 +729,7 @@ impl fmt::Display for ProductShapeError {
             Self::ShellFace(error) => write!(f, "failed to triangulate a shell face: {error}"),
             Self::StepFile { reason, .. } => write!(f, "failed to read the STEP file: {reason}"),
             Self::Step(error) => write!(f, "failed to load STEP: {error}"),
+            Self::UnknownOccurrencePath => f.write_str("unknown occurrence path"),
         }
     }
 }
@@ -840,6 +847,8 @@ pub struct ProductShapeStore {
     entities: Vec<ProductFaceEntity>,
     shells: Vec<ProductShellEntity>,
     structure: ProductStructure,
+    /// 隠した出現の道筋（隠した順。設計: PRODUCT_STRUCTURE_DESIGN.md 6 章）
+    hidden_paths: Vec<Vec<OccurrenceId>>,
 }
 
 /// 面の参照が指す面
@@ -955,6 +964,7 @@ impl ProductShapeStore {
             entities,
             shells: shell_entities,
             structure,
+            hidden_paths: Vec::new(),
         })
     }
 
@@ -1176,9 +1186,9 @@ impl ProductShapeStore {
         &self.shells
     }
 
-    /// シェルと、その全体の座標への配置（ルートの形状のシェル、続けて道筋ごとに、その定義のシェル。道筋は、根の
-    /// 出現から深さ優先の順。同じ定義のシェルは、道筋の数だけ現れる）
-    pub fn placed_shells(&self) -> Vec<(&ProductShellEntity, &SimilarityTransform3D<f64>)> {
+    /// 表示中のシェルと、その全体の座標への配置（ルートの形状のシェル、続けて表示中の道筋ごとに、その定義のシェル。
+    /// 道筋は、根の出現から深さ優先の順。同じ定義のシェルは、表示中の道筋の数だけ現れる）
+    pub fn visible_placed_shells(&self) -> Vec<(&ProductShellEntity, &SimilarityTransform3D<f64>)> {
         let roots = self.shells.iter().filter_map(|entity| {
             entity
                 .shell()
@@ -1187,21 +1197,49 @@ impl ProductShapeStore {
                 .map(|placement| (entity, placement))
         });
         let definitions = self.structure.definitions();
-        let placed = self.structure.paths().iter().flat_map(|path| {
-            definitions[path.definition]
-                .shells
-                .iter()
-                .map(move |&shell| (&self.shells[shell], &path.placement))
-        });
-        roots.chain(placed).collect()
+        let shown = self.shown_paths();
+        let placed = self
+            .structure
+            .paths()
+            .iter()
+            .zip(shown)
+            .filter(|(_, shown)| *shown)
+            .flat_map(|(path, _)| {
+                definitions[path.definition]
+                    .shells
+                    .iter()
+                    .map(move |&shell| (&self.shells[shell], &path.placement))
+            });
+        roots
+            .chain(placed)
+            .filter(|(entity, _)| entity.entity_visible())
+            .collect()
     }
 
-    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回）
+    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回。
+    /// 定義のシェルは、その定義の出現の道筋のどれかが表示中のときだけ）
     pub fn display_mesh_work(&self, chord_tolerance: f64) -> DisplayMeshWork {
+        let shown_definitions: HashSet<usize> = self
+            .structure
+            .paths()
+            .iter()
+            .zip(self.shown_paths())
+            .filter(|(_, shown)| *shown)
+            .map(|(path, _)| path.definition)
+            .collect();
         let mut seen = HashSet::new();
         let items = self
             .shells
             .iter()
+            .enumerate()
+            .filter(|(index, entity)| {
+                entity.shell().placement.is_some()
+                    || self
+                        .structure
+                        .definition_of_shell(*index)
+                        .is_some_and(|definition| shown_definitions.contains(&definition))
+            })
+            .map(|(_, entity)| entity)
             .filter(|entity| entity.entity_visible())
             .filter(|entity| seen.insert(Arc::as_ptr(&entity.shell().meshes)))
             .map(|entity| {
@@ -1220,7 +1258,7 @@ impl ProductShapeStore {
     }
 
     /// エンティティ `entity_id`（面単体かシェル）の表示・非表示を切り替える（定義のシェルは、その定義のすべての
-    /// 出現で切り替わる）
+    /// 出現で切り替わる）。変わったかを返す
     ///
     /// # Errors
     ///
@@ -1229,40 +1267,45 @@ impl ProductShapeStore {
         &mut self,
         entity_id: EntityId,
         visible: bool,
-    ) -> Result<(), ProductShapeError> {
-        if let Some(entity) = self
+    ) -> Result<bool, ProductShapeError> {
+        let display = match self
             .entities
             .iter_mut()
             .find(|entity| entity.id() == entity_id)
         {
-            entity.0.display_mut().visible = visible;
-            return Ok(());
-        }
-        let shell = self
-            .shells
-            .iter_mut()
-            .find(|shell| shell.id() == entity_id)
-            .ok_or(ProductShapeError::UnknownEntity(entity_id))?;
-        shell.0.display_mut().visible = visible;
-        Ok(())
+            Some(entity) => entity.0.display_mut(),
+            None => self
+                .shells
+                .iter_mut()
+                .find(|shell| shell.id() == entity_id)
+                .ok_or(ProductShapeError::UnknownEntity(entity_id))?
+                .0
+                .display_mut(),
+        };
+        let changed = display.visible != visible;
+        display.visible = visible;
+        Ok(changed)
     }
 
     /// すべての面の参照（表示・非表示によらない。[`Self::visible_face_references`] と同じ順）
     pub fn face_references(&self) -> Vec<FaceReference> {
-        self.face_references_where(|_| true)
+        self.face_references_where(false)
     }
 
-    /// 表示中のすべての面の参照（面単体、続けてルートの形状のシェルの面、続けて道筋ごとに、その定義のシェルの面。
-    /// それぞれ加えた順で、道筋は [`Self::placed_shells`] の順、シェルの面は B-rep の面の順）
+    /// 表示中のすべての面の参照（面単体、続けてルートの形状のシェルの面、続けて表示中の道筋ごとに、その定義の
+    /// シェルの面。それぞれ加えた順で、道筋は [`Self::visible_placed_shells`] の順、シェルの面は B-rep の面の順）
     pub fn visible_face_references(&self) -> Vec<FaceReference> {
-        self.face_references_where(|display| display.visible)
+        self.face_references_where(true)
     }
 
-    /// 表示の属性が `shown` に合うエンティティの、面の参照
-    fn face_references_where(
-        &self,
-        shown: impl Fn(&DisplayAttributes) -> bool + Copy,
-    ) -> Vec<FaceReference> {
+    /// 面の参照（`visible_only` なら、表示中のエンティティと道筋の面だけ）
+    fn face_references_where(&self, visible_only: bool) -> Vec<FaceReference> {
+        let shown = move |display: &DisplayAttributes| !visible_only || display.visible;
+        let shown_paths = if visible_only {
+            self.shown_paths()
+        } else {
+            vec![true; self.structure.paths().len()]
+        };
         let singles = self
             .entities
             .iter()
@@ -1281,20 +1324,26 @@ impl ProductShapeStore {
                     .map(FaceReference::root)
             });
         let definitions = self.structure.definitions();
-        let placed = self.structure.paths().iter().flat_map(move |path| {
-            definitions[path.definition]
-                .shells
-                .iter()
-                .map(|&shell| &self.shells[shell])
-                .filter(move |entity| shown(entity.0.display()))
-                .flat_map(move |entity| {
-                    entity
-                        .shell()
-                        .face_ids
-                        .iter()
-                        .map(move |&face_id| FaceReference::new(path.path.clone(), face_id))
-                })
-        });
+        let placed = self
+            .structure
+            .paths()
+            .iter()
+            .zip(shown_paths)
+            .filter(|(_, path_shown)| *path_shown)
+            .flat_map(move |(path, _)| {
+                definitions[path.definition]
+                    .shells
+                    .iter()
+                    .map(|&shell| &self.shells[shell])
+                    .filter(move |entity| shown(entity.0.display()))
+                    .flat_map(move |entity| {
+                        entity
+                            .shell()
+                            .face_ids
+                            .iter()
+                            .map(move |&face_id| FaceReference::new(path.path.clone(), face_id))
+                    })
+            });
         singles.chain(roots).chain(placed).collect()
     }
 
@@ -1535,6 +1584,7 @@ impl ProductShapeStore {
 
 mod display_mesh_work;
 mod product_structure;
+mod product_tree;
 mod shell_mesh;
 mod step_import;
 mod step_shapes;

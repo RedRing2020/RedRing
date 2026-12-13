@@ -14,6 +14,8 @@ pub(crate) mod menu_bar_messages;
 pub(crate) mod menu_bar_ui;
 pub mod mouse_input;
 pub mod overlay_coords;
+pub(crate) mod product_tree_messages;
+pub(crate) mod product_tree_ui;
 pub mod selection_rect;
 pub mod selection_rect_renderer;
 pub(crate) mod settings_panel_messages;

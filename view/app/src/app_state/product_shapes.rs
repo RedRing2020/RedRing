@@ -141,9 +141,58 @@ impl AppState {
         }
     }
 
+    /// 製品構造の行の表示・非表示を変えられるか（モデルファイルを開いている間は変えられない）
+    pub(super) fn product_tree_editable(&self) -> bool {
+        self.model_open.is_none()
+    }
+
+    /// 製品構造のウィンドウを開いていて、木の行を作っていなければ作る
+    pub(super) fn prepare_product_tree_rows(&mut self) {
+        if self.product_tree_open && self.product_tree_rows.is_none() {
+            self.product_tree_rows = Some(self.document.product_tree());
+        }
+    }
+
+    /// 製品構造のウィンドウの開閉 `open` と、表示・非表示を切り替える行 `request` を受け取る。表示が変われば、製品
+    /// 形状を描き直す（デバッグ表示は閉じる。切削アニメーションを出している間は描き直さず、製品形状を出すときに
+    /// 反映する。カメラは動かさない）
+    pub(super) fn apply_product_tree_state(
+        &mut self,
+        open: bool,
+        request: Option<(viewmodel::space_model_document::ProductTreeItem, bool)>,
+    ) {
+        self.product_tree_open = open;
+        if !open {
+            self.product_tree_rows = None;
+        }
+        let Some((item, visible)) = request else {
+            return;
+        };
+        // モデルファイルを開いている間は、開き終えると今の文書を入れ替えるため、変えない
+        if self.model_open.is_some() || !self.document.set_tree_item_visible(&item, visible) {
+            return;
+        }
+        self.product_tree_rows = None;
+        if self.cutting_animation.is_none() {
+            // デバッグ表示は、隠す前の製品形状のものなので、通常の表示に戻してから描き直す。ワイヤーフレームの表示は
+            // 引き継ぐ
+            self.restore_main_view();
+            let wireframe = self
+                .main_mesh_stage()
+                .is_some_and(|stage| stage.is_wireframe());
+            self.build_product_shape_stage(false);
+            if let Some(stage) = self.main_mesh_stage()
+                && stage.is_wireframe() != wireframe
+            {
+                stage.toggle_wireframe();
+            }
+        }
+    }
+
     /// 表示中の製品形状をメッシュステージに描く（`fit_camera` のときは、全体が見えるようにカメラを合わせる）。選んだ
     /// 加工工程の CL の線も描く
     fn build_product_shape_stage(&mut self, fit_camera: bool) {
+        self.product_tree_rows = None;
         self.discard_main_view();
         self.cutting_animation = None;
         self.cutting_animation_job_id = None;

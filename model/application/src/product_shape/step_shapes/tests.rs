@@ -101,7 +101,7 @@ fn read_shapes_are_added_as_one_definition_shell_placed_by_each_occurrence() {
     assert_eq!(first.parent, Some(root.definition));
     assert_eq!((first.definition, second.definition), (part.id, part.id));
     // 同じ定義のシェルを、出現ごとの道筋で置く
-    let placed = store.placed_shells();
+    let placed = store.visible_placed_shells();
     assert_eq!(placed.len(), 2);
     assert!(placed.iter().all(|(placed, _)| placed.id() == shell.id()));
     let references = store.face_references();

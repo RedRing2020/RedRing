@@ -49,6 +49,9 @@ const CLDT: [u8; 4] = *b"CLDT";
 /// 計算の条件を設定していない加工工程（必須でない区画。古い版のアプリは、すべての工程を設定したものとして読み、
 /// そのまま書き戻す）
 const NSET: [u8; 4] = *b"NSET";
+/// 隠した出現の道筋（必須でない区画。隠した道筋があるときだけ書く。古い版のアプリは、すべて表示として読み、そのまま
+/// 書き戻す）
+const VIEW: [u8; 4] = *b"VIEW";
 /// 区画 `INFO`・`MSEQ`・`SHEL` のほかの区画の版
 const SECTION_VERSION: u16 = 1;
 /// 区画 `INFO` の版（2: モデルの許容誤差を足した。1 も読み、モデルの許容誤差を既定の値にする）
@@ -234,7 +237,7 @@ impl From<cam_core::BinaryFormatError> for SpaceModelFileError {
 ///
 /// # Errors
 ///
-/// 書き込みの失敗、個数・長さが形式に収まらない場合。
+/// 書き込みの失敗、個数・長さが形式に収まらない場合、区画の数が読み込みの上限を超える場合。
 pub(crate) fn write_space_model<W: Write>(
     writer: &mut W,
     model: &SpaceModel,
@@ -271,6 +274,11 @@ pub(crate) fn write_space_model<W: Write>(
             codec::write_structure(&structure, &shells)?,
         ));
     }
+    // 隠した道筋がなければ、区画を書かない
+    let hidden_paths = model.shapes.hidden_paths();
+    if !hidden_paths.is_empty() {
+        sections.push((VIEW, 0, codec::write_view(hidden_paths)?));
+    }
     // 取り込んだ CL がなければ、区画を書かない
     if !model.toolpaths.records().is_empty() {
         sections.push((CLDT, 0, codec::write_toolpaths(model.toolpaths.records())?));
@@ -286,6 +294,10 @@ pub(crate) fn write_space_model<W: Write>(
         .collect();
     if !not_set.is_empty() {
         sections.push((NSET, 0, codec::write_operations_not_set(&not_set)?));
+    }
+    // 読む側の区画の数の上限を超えるファイルは、書けても開けないため、書かない（書き戻す区画は捨てない）
+    if sections.len() + model.preserved.len() > MAX_SECTIONS {
+        return Err(SpaceModelFileError::InvalidSectionTable("sections"));
     }
     let mut payload = ByteWriter::default();
     // 書き戻す区画は、今の版で書いた区画と同じ種類（読めない版の CL と、その後で取り込んだ CL）でも、すべて残す
@@ -342,6 +354,7 @@ pub(crate) fn read_space_model<R: Read>(
     let mut shells_version = SHEL_VERSION;
     let mut toolpaths = None;
     let mut not_set = None;
+    let mut view = None;
     let mut preserved = Vec::new();
     for section in sections {
         let (kind, version, body) = (section.kind, section.version, section.body);
@@ -355,6 +368,7 @@ pub(crate) fn read_space_model<R: Read>(
             MSEQ => Some(&mut sequences),
             CLDT if readable_optional => Some(&mut toolpaths),
             NSET if readable_optional => Some(&mut not_set),
+            VIEW if readable_optional => Some(&mut view),
             _ => None,
         };
         let Some(slot) = slot else {
@@ -425,11 +439,15 @@ pub(crate) fn read_space_model<R: Read>(
         Some(bytes) => codec::read_toolpaths(bytes).map_err(section_error(CLDT))?,
         None => Vec::new(),
     };
+    let mut shapes = ProductShapeStore::from_records(faces, shells, structure)
+        .map_err(SpaceModelFileError::ProductShape)?;
+    if let Some(bytes) = view {
+        shapes.restore_hidden_paths(codec::read_view(bytes).map_err(section_error(VIEW))?);
+    }
     let model = SpaceModel {
         id: SpaceModelId(id),
         tolerance,
-        shapes: ProductShapeStore::from_records(faces, shells, structure)
-            .map_err(SpaceModelFileError::ProductShape)?,
+        shapes,
         sequences: MachiningSequenceStore::from_records(sequences)
             .map_err(SpaceModelFileError::MachiningSequence)?,
         toolpaths: ImportedToolpathStore::from_records(toolpaths)

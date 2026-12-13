@@ -22,6 +22,8 @@ use application::product_shape::{
     EntityDisplayProperties, FaceReference, FaceSetEntity3DProperties, ProductShapeError,
     ProductShapeStore, StepImportReport,
 };
+/// 製品構造の木の行
+pub use application::product_shape::{ProductTreeItem, ProductTreeRow};
 use application::space_model_file::{
     SpaceModel, SpaceModelFileError, SpaceModelSaveInfo, load_space_model, save_space_model,
 };
@@ -329,16 +331,32 @@ impl SpaceModelDocument {
                 builder.add_unplaced(mesh);
             }
         }
-        for (shell, placement) in shapes
-            .placed_shells()
-            .into_iter()
-            .filter(|(shell, _)| shell.entity_visible())
-        {
+        for (shell, placement) in shapes.visible_placed_shells() {
             if let Err(error) = builder.add_shell(shell, placement, self.display.chord_tolerance) {
                 tracing::warn!(entity_id = %shell.id(), "product shape is not displayed: {error}");
             }
         }
         builder.finish()
+    }
+
+    /// 製品構造の木の行（ルートの形状、続けて出現の道筋ごと。設計: PRODUCT_STRUCTURE_DESIGN.md 7.2）
+    pub fn product_tree(&self) -> Vec<ProductTreeRow> {
+        self.model.shapes.tree_rows()
+    }
+
+    /// 製品構造の木の行 `item` を、表示・非表示にする（出現の行は、その下の出現もすべて隠す）。変わったら、保存して
+    /// いない変更にして `true` を返す（木にない行は、変えずに `false`）
+    pub fn set_tree_item_visible(&mut self, item: &ProductTreeItem, visible: bool) -> bool {
+        let changed = self
+            .model
+            .shapes
+            .set_tree_item_visible(item, visible)
+            .inspect_err(|error| tracing::warn!("product tree row is not changed: {error}"))
+            .unwrap_or(false);
+        if changed {
+            self.modified = true;
+        }
+        changed
     }
 
     /// エンティティ `entity_id` の描画用のメッシュ（作れなければ警告を出して `None`）

@@ -1,6 +1,7 @@
 use crate::help_ui::{HelpUiState, NoticeBarUiState};
 use crate::machining_conditions_ui::MachiningConditionsUiState;
 use crate::menu_bar_ui::MenuBarUiState;
+use crate::product_tree_ui::ProductTreeUiState;
 use crate::settings_panel_ui::SettingsPanelUiState;
 use crate::tool_library_ui::ToolLibraryUiState;
 use egui::{ClippedPrimitive, Context, Order, Rect, TexturesDelta, ViewportId};
@@ -49,6 +50,7 @@ pub struct UiFrameStates<'a, 'n> {
     pub conditions: &'a mut MachiningConditionsUiState,
     pub help: &'a mut HelpUiState,
     pub tool_library: &'a mut ToolLibraryUiState,
+    pub product_tree: &'a mut ProductTreeUiState<'n>,
 }
 
 /// 描かずに置き換える前のフレーム `previous` のテクスチャの更新に、新しいフレームの更新 `newer` を続けたもの
@@ -152,6 +154,7 @@ impl SettingsPanelRenderer {
             conditions,
             help,
             tool_library,
+            product_tree,
         } = states;
         let raw_input = self.egui_state.take_egui_input(window);
         let mut area = Rect::NOTHING;
@@ -164,6 +167,7 @@ impl SettingsPanelRenderer {
             panel.show(ui, area);
             conditions.show_windows(ui, area);
             tool_library.show(ui, area);
+            product_tree.show(ui, area);
             help.show(ui, area);
         });
         let pixels_per_point = full_output.pixels_per_point;

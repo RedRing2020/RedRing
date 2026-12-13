@@ -12,8 +12,10 @@ impl AppState {
             machining_sequence_open: self.machining_sequence_open,
             operation_list_shown: self.operation_list_shown,
             condition_dialog_open: self.is_condition_dialog_open(),
+            product_tree_shown: self.product_tree_open,
             file_requested: None,
             machining_requested: None,
+            product_tree_requested: false,
             locale_requested: None,
             controls_requested: false,
             about_requested: false,
@@ -43,6 +45,9 @@ impl AppState {
             }
             Some(MachiningMenuItem::ToolLibrary) => self.open_tool_library_window(),
             None => {}
+        }
+        if state.product_tree_requested {
+            self.product_tree_open = !self.product_tree_open;
         }
         if let Some(locale) = state.locale_requested {
             self.set_ui_locale(locale);

@@ -127,7 +127,8 @@ pub fn product_shape_failure_message(error: &ProductShapeError) -> UiMessage {
         ProductShapeError::Stl(_) => message("failure.shape.stl"),
         ProductShapeError::UnknownEntity(_)
         | ProductShapeError::UnknownFace(_)
-        | ProductShapeError::UnknownFaceReference(_) => message("failure.shape.unknown"),
+        | ProductShapeError::UnknownFaceReference(_)
+        | ProductShapeError::UnknownOccurrencePath => message("failure.shape.unknown"),
         ProductShapeError::MixedFaceKinds => message("failure.shape.mixed_faces"),
         ProductShapeError::Tessellation(_) | ProductShapeError::ShellFace(_) => {
             message("failure.shape.tessellation")
