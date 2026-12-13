@@ -315,6 +315,24 @@ impl ProductStructure {
         &self.paths
     }
 
+    /// 出現を、道筋の順（[`Self::paths`] と同じ順）に、その深さ（根の出現は 0）とともにたどる
+    pub(super) fn walk(&self, visit: &mut impl FnMut(usize, &Occurrence)) {
+        self.walk_below(&self.roots, 0, visit);
+    }
+
+    fn walk_below(
+        &self,
+        occurrences: &[Occurrence],
+        depth: usize,
+        visit: &mut impl FnMut(usize, &Occurrence),
+    ) {
+        for occurrence in occurrences {
+            visit(depth, occurrence);
+            let children = &self.definitions[occurrence.definition].occurrences;
+            self.walk_below(children, depth + 1, visit);
+        }
+    }
+
     /// 定義のシェル `shell`（保管先のシェルの位置）の定義（定義の並びの位置）
     pub(super) fn definition_of_shell(&self, shell: usize) -> Option<usize> {
         self.definition_of_shell.get(&shell).copied()

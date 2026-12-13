@@ -277,6 +277,11 @@ pub struct AppState {
     /// 要求されたツールライブラリの操作（描画の後に行う）
     tool_library_action: Option<crate::tool_library_ui::ToolLibraryAction>,
 
+    /// 製品構造のウィンドウを開いているか
+    product_tree_open: bool,
+    /// 製品構造の木の行（ウィンドウを開いている間に作り、製品形状を描き直す・表示を切り替えるときに捨てる）
+    product_tree_rows: Option<Vec<viewmodel::space_model_document::ProductTreeRow>>,
+
     /// ヘルプの「操作の一覧」のウィンドウを開いているか
     help_controls_open: bool,
     /// ヘルプの「バージョンの情報」のウィンドウを開いているか
@@ -387,6 +392,8 @@ impl AppState {
             tool_library,
             tool_library_window: crate::tool_library_ui::ToolLibraryWindow::default(),
             tool_library_action: None,
+            product_tree_open: false,
+            product_tree_rows: None,
             help_controls_open: false,
             help_about_open: false,
             notice: Notice::Startup,

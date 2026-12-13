@@ -97,10 +97,14 @@ pub struct MenuBarUiState {
     pub operation_list_shown: bool,
     /// 条件の編集のダイアログを開いているか（開いている間は、文書・工程を替える項目を選べない）
     pub condition_dialog_open: bool,
+    /// 製品構造のウィンドウを開いているか（「表示」→「製品構造」の選んだ印）
+    pub product_tree_shown: bool,
     /// 「ファイル」で選ばれた項目
     pub file_requested: Option<FileMenuItem>,
     /// 「加工」で選ばれた項目
     pub machining_requested: Option<MachiningMenuItem>,
+    /// 「表示」→「製品構造」が選ばれた
+    pub product_tree_requested: bool,
     /// 「表示」→「言語」で選ばれた言語
     pub locale_requested: Option<UiLocale>,
     /// 「ヘルプ」→「操作の一覧」が選ばれた
@@ -160,6 +164,12 @@ impl MenuBarUiState {
                 });
                 ui.menu_button(self.text("menu.view"), |ui| {
                     keep_items_on_one_line(ui);
+                    let button = egui::Button::new(self.text("menu.view.product_tree"))
+                        .selected(self.product_tree_shown);
+                    if ui.add(button).clicked() {
+                        self.product_tree_requested = true;
+                    }
+                    ui.separator();
                     ui.menu_button(self.text("menu.view.language"), |ui| {
                         keep_items_on_one_line(ui);
                         for (locale, name) in LANGUAGE_CHOICES {
@@ -196,7 +206,13 @@ mod tests {
             .flatten()
             .map(|(_, key, _)| *key)
             .chain(MACHINING_MENU.iter().flatten().map(|(_, key, _)| *key))
-            .chain(["menu.file", "menu.machining", "menu.view", "menu.help"]);
+            .chain([
+                "menu.file",
+                "menu.machining",
+                "menu.view",
+                "menu.view.product_tree",
+                "menu.help",
+            ]);
         for key in keys {
             for locale in [UiLocale::Ja, UiLocale::En] {
                 assert_ne!(

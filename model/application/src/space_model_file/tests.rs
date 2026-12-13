@@ -21,7 +21,7 @@ use crate::machining_sequence::{
     MachiningSequenceRecord, MachiningStock, ToolLibraryId, ToolSetId, ToolSetReference,
 };
 use crate::model_tolerance::ModelTolerance;
-use crate::product_shape::{ProductFaceGeometry, ProductFaceRecord};
+use crate::product_shape::{MAX_OCCURRENCE_DEPTH, ProductFaceGeometry, ProductFaceRecord};
 
 fn uuid(value: u128) -> Uuid {
     Uuid::from_u128(value)
@@ -1495,5 +1495,69 @@ fn corrupted_files_with_a_product_structure_do_not_panic() {
             let _ = read(&corrupted);
         }
         let _ = read(&bytes[..position]);
+    }
+}
+
+#[test]
+fn hidden_occurrence_paths_round_trip_in_an_optional_section() {
+    let mut model = model_with_structure();
+    // 隠した道筋がなければ、区画を書かない
+    assert!(!bytes(&model).windows(4).any(|kind| kind == VIEW));
+    let hidden = vec![occurrence_id(230), occurrence_id(231)];
+    model.shapes.set_path_visible(&hidden, false).unwrap();
+    let written = bytes(&model);
+    assert!(written.windows(4).any(|kind| kind == VIEW));
+
+    let (loaded, _) = read(&written).unwrap();
+    assert_eq!(loaded.shapes.hidden_paths(), &[hidden]);
+    // 隠したのは表示だけで、加工の対象は変わらない
+    assert_eq!(loaded.sequences.records(), model.sequences.records());
+    assert_eq!(bytes(&loaded), written);
+}
+
+#[test]
+fn hidden_paths_not_in_the_product_structure_are_kept() {
+    // 製品構造にない道筋（部品のファイルが見つからないときなど）も、捨てずに書き戻す
+    let body = codec::write_view(&[vec![occurrence_id(999)]]).unwrap();
+    let original = with_extra_section(&bytes(&model_with_structure()), VIEW, 1, 0, &body);
+    let (model, _) = read(&original).unwrap();
+    assert_eq!(model.shapes.hidden_paths(), &[vec![occurrence_id(999)]]);
+    assert!(
+        model
+            .shapes
+            .tree_rows()
+            .iter()
+            .filter(|row| matches!(
+                row.item,
+                crate::product_shape::ProductTreeItem::Occurrence(_)
+            ))
+            .all(|row| row.shown)
+    );
+    assert_eq!(bytes(&model), original);
+}
+
+#[test]
+fn broken_hidden_paths_are_rejected_with_the_reason() {
+    let path = vec![occurrence_id(230)];
+    for (paths, field) in [
+        (vec![Vec::new()], "view.hidden_path"),
+        (
+            vec![vec![occurrence_id(230); MAX_OCCURRENCE_DEPTH + 1]],
+            "view.hidden_path",
+        ),
+        (
+            vec![path.clone(), path.clone()],
+            "view.hidden_path.duplicate",
+        ),
+    ] {
+        let body = codec::write_view(&paths).unwrap();
+        let file = with_extra_section(&bytes(&model_with_structure()), VIEW, 1, 0, &body);
+        assert!(
+            matches!(
+                read(&file),
+                Err(SpaceModelFileError::InvalidSection { kind: VIEW, field: actual }) if actual == field
+            ),
+            "{field}"
+        );
     }
 }

@@ -422,7 +422,7 @@ fn placements_of_the_same_part_share_its_triangles() {
             .unwrap();
     }
     let mut builder = ProductShapeMeshesBuilder::default();
-    for (shell, placement) in store.placed_shells() {
+    for (shell, placement) in store.visible_placed_shells() {
         builder.add_shell(shell, placement, 0.05).unwrap();
     }
     let meshes = builder.finish();
@@ -467,4 +467,41 @@ fn a_step_file_that_cannot_be_read_adds_nothing() {
     assert!(!document.is_modified());
     assert!(document.shapes().shells().is_empty());
     assert_eq!(document.target_face_count(), 0);
+}
+
+#[test]
+fn hiding_a_product_tree_row_hides_its_shapes_keeps_the_target_and_is_saved() {
+    let mut document = SpaceModelDocument::new(NAMES);
+    document
+        .import_step(&step_fixture("plate_with_holes.step"))
+        .unwrap();
+    let path = temporary_file("rrm");
+    document.save_as(&path, "0.1.0").unwrap();
+    let targets = document.target_face_count();
+
+    // STEP の製品は、部品の定義の出現の行になる
+    let [row] = &document.product_tree()[..] else {
+        panic!("one occurrence is read");
+    };
+    assert!(matches!(row.item, ProductTreeItem::Occurrence(_)));
+    assert!(row.shown);
+    let item = row.item.clone();
+
+    assert!(document.set_tree_item_visible(&item, false));
+    assert!(document.is_modified());
+    assert!(!document.product_tree()[0].shown);
+    assert!(document.visible_meshes().placements.is_empty());
+    // 隠しても、加工の対象は変わらない。隠し直しても変わらない
+    assert_eq!(document.target_face_count(), targets);
+    assert!(!document.set_tree_item_visible(&item, false));
+    // 木にない行は、変えない
+    assert!(!document.set_tree_item_visible(&ProductTreeItem::Occurrence(Vec::new()), false));
+
+    // 隠した行は、保存して開き直しても隠したまま
+    document.save_as(&path, "0.1.0").unwrap();
+    let mut opened = SpaceModelDocument::open(&path, NAMES).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(!opened.product_tree()[0].shown);
+    assert!(opened.set_tree_item_visible(&item, true));
+    assert_eq!(opened.visible_meshes().placements.len(), 1);
 }
