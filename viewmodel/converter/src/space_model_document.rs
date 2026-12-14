@@ -25,7 +25,7 @@ use application::product_shape::{
 /// 製品構造の木の行
 pub use application::product_shape::{ProductTreeItem, ProductTreeRow};
 use application::space_model_file::{
-    SpaceModel, SpaceModelFileError, SpaceModelSaveInfo, load_space_model, save_space_model,
+    SpaceModel, SpaceModelFileError, SpaceModelSaveInfo, save_space_model,
 };
 use application::tool_library::align_sequence_tools;
 
@@ -33,6 +33,7 @@ use crate::cam_sim_visualization_converter::create_toolpath_wireframe_vertices;
 use crate::cutting_simulation_session::CuttingToolKind;
 use crate::display_mesh_preparation::DisplayMeshPreparation;
 use crate::mesh_converter::WireframeVertex;
+use crate::model_file_reading::ModelFile;
 use crate::product_shape_converter::{
     ProductShapeDisplaySettings, ProductShapeMesh, ProductShapeMeshes, ProductShapeMeshesBuilder,
     face_set_entity_to_mesh,
@@ -116,16 +117,18 @@ impl SpaceModelDocument {
         )
     }
 
-    /// モデルファイル `path` を開く
+    /// 読んだモデルファイル `file` を、空間モデルの文書にする
     ///
     /// 加工手順がなければ、加工工程を 1 つ持つ加工手順を作る。加工工程は、最初の加工手順の最初の加工工程を編集の
     /// 対象にする（なければ作る）。作る加工手順・加工工程の名前は `names`。
-    ///
-    /// # Errors
-    ///
-    /// モデルファイルを読めない場合。
-    pub fn open(path: &Path, names: DefaultNames<'_>) -> Result<Self, SpaceModelFileError> {
-        let (model, _) = load_space_model(path)?;
+    pub fn from_model_file(file: ModelFile, names: DefaultNames<'_>) -> Self {
+        Self::from_model(*file.model, Some(file.path), names)
+    }
+
+    /// モデルファイル `path` を、今のスレッドで読んで開く（試験で、保存したファイルを開く）
+    #[cfg(test)]
+    pub(crate) fn open(path: &Path, names: DefaultNames<'_>) -> Result<Self, SpaceModelFileError> {
+        let (model, _) = crate::model_file_reading::load_on_current_thread(path)?;
         Ok(Self::from_model(model, Some(path.to_path_buf()), names))
     }
 

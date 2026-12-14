@@ -1284,7 +1284,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_cl_of_previous_conditions_left_in_a_file_is_removed_when_opened() {
-        use application::space_model_file::{load_space_model, save_space_model};
+        use crate::model_file_reading::load_on_current_thread;
+        use application::space_model_file::save_space_model;
 
         let (mut session, mut document) = coarse_session();
         session.submit(&document).unwrap();
@@ -1293,7 +1294,7 @@ pub(crate) mod tests {
         let path = temporary_model_file("outdated");
         document.save_as(&path, "0.1.0").unwrap();
         // 前の版で、素材を変えた後に前の条件の CL を残して保存したファイル
-        let (mut model, info) = load_space_model(&path).unwrap();
+        let (mut model, info) = load_on_current_thread(&path).unwrap();
         let sequence = model.sequences.sequence_ids()[0];
         model
             .sequences

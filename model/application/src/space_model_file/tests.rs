@@ -15,6 +15,7 @@ use geo_entity::{
 use jiff::Timestamp;
 
 use super::*;
+use crate::background_task::{BackgroundTask, TaskOutcome};
 use crate::machining_sequence::{
     MachiningOperationAttributes, MachiningOperationConditions, MachiningOperationContent,
     MachiningOperationId, MachiningOperationRecord, MachiningRevisionKey, MachiningSequenceId,
@@ -490,7 +491,7 @@ fn files_are_saved_without_leaving_a_partial_file_and_loaded_again() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(names, vec![std::ffi::OsString::from("model.rrm")]);
-    let (model, saved) = load_space_model(&path).unwrap();
+    let (model, saved) = load(&path).unwrap();
     assert_eq!(model.id, SpaceModelId(uuid(100)));
     assert_eq!(saved, info());
 
@@ -501,7 +502,7 @@ fn files_are_saved_without_leaving_a_partial_file_and_loaded_again() {
         Err(SpaceModelFileError::Io(_))
     ));
     assert!(matches!(
-        load_space_model(&missing_dir),
+        load(&missing_dir),
         Err(SpaceModelFileError::Io(_))
     ));
     let _ = fs::remove_dir_all(&dir);
@@ -1580,4 +1581,62 @@ fn models_with_more_sections_than_the_reader_accepts_are_not_written() {
         write_space_model(&mut Vec::new(), &model, &info()),
         Err(SpaceModelFileError::InvalidSectionTable("sections"))
     ));
+}
+
+/// モデルファイル `path` を、今のスレッドで読む
+fn load(path: &Path) -> Result<(SpaceModel, SpaceModelSaveInfo), SpaceModelFileError> {
+    let mut task = BackgroundTask::run_on_current_thread(|context: &TaskContext<_>| {
+        load_space_model(path, context)
+    });
+    match task.take_outcome().expect("the reading has finished") {
+        TaskOutcome::Succeeded(loaded) => Ok(loaded),
+        TaskOutcome::Failed(error) => Err(error),
+        outcome => panic!("the reading did not finish: {outcome:?}"),
+    }
+}
+
+#[test]
+fn loading_reports_the_bytes_read_and_stops_when_cancellation_is_requested() {
+    let dir = std::env::temp_dir().join(format!(
+        "redring-space-model-progress-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("model.rrm");
+    save_space_model(&path, &sample_model(), &info()).unwrap();
+    let total = fs::metadata(&path).unwrap().len();
+
+    // 読み終えたら、ファイルのバイト数すべてを読んだと知らせる
+    let mut task = BackgroundTask::run_on_current_thread(|context: &TaskContext<_>| {
+        load_space_model(&path, context)
+    });
+    assert_eq!(
+        task.progress(),
+        Some(SpaceModelFileProgress { done: total, total })
+    );
+    assert!(matches!(
+        task.take_outcome(),
+        Some(TaskOutcome::Succeeded(_))
+    ));
+
+    // 取り消しを頼んでから読み始めると、読まずに止める
+    let (start, started) = std::sync::mpsc::channel::<()>();
+    let reading_path = path.clone();
+    let mut task = BackgroundTask::spawn("model-file-test", move |context: &TaskContext<_>| {
+        started.recv().unwrap();
+        load_space_model(&reading_path, context)
+    })
+    .unwrap_or_else(|_| panic!("the reading thread is spawned"));
+    task.request_cancel();
+    start.send(()).unwrap();
+    let outcome = loop {
+        if let Some(outcome) = task.take_outcome() {
+            break outcome;
+        }
+        std::thread::yield_now();
+    };
+    assert!(matches!(outcome, TaskOutcome::Cancelled), "{outcome:?}");
+    assert_eq!(task.progress(), None);
+    let _ = fs::remove_dir_all(&dir);
 }
