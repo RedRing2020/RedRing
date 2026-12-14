@@ -5,7 +5,6 @@ use super::cutting_simulation::line_vertices;
 use render::mesh_list::{MeshListPart, PlacedMeshListItem};
 use render::vertex_3d::convert_vertex_data_to_mesh_vertices;
 use stage::MeshStage;
-use std::path::Path;
 use viewmodel::product_shape_converter::ProductShapeMeshes;
 
 /// 製品形状の描画用の三角形を、メッシュステージに置く部品の三角形と、キー（エンティティの順の番号）と配置のメッシュに
@@ -38,41 +37,6 @@ pub(super) fn product_mesh_list(
 }
 
 impl AppState {
-    /// STL ファイルを製品形状として取り込み、表示中の製品形状を表示する
-    pub(super) fn import_stl_shape(&mut self, path: &Path) {
-        let file = super::model_file::file_name(path);
-        let started = std::time::Instant::now();
-        let imported = self.document.import_stl(path);
-        let elapsed_ms = super::model_file::millis_since(started);
-        let notice = match imported {
-            Ok(()) => crate::help_ui::Notice::ShapeImported { file },
-            Err(error) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    elapsed_ms,
-                    "product shape import failed: {error}"
-                );
-                self.set_notice(crate::help_ui::Notice::ShapeImportFailed {
-                    file,
-                    reason: viewmodel::failure_message_mapper::product_shape_failure_message(
-                        &error,
-                    ),
-                });
-                return;
-            }
-        };
-        // 読む時間と、反映して製品形状を表示する時間を分けて出す
-        let shown = std::time::Instant::now();
-        self.show_imported_shapes(notice);
-        tracing::info!(
-            path = %path.display(),
-            elapsed_ms,
-            display_ms = super::model_file::millis_since(shown),
-            bytes = super::model_file::file_bytes(path),
-            "product shape imported"
-        );
-    }
-
     /// 形状を取り込んだ後に、計算の条件を確かめ直し、取り込んだこと `notice` を出して、製品形状を表示する
     pub(super) fn show_imported_shapes(&mut self, notice: crate::help_ui::Notice) {
         self.invalidate_conditions();

@@ -26,6 +26,7 @@ pub mod shape_converter;
 pub mod snapshot_converter;
 pub mod space_model_document;
 pub mod step_reading;
+pub mod stl_reading;
 pub mod tool_library_session;
 pub mod toolpath_converter;
 

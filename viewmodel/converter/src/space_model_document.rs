@@ -19,8 +19,8 @@ use application::machining_sequence::{
 };
 use application::model_tolerance::ModelTolerance;
 use application::product_shape::{
-    EntityDisplayProperties, FaceReference, FaceSetEntity3DProperties, ProductShapeError,
-    ProductShapeStore, StepImportReport,
+    EntityDisplayProperties, FaceReference, FaceSetEntity3DProperties, ProductFaceGeometry,
+    ProductShapeError, ProductShapeStore, StepImportReport,
 };
 /// 製品構造の木の行
 pub use application::product_shape::{ProductTreeItem, ProductTreeRow};
@@ -38,6 +38,7 @@ use crate::product_shape_converter::{
     face_set_entity_to_mesh,
 };
 use crate::step_reading::{ModelToleranceChoice, StepReading, StepShapes, StepToleranceMatching};
+use crate::stl_reading::{StlReading, StlShape};
 use crate::tool_library_session::ToolLibrarySession;
 use crate::toolpath_converter::ToolPathVisualizationSettings;
 
@@ -233,13 +234,39 @@ impl SpaceModelDocument {
         &self.model.shapes
     }
 
-    /// STL ファイルを製品形状として取り込み、今の空間モデルに加え、その面を編集の対象の加工手順の加工の対象に加える
-    ///
-    /// # Errors
-    ///
-    /// STL の読み込みの失敗。
-    pub fn import_stl(&mut self, path: &Path) -> Result<(), ProductShapeError> {
-        self.import_shapes(|shapes| shapes.import_stl(path).map(|_| ()))
+    /// STL ファイル `path` の読み込みを、別のスレッドで始める（文書は変えない。読めた形状は、
+    /// [`Self::add_stl_shape`] で加える）
+    pub fn start_stl_reading(&self, path: &Path) -> StlReading {
+        StlReading::start(path.to_path_buf())
+    }
+
+    /// 読んだ STL の形状 `shape` を、面単体のエンティティとして今の空間モデルに加え、その面を編集の対象の加工手順の
+    /// 加工の対象に加える
+    pub fn add_stl_shape(&mut self, shape: StlShape) {
+        let before = self.face_references_before_import();
+        self.model
+            .shapes
+            .add_face(ProductFaceGeometry::Mesh(shape.mesh));
+        self.target_imported_faces(&before);
+    }
+
+    /// STL ファイルを製品形状として取り込む（読み終えるまで、このスレッドで待つ）
+    #[cfg(test)]
+    pub(crate) fn import_stl(&mut self, path: &Path) -> Result<(), ProductShapeError> {
+        use crate::stl_reading::StlReadingOutcome;
+
+        let mut reading = self.start_stl_reading(path);
+        loop {
+            match reading.take_outcome() {
+                Some(StlReadingOutcome::Read(shape)) => {
+                    self.add_stl_shape(shape);
+                    return Ok(());
+                }
+                Some(StlReadingOutcome::Failed(error)) => return Err(error),
+                Some(StlReadingOutcome::Cancelled) => panic!("the reading is not cancelled"),
+                None => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        }
     }
 
     /// STEP ファイル `path` の読み込みを、別のスレッドで始める（この文書のモデルの許容誤差で読み、表示の設定で、
@@ -304,18 +331,6 @@ impl SpaceModelDocument {
                 None => std::thread::sleep(std::time::Duration::from_millis(1)),
             }
         }
-    }
-
-    /// 製品形状を `import` で取り込み、加わった面を編集の対象の加工手順の加工の対象に加える（加工の対象が変われば、
-    /// 工程の改訂の番号が増える）。取り込めたら、保存していない変更にする
-    fn import_shapes<T>(
-        &mut self,
-        import: impl FnOnce(&mut ProductShapeStore) -> Result<T, ProductShapeError>,
-    ) -> Result<T, ProductShapeError> {
-        let before = self.face_references_before_import();
-        let imported = import(&mut self.model.shapes)?;
-        self.target_imported_faces(&before);
-        Ok(imported)
     }
 
     /// 今の製品形状のすべての面の参照（取り込んだ後に、加わった面を見分けるために取っておく）

@@ -1,6 +1,6 @@
 //! `ProductShapeStore` のテスト
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cam_algorithms::SolverGeometry;
 use geo_algorithms::{NurbsSurface3D, Point3D, TriangleMesh3D, Vector3D};
@@ -10,6 +10,7 @@ use geo_contracts::{
 };
 
 use super::*;
+use crate::background_task::{BackgroundTask, TaskOutcome};
 
 /// 底面 z = 0・頂点 z = `height` の四角錐（側面の 4 枚の三角形）
 fn pyramid(height: f64) -> TriangleMesh3D<f64> {
@@ -60,13 +61,24 @@ fn temporary_stl(name: &str) -> PathBuf {
     ))
 }
 
+/// STL ファイル `path` を、このスレッドで読み終えるまで読んだ結果
+fn read_stl(path: &Path) -> Result<TriangleMesh3D<f64>, ProductShapeError> {
+    let mut task = BackgroundTask::run_on_current_thread(|context| read_stl_mesh(path, context));
+    match task.take_outcome() {
+        Some(TaskOutcome::Succeeded(mesh)) => Ok(mesh),
+        Some(TaskOutcome::Failed(error)) => Err(error),
+        _ => panic!("the reading ends without being cancelled"),
+    }
+}
+
 #[test]
-fn importing_an_stl_holds_a_single_face_entity_with_a_face_id() {
+fn an_stl_is_read_into_a_mesh_that_is_added_as_a_single_face_entity() {
     let path = temporary_stl("import");
     geo_io::stl::save_stl(&pyramid(8.0), &path).unwrap();
-    let mut store = ProductShapeStore::new();
-    let added = store.import_stl(&path).unwrap();
+    let mesh = read_stl(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
+    let mut store = ProductShapeStore::new();
+    let added = store.add_face(ProductFaceGeometry::Mesh(mesh));
 
     let [entity] = store.entities() else {
         panic!("one entity is held");
@@ -81,20 +93,17 @@ fn importing_an_stl_holds_a_single_face_entity_with_a_face_id() {
 }
 
 #[test]
-fn importing_an_stl_without_triangles_fails() {
+fn reading_an_stl_without_triangles_fails() {
     let path = temporary_stl("no_triangles");
     std::fs::write(&path, "this is not an STL file\n").unwrap();
-    let mut store = ProductShapeStore::new();
-    let error = store.import_stl(&path).unwrap_err();
+    let error = read_stl(&path).unwrap_err();
     std::fs::remove_file(&path).unwrap();
     assert!(matches!(error, ProductShapeError::Stl(_)), "{error}");
-    assert!(store.entities().is_empty());
 }
 
 #[test]
-fn importing_a_missing_stl_fails() {
-    let mut store = ProductShapeStore::new();
-    let error = store.import_stl(&temporary_stl("missing")).unwrap_err();
+fn reading_a_missing_stl_fails() {
+    let error = read_stl(&temporary_stl("missing")).unwrap_err();
     assert!(
         matches!(
             error,
@@ -105,7 +114,50 @@ fn importing_a_missing_stl_fails() {
         ),
         "{error}"
     );
-    assert!(store.entities().is_empty());
+}
+
+#[test]
+fn reading_an_stl_stops_when_cancellation_is_requested() {
+    let path = temporary_stl("cancel");
+    // 進み具合を知らせる区切り（4096 個）を超える数の三角形
+    let triangles = 5000;
+    let mesh = TriangleMesh3D::new(
+        vec![
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        ],
+        vec![[0, 1, 2]; triangles],
+    )
+    .unwrap();
+    geo_io::stl::save_stl(&mesh, &path).unwrap();
+    let (start, started) = std::sync::mpsc::channel::<()>();
+    let reading_path = path.clone();
+    let mut task = BackgroundTask::spawn("stl-reading-test", move |context| {
+        // 取り消しを頼まれてから読み始める
+        started.recv().unwrap();
+        read_stl_mesh(&reading_path, context).map(|_| ())
+    })
+    .unwrap();
+    task.request_cancel();
+    start.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let outcome = loop {
+        if let Some(outcome) = task.take_outcome() {
+            break outcome;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reading does not stop"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(outcome, TaskOutcome::Cancelled);
+    // 初めの区切り（4096 個の三角形）を知らせたところで止まる
+    let progress = task.progress().unwrap();
+    assert!(progress.done < progress.total, "{progress:?}");
 }
 
 #[test]

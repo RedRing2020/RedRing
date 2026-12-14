@@ -54,6 +54,8 @@ pub enum StlError {
     FormatDetection(String),
     /// 精度変換エラー
     PrecisionConversion(String),
+    /// 進み具合の閉包に止めると言われて、読み込みを途中で止めた
+    Cancelled,
 }
 
 impl fmt::Display for StlError {
@@ -65,6 +67,7 @@ impl fmt::Display for StlError {
             StlError::InvalidTriangle(msg) => write!(f, "Invalid triangle: {}", msg),
             StlError::FormatDetection(msg) => write!(f, "Format detection failed: {}", msg),
             StlError::PrecisionConversion(msg) => write!(f, "Precision conversion failed: {}", msg),
+            StlError::Cancelled => f.write_str("the STL reading was cancelled"),
         }
     }
 }

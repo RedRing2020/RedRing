@@ -2,6 +2,9 @@
 //!
 //! ASCII STLとBinary STLの両方に対応。
 //! 自動フォーマット判定機能付き。
+//!
+//! 読み込みは、三角形の区切りごとに、読んだバイト数とファイルのバイト数を閉包に渡す。閉包が止めると返したら、
+//! 途中で止まり、[`StlError::Cancelled`] を返す。
 
 use crate::error::StlError;
 use geo_contracts::{
@@ -11,36 +14,66 @@ use geo_contracts::{
 use geo_primitives::{Point3D, TriangleMesh3D};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::str::FromStr;
 
-/// STLファイルを読み込む（自動フォーマット判定）
-pub fn load_stl<T: Scalar + FromStr>(path: &Path) -> Result<TriangleMesh3D<T>, StlError>
+/// 読み込みの進み具合を受け取り、続けるか止めるかを返す閉包（引数は、読んだバイト数とファイルのバイト数）
+pub type Progress<'a> = dyn FnMut(u64, u64) -> ControlFlow<()> + 'a;
+
+/// 進み具合を知らせる区切り（三角形の数）
+const TRIANGLE_INTERVAL: usize = 4096;
+
+/// 読んだバイト数 `done`（ファイルのバイト数 `total` までにそろえる）を知らせる
+fn report(progress: &mut Progress<'_>, done: u64, total: u64) -> Result<(), StlError> {
+    match progress(done.min(total), total) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(()) => Err(StlError::Cancelled),
+    }
+}
+
+/// STLファイルを読み込む（自動フォーマット判定。進み具合を `progress` に知らせる）
+pub fn load_stl<T: Scalar + FromStr>(
+    path: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<TriangleMesh3D<T>, StlError>
 where
     T::Err: std::fmt::Debug,
 {
     if is_binary_stl(path)? {
-        load_binary_stl(path)
+        load_binary_stl(path, progress)
     } else {
-        load_ascii_stl(path)
+        load_ascii_stl(path, progress)
     }
 }
 
-/// ASCII STLファイルを読み込む
-pub fn load_ascii_stl<T: Scalar + FromStr>(path: &Path) -> Result<TriangleMesh3D<T>, StlError>
+/// ASCII STLファイルを読み込む（進み具合を `progress` に知らせる）
+pub fn load_ascii_stl<T: Scalar + FromStr>(
+    path: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<TriangleMesh3D<T>, StlError>
 where
     T::Err: std::fmt::Debug,
 {
     let file = File::open(path)?;
-    let reader = BufReader::new(file);
+    let total = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    // 読んだバイト数（行の終わりの改行を含む）
+    let mut done = 0u64;
 
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let mut current_triangle_vertices = Vec::new();
 
-    for line in reader.lines() {
-        let line = line?;
-        let line = line.trim();
+    let mut buffer = String::new();
+    loop {
+        buffer.clear();
+        let read = reader.read_line(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        done += read as u64;
+        let line = buffer.trim();
 
         // Skip empty lines and comments
         if line.is_empty() || line.starts_with('#') {
@@ -93,15 +126,22 @@ where
                 current_triangle_vertices[1],
                 current_triangle_vertices[2],
             ]);
+            if indices.len().is_multiple_of(TRIANGLE_INTERVAL) {
+                report(progress, done, total)?;
+            }
         }
     }
 
     TriangleMesh3D::new(vertices, indices).map_err(|e| StlError::InvalidTriangle(e.to_string()))
 }
 
-/// Binary STLファイルを読み込む
-pub fn load_binary_stl<T: Scalar>(path: &Path) -> Result<TriangleMesh3D<T>, StlError> {
+/// Binary STLファイルを読み込む（進み具合を `progress` に知らせる）
+pub fn load_binary_stl<T: Scalar>(
+    path: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<TriangleMesh3D<T>, StlError> {
     let mut file = File::open(path)?;
+    let total = file.metadata()?.len();
 
     // Skip 80-byte header
     let mut header = [0u8; 80];
@@ -170,6 +210,10 @@ pub fn load_binary_stl<T: Scalar>(path: &Path) -> Result<TriangleMesh3D<T>, StlE
             triangle_vertices[1],
             triangle_vertices[2],
         ]);
+        if indices.len().is_multiple_of(TRIANGLE_INTERVAL) {
+            // 見出し 84 バイトと、三角形 1 つあたり 50 バイト
+            report(progress, 84 + 50 * indices.len() as u64, total)?;
+        }
     }
 
     TriangleMesh3D::new(vertices, indices).map_err(|e| StlError::InvalidTriangle(e.to_string()))
