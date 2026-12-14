@@ -57,18 +57,23 @@ where
 {
     let file = File::open(path)?;
     let total = file.metadata()?.len();
-    let reader = BufReader::new(file);
-    // 読んだバイト数（行の終わりの改行を 1 バイトと数える）
+    let mut reader = BufReader::new(file);
+    // 読んだバイト数（行の終わりの改行を含む）
     let mut done = 0u64;
 
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let mut current_triangle_vertices = Vec::new();
 
-    for line in reader.lines() {
-        let line = line?;
-        done += line.len() as u64 + 1;
-        let line = line.trim();
+    let mut buffer = String::new();
+    loop {
+        buffer.clear();
+        let read = reader.read_line(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        done += read as u64;
+        let line = buffer.trim();
 
         // Skip empty lines and comments
         if line.is_empty() || line.starts_with('#') {
@@ -151,11 +156,7 @@ pub fn load_binary_stl<T: Scalar>(
     let mut indices = Vec::new();
 
     // Read triangles
-    for read in 0..triangle_count as usize {
-        if read > 0 && read.is_multiple_of(TRIANGLE_INTERVAL) {
-            // 見出し 84 バイトと、三角形 1 つあたり 50 バイト
-            report(progress, 84 + 50 * read as u64, total)?;
-        }
+    for _ in 0..triangle_count {
         // Normal vector (12 bytes, 3 f32s) - we'll ignore this and recalculate
         let mut normal_bytes = [0u8; 12];
         file.read_exact(&mut normal_bytes)?;
@@ -209,6 +210,10 @@ pub fn load_binary_stl<T: Scalar>(
             triangle_vertices[1],
             triangle_vertices[2],
         ]);
+        if indices.len().is_multiple_of(TRIANGLE_INTERVAL) {
+            // 見出し 84 バイトと、三角形 1 つあたり 50 バイト
+            report(progress, 84 + 50 * indices.len() as u64, total)?;
+        }
     }
 
     TriangleMesh3D::new(vertices, indices).map_err(|e| StlError::InvalidTriangle(e.to_string()))

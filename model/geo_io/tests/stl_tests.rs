@@ -203,3 +203,32 @@ endsolid test
     assert_eq!(mesh.triangle_count(), 1);
     assert_eq!(mesh.vertex_count(), 3);
 }
+
+#[test]
+fn reading_exactly_one_interval_of_triangles_reports_the_bytes_up_to_its_last_triangle() {
+    // 進み具合を知らせる区切りと同じ数の三角形
+    const TRIANGLES: usize = 4096;
+    const ASCII_END: &str = "endsolid test\n";
+    let lf = ascii_stl(TRIANGLES);
+    let crlf = lf.replace('\n', "\r\n");
+    let cases = [
+        // Binary は最後の三角形で読み終わる
+        ("binary", binary_stl(TRIANGLES as u32), 0),
+        // ASCII は、最後の三角形の後に終わりの行が残る
+        ("ascii lf", lf.into_bytes(), ASCII_END.len()),
+        ("ascii crlf", crlf.into_bytes(), ASCII_END.len() + 1),
+    ];
+    for (name, bytes, rest) in cases {
+        let file = temporary_file(&bytes);
+        let total = bytes.len() as u64;
+
+        let mut reported = Vec::new();
+        let mesh: TriangleMesh3D<f64> = stl::load_stl(file.path(), &mut |done, all| {
+            reported.push((done, all));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(mesh.triangle_count(), TRIANGLES, "{name}");
+        assert_eq!(reported, [(total - rest as u64, total)], "{name}");
+    }
+}
