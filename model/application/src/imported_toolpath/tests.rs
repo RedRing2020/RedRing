@@ -141,6 +141,9 @@ fn the_cl_of_previous_conditions_is_removed() {
 
 #[test]
 fn only_the_outdated_cl_of_the_given_sequence_is_removed() {
+    // 条件を変える前の素材の精度（`one_operation` の手順と同じ）と、変えた後の精度
+    const PRECISION_BEFORE: f64 = 0.05;
+    const PRECISION_AFTER: f64 = 0.2;
     let (mut sequences, sequence, outdated) = one_operation();
     let content = sequences
         .operation_content(sequence, outdated)
@@ -152,7 +155,7 @@ fn only_the_outdated_cl_of_the_given_sequence_is_removed() {
         Vec::new(),
         MachiningStock {
             margins: StockMargins::default(),
-            precision: 0.05,
+            precision: PRECISION_BEFORE,
         },
     );
     let other = sequences.add_operation(other_sequence, content).unwrap();
@@ -167,7 +170,7 @@ fn only_the_outdated_cl_of_the_given_sequence_is_removed() {
                 changed,
                 MachiningStock {
                     margins: StockMargins::default(),
-                    precision: 0.2,
+                    precision: PRECISION_AFTER,
                 },
             )
             .unwrap();
