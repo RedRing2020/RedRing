@@ -142,13 +142,8 @@ impl AppState {
         if self.file_dialog_open() {
             return;
         }
-        // 編集している名前を確定するまで、ファイルの操作を待たせる（最小化して描かない間は、待たずに今の名前で確定する）
-        if self.operation_name_confirm_requested && self.is_operation_name_editing() {
-            if self.window.is_minimized() != Some(true) {
-                return;
-            }
-            self.operation_name_confirm_requested = false;
-            self.confirm_operation_name_edit();
+        if self.waits_for_operation_name_confirm() {
+            return;
         }
         self.submit_requested_file_actions();
         // 要求した操作がファイルを選ぶ画面を開いた（名前を付けて保存など）ら、閉じるまで読み込みの結果を反映しない（選んだ
@@ -163,6 +158,18 @@ impl AppState {
             self.finish_shape_import();
         }
         self.finish_model_open();
+        // 待たせた操作を行う前にも、工程の表で編集している名前を確定する（要求した後に編集を始めた名前も、文書に
+        // 入れてから行う）
+        if self.file_actions.is_empty()
+            && self.can_start_file_action()
+            && self.commands.has_ready()
+            && self.is_operation_name_editing()
+        {
+            self.operation_name_confirm_requested = true;
+            if self.waits_for_operation_name_confirm() {
+                return;
+            }
+        }
         // 待たせた操作のうち、行えるようになったもの（1 つ行うたびに、残りを確かめ直す）。行った操作が要求した操作
         // （保存していない変更の保存）があれば、それを先に出し、残りは次のフレームに行う
         while self.can_start_file_action()
@@ -175,6 +182,20 @@ impl AppState {
         }
         // 待たせていた操作を行う間に要求された操作
         self.submit_requested_file_actions();
+    }
+
+    /// 確定を頼んだ、編集している名前を、まだ確定していないか（確定は、まだ入力欄が受け取っていない打った文字を
+    /// 入れるよう、次の画面の描画で行う。最小化して描かない間は、待たずに今の名前で確定する）
+    fn waits_for_operation_name_confirm(&mut self) -> bool {
+        if !self.operation_name_confirm_requested || !self.is_operation_name_editing() {
+            return false;
+        }
+        if self.window.is_minimized() != Some(true) {
+            return true;
+        }
+        self.operation_name_confirm_requested = false;
+        self.confirm_operation_name_edit();
+        false
     }
 
     /// 要求された操作を、要求の順に実行の係に出す（すぐ実行できるものは行い、ほかは待たせる）。待たせた操作が、取り消して

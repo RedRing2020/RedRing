@@ -294,6 +294,7 @@ fn a_waiting_command_starts_when_the_running_command_finishes() {
     let save_id = start(&mut scheduler, save(), "save");
 
     assert_eq!(scheduler.submit(open(), "open"), Submission::Queued);
+    assert!(!scheduler.has_ready());
     assert_eq!(scheduler.take_ready(), None);
 
     // 待っているコマンドがあっても、実行できるコマンドは実行する
@@ -302,8 +303,12 @@ fn a_waiting_command_starts_when_the_running_command_finishes() {
     assert_eq!(scheduler.take_ready(), None);
 
     scheduler.finish(save_id);
+    // 実行できるか確かめるだけでは、始めない
+    assert!(scheduler.has_ready());
+    assert!(scheduler.has_ready());
     let started = scheduler.take_ready().expect("open starts");
     assert_eq!(started.command, "open");
+    assert!(!scheduler.has_ready());
     assert_eq!(scheduler.take_ready(), None);
 
     // 開くは、実行中のコマンドとして残る

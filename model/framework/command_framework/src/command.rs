@@ -150,6 +150,13 @@ impl<K: PartialEq, C> CommandScheduler<K, C> {
         Submission::Started(self.start(declaration, command))
     }
 
+    /// 待たせたコマンドに、今実行できるものがあるか（何も変えない。[`Self::take_ready`] が始めるものがあるか）
+    pub fn has_ready(&self) -> bool {
+        self.waiting
+            .iter()
+            .any(|entry| !is_blocked(&self.running, &entry.declaration))
+    }
+
     /// 待たせたコマンドのうち、今実行できるものを、先に出したものから 1 つ選び、実行を始める
     ///
     /// 実行できるものがなければ `None`。実行できないコマンドは、待たせたまま順を保つ。
