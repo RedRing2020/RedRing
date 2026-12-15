@@ -75,6 +75,10 @@ impl AppState {
                 );
                 self.set_notice(Notice::ModelSaved { file });
                 if let Some(action) = save.then {
+                    // 工程の表で編集している名前は、確定してから行う（要求した操作と同じく）
+                    if self.is_operation_name_editing() {
+                        self.operation_name_confirm_requested = true;
+                    }
                     self.file_actions.insert(0, action);
                 }
             }

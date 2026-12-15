@@ -156,7 +156,12 @@ impl AppState {
         if self.file_dialog_open() {
             return;
         }
-        self.finish_shape_import();
+        // 今の空間モデルに加える読み込みは、待たせた保存があれば、その保存を始めるまで反映しない（読み込みの最中に
+        // 頼んだ保存が、読み込む前の空間モデルを書くように）。新しい空間モデルを作る読み込みは、保存の方が待つので
+        // 待たせない
+        if self.new_model_import_running() || !self.save_waiting() {
+            self.finish_shape_import();
+        }
         self.finish_model_open();
         // 待たせた操作のうち、行えるようになったもの（1 つ行うたびに、残りを確かめ直す）。行った操作が要求した操作
         // （保存していない変更の保存）があれば、それを先に出し、残りは次のフレームに行う
@@ -190,6 +195,16 @@ impl AppState {
         for command in self.commands.take_cancel_requests() {
             self.cancel_command(command);
         }
+    }
+
+    /// 待たせた操作に、保存があるか
+    fn save_waiting(&self) -> bool {
+        self.waiting_file_actions.iter().any(|action| {
+            matches!(
+                action,
+                FileAction::Save | FileAction::SaveAs | FileAction::SaveTo { .. }
+            )
+        })
     }
 
     /// 次のモデルファイルの操作を始めてよいか（終えることが決まった後・ファイルを選ぶ画面を開いている間は、始めない）
