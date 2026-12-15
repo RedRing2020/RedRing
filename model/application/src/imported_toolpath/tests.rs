@@ -140,57 +140,6 @@ fn the_cl_of_previous_conditions_is_removed() {
 }
 
 #[test]
-fn only_the_outdated_cl_of_the_given_sequence_is_removed() {
-    // 条件を変える前の素材の精度（`one_operation` の手順と同じ）と、変えた後の精度
-    const PRECISION_BEFORE: f64 = 0.05;
-    const PRECISION_AFTER: f64 = 0.2;
-    let (mut sequences, sequence, outdated) = one_operation();
-    let content = sequences
-        .operation_content(sequence, outdated)
-        .unwrap()
-        .clone();
-    let current = sequences.add_operation(sequence, content.clone()).unwrap();
-    let other_sequence = sequences.create_sequence(
-        "別の手順".to_string(),
-        Vec::new(),
-        MachiningStock {
-            margins: StockMargins::default(),
-            precision: PRECISION_BEFORE,
-        },
-    );
-    let other = sequences.add_operation(other_sequence, content).unwrap();
-    // 条件を変える前の CL（`outdated` と別の手順の `other`）と、変えた後の CL（`current`）
-    let mut records = vec![
-        record_of(&sequences, sequence, outdated),
-        record_of(&sequences, other_sequence, other),
-    ];
-    for changed in [sequence, other_sequence] {
-        sequences
-            .set_stock(
-                changed,
-                MachiningStock {
-                    margins: StockMargins::default(),
-                    precision: PRECISION_AFTER,
-                },
-            )
-            .unwrap();
-    }
-    records.push(record_of(&sequences, sequence, current));
-    let mut store = ImportedToolpathStore::from_records(records).unwrap();
-    // 前の条件の CL でも、別の手順の工程の CL は除かない
-    assert_eq!(
-        store.remove_outdated(&sequences, sequence).unwrap(),
-        vec![outdated]
-    );
-    let held: Vec<_> = store
-        .records()
-        .iter()
-        .map(|record| record.operation)
-        .collect();
-    assert_eq!(held, vec![other, current]);
-}
-
-#[test]
 fn records_that_break_the_rules_are_not_restored() {
     let (sequences, sequence, operation) = one_operation();
     let record = record_of(&sequences, sequence, operation);

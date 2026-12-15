@@ -5,7 +5,6 @@
 //! 持ち、工程の改訂の鍵と違えば、今の条件の結果ではない（前の条件の CL は使わないため、改訂が進んだら除く）。
 //! 取り込んだ後は、ジョブマネージャーの成果物に頼らない。
 
-use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -275,25 +274,18 @@ impl ImportedToolpathStore {
         sequences: &MachiningSequenceStore,
         sequence: MachiningSequenceId,
     ) -> Result<Vec<MachiningOperationId>, MachiningSequenceError> {
-        // 工程の並びと CL の並びを 1 回ずつたどる（工程と CL の数に比例する時間で済む）
-        let keys: HashMap<MachiningOperationId, MachiningRevisionKey> = sequences
-            .sequence(sequence)?
-            .operations()
-            .iter()
-            .map(|operation| (operation.id(), operation.revision_key()))
-            .collect();
         let mut removed = Vec::new();
-        self.toolpaths.retain(|toolpath| {
-            let outdated = keys
-                .get(&toolpath.operation)
-                .is_some_and(|key| *key != toolpath.revision_key);
-            if outdated {
-                let operation = toolpath.operation;
+        for operation in sequences.operation_ids(sequence)? {
+            let key = sequences.operation_revision_key(sequence, operation)?;
+            if self
+                .get(operation)
+                .is_some_and(|toolpath| toolpath.revision_key != key)
+            {
+                self.remove(operation);
                 tracing::info!(%operation, "Removed the CL of the previous conditions");
                 removed.push(operation);
             }
-            !outdated
-        });
+        }
         Ok(removed)
     }
 }
