@@ -1253,8 +1253,8 @@ pub(crate) mod tests {
             "redring_cutting_simulation_session_hidden_{}.stl",
             std::process::id()
         ));
-        let mesh = match document.shapes().records().remove(0).geometry {
-            application::product_shape::ProductFaceGeometry::Mesh(mesh) => mesh,
+        let mesh = match document.shapes().records().remove(0).geometry.as_ref() {
+            application::product_shape::ProductFaceGeometry::Mesh(mesh) => mesh.clone(),
             application::product_shape::ProductFaceGeometry::Surface(_) => unreachable!(),
         };
         geo_io::stl::save_stl(&mesh, &stl).unwrap();
@@ -1307,7 +1307,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(model.toolpaths.records().len(), 1);
-        save_space_model(&path, &model, &info).unwrap();
+        save_space_model(&path, &model.snapshot(), &info).unwrap();
 
         // 開くときに除き、保存していない変更にはしない
         let opened = SpaceModelDocument::open(&path, NAMES).unwrap();
@@ -1463,8 +1463,8 @@ pub(crate) mod tests {
             "redring_cutting_simulation_session_more_{}.stl",
             std::process::id()
         ));
-        let mesh = match more.shapes().records().remove(0).geometry {
-            application::product_shape::ProductFaceGeometry::Mesh(mesh) => mesh,
+        let mesh = match more.shapes().records().remove(0).geometry.as_ref() {
+            application::product_shape::ProductFaceGeometry::Mesh(mesh) => mesh.clone(),
             application::product_shape::ProductFaceGeometry::Surface(_) => unreachable!(),
         };
         geo_io::stl::save_stl(&mesh, &path).unwrap();

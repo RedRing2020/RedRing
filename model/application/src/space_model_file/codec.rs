@@ -161,7 +161,7 @@ pub(super) fn write_faces(faces: &[ProductFaceRecord]) -> Result<Vec<u8>, SpaceM
     for face in faces {
         out.uuid(face.entity_id.as_uuid());
         out.uuid(face.face_id.as_uuid());
-        match &face.geometry {
+        match face.geometry.as_ref() {
             ProductFaceGeometry::Mesh(mesh) => {
                 out.u8(GEOMETRY_TRIANGLE_MESH);
                 write_triangle_mesh(&mut out.0, mesh).map_err(geometry_write_error)?;
@@ -198,7 +198,7 @@ pub(super) fn read_faces(bytes: &[u8]) -> Result<Vec<ProductFaceRecord>, FieldEr
         faces.push(ProductFaceRecord {
             entity_id,
             face_id,
-            geometry,
+            geometry: Arc::new(geometry),
             display: read_display(&mut cursor)?,
             attributes: read_attributes(&mut cursor)?,
             metadata: read_metadata(&mut cursor)?,
@@ -735,7 +735,7 @@ pub(super) fn read_toolpaths(bytes: &[u8]) -> Result<Vec<ImportedToolpathRecord>
         let revision_key = MachiningRevisionKey::from_uuid(cursor.uuid()?);
         let edit_number = cursor.u32()?;
         let length = usize::try_from(cursor.u64()?).map_err(|_| "toolpath.artifact")?;
-        let artifact = cursor.take(length)?.to_vec();
+        let artifact = Arc::from(cursor.take(length)?);
         toolpaths.push(ImportedToolpathRecord {
             operation,
             revision,

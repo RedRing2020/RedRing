@@ -78,7 +78,8 @@ pub enum ProductFaceGeometry {
 #[derive(Debug, Clone)]
 pub struct ProductFace {
     id: FaceId,
-    geometry: ProductFaceGeometry,
+    /// 形状（書き替えないので、空間モデルの写しと共有する）
+    geometry: Arc<ProductFaceGeometry>,
 }
 
 impl ProductFace {
@@ -87,7 +88,7 @@ impl ProductFace {
     }
 
     pub(crate) fn geometry(&self) -> &ProductFaceGeometry {
-        &self.geometry
+        self.geometry.as_ref()
     }
 }
 
@@ -746,7 +747,8 @@ impl std::error::Error for ProductShapeError {}
 pub struct ProductFaceRecord {
     pub entity_id: EntityId,
     pub face_id: FaceId,
-    pub geometry: ProductFaceGeometry,
+    /// 形状（保管先の面と共有する）
+    pub geometry: Arc<ProductFaceGeometry>,
     pub display: DisplayAttributes,
     pub attributes: Attributes,
     pub metadata: Metadata,
@@ -1137,7 +1139,7 @@ impl ProductShapeStore {
             .map(|entity| ProductFaceRecord {
                 entity_id: entity.id(),
                 face_id: entity.face().id(),
-                geometry: entity.face().geometry().clone(),
+                geometry: Arc::clone(&entity.face().geometry),
                 display: entity.display().clone(),
                 attributes: entity.0.attributes().clone(),
                 metadata: entity.0.metadata().clone(),
@@ -1150,7 +1152,7 @@ impl ProductShapeStore {
         let face_id = FaceId::new_random();
         let entity = ProductFaceEntity(GeometricEntity::new(ProductFace {
             id: face_id,
-            geometry,
+            geometry: Arc::new(geometry),
         }));
         let added = AddedProductFace {
             entity_id: entity.id(),

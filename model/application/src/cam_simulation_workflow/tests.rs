@@ -1122,7 +1122,7 @@ fn the_toolpath_of_an_imported_result_is_copied_into_the_space_model() {
         ImportedToolpathState::Current
     );
     let record = toolpaths.records()[0].clone();
-    assert_eq!(record.artifact, result.toolpath_artifact);
+    assert_eq!(&record.artifact[..], &result.toolpath_artifact[..]);
     assert_eq!(
         record.revision_key,
         machining
