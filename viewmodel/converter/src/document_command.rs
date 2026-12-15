@@ -27,7 +27,7 @@ pub enum DocumentTarget {
 pub enum DocumentCommandKind {
     /// 空間モデルを入れ替える（新規・開く）
     ReplaceModel,
-    /// モデルファイルを開き、表示用の三角形を別のスレッドで作り終えたら、空間モデルを入れ替える
+    /// モデルファイルを別のスレッドで読み、表示用の三角形を作り終えたら、空間モデルを入れ替える
     ReplaceModelInBackground,
     /// モデルファイルに保存する
     SaveModel,

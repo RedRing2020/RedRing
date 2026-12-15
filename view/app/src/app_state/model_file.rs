@@ -69,7 +69,7 @@ impl FileAction {
     fn command_kind(&self) -> DocumentCommandKind {
         match self {
             Self::New => DocumentCommandKind::ReplaceModel,
-            // 開いた後、表示用の三角形を別のスレッドで作る
+            // 別のスレッドで読み、表示用の三角形を作る
             Self::OpenPath(_) | Self::NewFromStepPath(_) => {
                 DocumentCommandKind::ReplaceModelInBackground
             }
