@@ -755,6 +755,15 @@ fn a_snapshot_shares_the_large_data_and_is_not_changed_by_later_edits() {
     let mut written = Vec::new();
     write_space_model(&mut written, &snapshot, &info()).unwrap();
     assert_eq!(written, original);
+
+    // シェルの B-rep の表も共有する
+    let model = model_with_shells();
+    let snapshot = model.snapshot();
+    let held = model.shapes.shell_records();
+    assert!(!held.is_empty());
+    for (shared, held) in snapshot.shells.iter().zip(&held) {
+        assert!(Arc::ptr_eq(&shared.brep, &held.brep));
+    }
 }
 
 #[test]
