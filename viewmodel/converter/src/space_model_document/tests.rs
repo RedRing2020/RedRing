@@ -138,7 +138,7 @@ fn model_file_targeting_the_first_face(path: &Path) {
 fn opened_documents_keep_the_saved_target_faces_without_a_change() {
     let path = temporary_file("rrm");
     model_file_targeting_the_first_face(&path);
-    let (saved, _) = load_space_model(&path).unwrap();
+    let (saved, _) = crate::model_file_reading::load_on_current_thread(&path).unwrap();
 
     // 加工の対象は、保存したまま（隠した面を含み、表示中の面を含まない。表示中の面に合わせない）。工程の改訂も
     // 変わらない

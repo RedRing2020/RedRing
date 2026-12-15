@@ -21,6 +21,7 @@ pub mod feature_command_converter;
 pub mod inverse_offset_shape_converter;
 pub mod mesh_converter;
 pub mod message_catalog;
+pub mod model_file_reading;
 pub mod product_shape_converter;
 pub mod shape_converter;
 pub mod snapshot_converter;

@@ -21,6 +21,7 @@ use cam_core::{ArtifactHeaderV1, ArtifactKind, ArtifactPayload, ExtAttribute, re
 pub use cam_core::{BinaryFormatError, FORMAT_VERSION_MAJOR_V1};
 use uuid::Uuid;
 
+use crate::background_task::{TaskContext, TaskFailure};
 use crate::binary_section::{ByteWriter, SECTION_REQUIRED, read_sections, write_section};
 use crate::imported_toolpath::{ImportedToolpathRestoreError, ImportedToolpathStore};
 use crate::machining_sequence::{
@@ -502,21 +503,77 @@ pub fn save_space_model(
     })
 }
 
-/// モデルファイル `path` を読む
+/// モデルファイルの読み込みの進み具合（バイト数）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpaceModelFileProgress {
+    /// 読んだバイト数
+    pub done: u64,
+    /// ファイルのバイト数
+    pub total: u64,
+}
+
+/// 一度に読むバイト数の上限（この区切りごとに、進み具合を知らせ、取り消しを確かめる）
+const READ_CHUNK_BYTES: usize = 1 << 20;
+
+/// 読んだバイト数を `context` に知らせ、取り消しを頼まれていれば読むのをやめる読み手
+struct ReportingReader<'a, R> {
+    inner: R,
+    context: &'a TaskContext<SpaceModelFileProgress>,
+    done: u64,
+    total: u64,
+}
+
+impl<R: Read> Read for ReportingReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.context.is_cancel_requested() {
+            return Err(std::io::Error::other(
+                "the model file reading was cancelled",
+            ));
+        }
+        let limit = buf.len().min(READ_CHUNK_BYTES);
+        let read = self.inner.read(&mut buf[..limit])?;
+        self.done += read as u64;
+        self.context.report_progress(SpaceModelFileProgress {
+            done: self.done.min(self.total),
+            total: self.total,
+        });
+        Ok(read)
+    }
+}
+
+/// モデルファイル `path` を読む（読んだバイト数を `context` に知らせ、取り消しを頼まれていれば止める）
 ///
 /// # Errors
 ///
-/// ファイルを読めない場合、大きさの上限を超える場合、`read_space_model` の誤り。
+/// ファイルを読めない場合、大きさの上限を超える場合、`read_space_model` の誤り。取り消しを頼まれて止めた場合
+/// （[`TaskFailure::Cancelled`]）。
 pub fn load_space_model(
     path: &Path,
-) -> Result<(SpaceModel, SpaceModelSaveInfo), SpaceModelFileError> {
-    let file = fs::File::open(path)?;
-    if file.metadata()?.len() > MAX_SPACE_MODEL_FILE_BYTES {
-        return Err(SpaceModelFileError::TooLarge);
+    context: &TaskContext<SpaceModelFileProgress>,
+) -> Result<(SpaceModel, SpaceModelSaveInfo), TaskFailure<SpaceModelFileError>> {
+    let file = fs::File::open(path).map_err(|error| TaskFailure::Failed(error.into()))?;
+    let total = file
+        .metadata()
+        .map_err(|error| TaskFailure::Failed(error.into()))?
+        .len();
+    if total > MAX_SPACE_MODEL_FILE_BYTES {
+        return Err(TaskFailure::Failed(SpaceModelFileError::TooLarge));
     }
     // 開いた後に大きくなっても、上限より多くは読まない（上限を超えた分は、本体の後ろの余りの誤りになる）
-    let mut reader = std::io::BufReader::new(file.take(MAX_SPACE_MODEL_FILE_BYTES + 1));
-    read_space_model(&mut reader)
+    let mut reader = std::io::BufReader::new(ReportingReader {
+        inner: file.take(MAX_SPACE_MODEL_FILE_BYTES + 1),
+        context,
+        done: 0,
+        total,
+    });
+    read_space_model(&mut reader).map_err(|error| {
+        // 取り消しで読むのをやめたときの誤りは、取り消しにする
+        if context.is_cancel_requested() {
+            TaskFailure::Cancelled
+        } else {
+            TaskFailure::Failed(error)
+        }
+    })
 }
 
 /// 保存の一時のファイルの名前（同じフォルダに置き、名前の変更で置き換える。保存ごとに違う名前にし、同時の保存・
