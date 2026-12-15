@@ -369,7 +369,7 @@ fn degenerate_tori_keep_their_shape_through_the_model_file() {
         saved_at_ms: 0,
     };
     let mut written = Vec::new();
-    write_space_model(&mut written, &model, &info).unwrap();
+    write_space_model(&mut written, &model.snapshot(), &info).unwrap();
     let (loaded, _) = read_space_model(&mut written.as_slice()).unwrap();
 
     let (before, after) = (model.shapes.shell_records(), loaded.shapes.shell_records());
@@ -392,6 +392,6 @@ fn degenerate_tori_keep_their_shape_through_the_model_file() {
     }
     // 開いて何も変えずに保存し直すと、同じバイト列になる
     let mut rewritten = Vec::new();
-    write_space_model(&mut rewritten, &loaded, &info).unwrap();
+    write_space_model(&mut rewritten, &loaded.snapshot(), &info).unwrap();
     assert_eq!(rewritten, written);
 }

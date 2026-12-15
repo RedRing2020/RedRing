@@ -15,23 +15,27 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cam_core::{ArtifactHeaderV1, ArtifactKind, ArtifactPayload, ExtAttribute, read_artifact_v1};
 /// 共通のヘッダ・形式の誤り（[`SpaceModelFileError::Format`] の中身）と、読める共通のヘッダの大きい版
 pub use cam_core::{BinaryFormatError, FORMAT_VERSION_MAJOR_V1};
+use geo_entity::OccurrenceId;
 use uuid::Uuid;
 
 use crate::background_task::{TaskContext, TaskFailure};
 use crate::binary_section::{ByteWriter, SECTION_REQUIRED, read_sections, write_section};
-use crate::imported_toolpath::{ImportedToolpathRestoreError, ImportedToolpathStore};
+use crate::imported_toolpath::{
+    ImportedToolpathRecord, ImportedToolpathRestoreError, ImportedToolpathStore,
+};
 use crate::machining_sequence::{
-    MachiningOperationId, MachiningSequenceError, MachiningSequenceId,
+    MachiningOperationId, MachiningSequenceError, MachiningSequenceId, MachiningSequenceRecord,
     MachiningSequenceRestoreError, MachiningSequenceStore,
 };
 use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{
-    ProductShapeError, ProductShapeRestoreError, ProductShapeStore, ProductStructureRecord,
-    StepImportReport, StepShapes,
+    ProductFaceRecord, ProductShapeError, ProductShapeRestoreError, ProductShapeStore,
+    ProductShellRecord, ProductStructureRecord, StepImportReport, StepShapes,
 };
 
 /// 読み込むモデルファイルの大きさの上限（バイト）
@@ -100,7 +104,8 @@ struct PreservedSection {
     kind: [u8; 4],
     version: u16,
     flags: u16,
-    body: Vec<u8>,
+    /// 中身（書き替えないので、空間モデルの写しと共有する）
+    body: Arc<[u8]>,
 }
 
 /// 空間モデル（モデルの許容誤差、製品形状と加工手順・加工工程、取り込んだ CL）
@@ -118,10 +123,44 @@ pub struct SpaceModel {
     ext_attributes: Vec<ExtAttribute>,
 }
 
+/// ある時点の空間モデルの写し（モデルファイルに書く中身）
+///
+/// 面の形状・B-rep の表・CL・書き戻す区画は、空間モデルと共有する（写しを作っても、大きなデータはコピーしない）。
+/// 写しを作った後に空間モデルを変えても、写しは変わらない。
+#[derive(Debug)]
+pub struct SpaceModelSnapshot {
+    id: SpaceModelId,
+    tolerance: ModelTolerance,
+    faces: Vec<ProductFaceRecord>,
+    shells: Vec<ProductShellRecord>,
+    structure: ProductStructureRecord,
+    hidden_paths: Vec<Vec<OccurrenceId>>,
+    sequences: Vec<MachiningSequenceRecord>,
+    toolpaths: Vec<ImportedToolpathRecord>,
+    preserved: Vec<PreservedSection>,
+    ext_attributes: Vec<ExtAttribute>,
+}
+
 impl SpaceModel {
     /// モデルの許容誤差
     pub fn tolerance(&self) -> ModelTolerance {
         self.tolerance
+    }
+
+    /// 今の空間モデルの写し（モデルファイルに書く中身）
+    pub fn snapshot(&self) -> SpaceModelSnapshot {
+        SpaceModelSnapshot {
+            id: self.id,
+            tolerance: self.tolerance,
+            faces: self.shapes.records(),
+            shells: self.shapes.shell_records(),
+            structure: self.shapes.structure_record(),
+            hidden_paths: self.shapes.hidden_paths().to_vec(),
+            sequences: self.sequences.records(),
+            toolpaths: self.toolpaths.records().to_vec(),
+            preserved: self.preserved.clone(),
+            ext_attributes: self.ext_attributes.clone(),
+        }
     }
 
     /// 読んだ STEP の形状 `shapes` を製品形状に加え、読み込みの結果を返す
@@ -259,14 +298,14 @@ impl From<cam_core::BinaryFormatError> for SpaceModelFileError {
     }
 }
 
-/// 空間モデル `model` を、保存したときの情報 `info` とともにモデルファイルの形式で書く
+/// 空間モデルの写し `model` を、保存したときの情報 `info` とともにモデルファイルの形式で書く
 ///
 /// # Errors
 ///
 /// 書き込みの失敗、個数・長さが形式に収まらない場合、区画の数が読み込みの上限を超える場合。
 pub(crate) fn write_space_model<W: Write>(
     writer: &mut W,
-    model: &SpaceModel,
+    model: &SpaceModelSnapshot,
     info: &SpaceModelSaveInfo,
 ) -> Result<(), SpaceModelFileError> {
     let mut sections = vec![
@@ -275,44 +314,37 @@ pub(crate) fn write_space_model<W: Write>(
             SECTION_REQUIRED,
             codec::write_info(model.id.0, model.tolerance, info)?,
         ),
-        (
-            FACE,
-            SECTION_REQUIRED,
-            codec::write_faces(&model.shapes.records())?,
-        ),
+        (FACE, SECTION_REQUIRED, codec::write_faces(&model.faces)?),
         (
             MSEQ,
             SECTION_REQUIRED,
-            codec::write_sequences(&model.sequences.records())?,
+            codec::write_sequences(&model.sequences)?,
         ),
     ];
     // シェルがなければ、区画を書かない（シェルのないモデルファイルは、区画を知らない前の版でも開ける）
-    let shells = model.shapes.shell_records();
-    if !shells.is_empty() {
-        sections.push((SHEL, SECTION_REQUIRED, codec::write_shells(&shells)?));
+    if !model.shells.is_empty() {
+        sections.push((SHEL, SECTION_REQUIRED, codec::write_shells(&model.shells)?));
     }
     // 製品構造がなければ、区画を書かない
-    let structure = model.shapes.structure_record();
+    let structure = &model.structure;
     if !structure.definitions.is_empty() || !structure.occurrences.is_empty() {
         sections.push((
             INST,
             SECTION_REQUIRED,
-            codec::write_structure(&structure, &shells)?,
+            codec::write_structure(structure, &model.shells)?,
         ));
     }
     // 隠した道筋がなければ、区画を書かない
-    let hidden_paths = model.shapes.hidden_paths();
-    if !hidden_paths.is_empty() {
-        sections.push((VIEW, 0, codec::write_view(hidden_paths)?));
+    if !model.hidden_paths.is_empty() {
+        sections.push((VIEW, 0, codec::write_view(&model.hidden_paths)?));
     }
     // 取り込んだ CL がなければ、区画を書かない
-    if !model.toolpaths.records().is_empty() {
-        sections.push((CLDT, 0, codec::write_toolpaths(model.toolpaths.records())?));
+    if !model.toolpaths.is_empty() {
+        sections.push((CLDT, 0, codec::write_toolpaths(&model.toolpaths)?));
     }
     // 計算の条件を設定していない工程がなければ、区画を書かない
     let not_set: Vec<MachiningOperationId> = model
         .sequences
-        .records()
         .iter()
         .flat_map(|sequence| &sequence.operations)
         .filter(|operation| !operation.conditions_set)
@@ -405,7 +437,7 @@ pub(crate) fn read_space_model<R: Read>(
                 kind,
                 version,
                 flags: section.flags,
-                body: body.to_vec(),
+                body: Arc::from(body),
             });
             continue;
         };
@@ -484,15 +516,15 @@ pub(crate) fn read_space_model<R: Read>(
     Ok((model, save_info))
 }
 
-/// 空間モデル `model` をモデルファイル `path` に保存する（一時の名前で書き終えてから名前を変え、書きかけのファイルを
-/// 残さない）
+/// 空間モデルの写し `model` をモデルファイル `path` に保存する（一時の名前で書き終えてから名前を変え、書きかけの
+/// ファイルを残さない）
 ///
 /// # Errors
 ///
 /// 書き込み・名前の変更の失敗、個数・長さが形式に収まらない場合。
 pub fn save_space_model(
     path: &Path,
-    model: &SpaceModel,
+    model: &SpaceModelSnapshot,
     info: &SpaceModelSaveInfo,
 ) -> Result<(), SpaceModelFileError> {
     platform_foundation::file::replace_file(path, &temporary_path(path), |file| {

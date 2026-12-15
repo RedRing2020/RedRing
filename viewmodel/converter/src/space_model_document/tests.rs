@@ -128,7 +128,7 @@ fn model_file_targeting_the_first_face(path: &Path) {
     };
     save_space_model(
         path,
-        &SpaceModel::new(ModelTolerance::DEFAULT, shapes, sequences),
+        &SpaceModel::new(ModelTolerance::DEFAULT, shapes, sequences).snapshot(),
         &info,
     )
     .unwrap();
@@ -263,7 +263,7 @@ fn model_files_without_machining_sequences_get_one_operation() {
         program_version: "0.1.0".to_string(),
         saved_at_ms: 0,
     };
-    save_space_model(&path, &model, &info).unwrap();
+    save_space_model(&path, &model.snapshot(), &info).unwrap();
 
     let document = SpaceModelDocument::open(&path, NAMES).unwrap();
     assert_eq!(

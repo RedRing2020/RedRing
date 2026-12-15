@@ -225,7 +225,7 @@ impl SpaceModelDocument {
             program_version: program_version.to_string(),
             saved_at_ms,
         };
-        save_space_model(path, &self.model, &info)?;
+        save_space_model(path, &self.model.snapshot(), &info)?;
         self.path = Some(path.to_path_buf());
         self.unsaved_name = None;
         self.modified = false;

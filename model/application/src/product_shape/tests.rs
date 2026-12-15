@@ -374,8 +374,11 @@ fn records_are_restored_with_the_same_ids_and_contents() {
         again[1].attributes.get(user_code()),
         Some(&geo_entity::AttributeValue::Float(180.0))
     );
-    assert!(matches!(again[0].geometry, ProductFaceGeometry::Surface(_)));
-    let ProductFaceGeometry::Mesh(mesh) = &again[1].geometry else {
+    assert!(matches!(
+        *again[0].geometry,
+        ProductFaceGeometry::Surface(_)
+    ));
+    let ProductFaceGeometry::Mesh(mesh) = again[1].geometry.as_ref() else {
         panic!("the second face is a mesh");
     };
     assert_eq!(mesh.triangle_count(), 4);
@@ -743,7 +746,7 @@ fn write_shell_samples() {
     );
     crate::space_model_file::save_space_model(
         std::path::Path::new(&path),
-        &model,
+        &model.snapshot(),
         &crate::space_model_file::SpaceModelSaveInfo {
             program_version: "shell samples".to_string(),
             saved_at_ms: 0,

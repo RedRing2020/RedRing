@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use cam_core::{
     MachiningBoundary, MachiningStage, OperationSpec, RectangleBoundary, ScanlineCutDirection,
@@ -84,7 +85,7 @@ fn face_records() -> Vec<ProductFaceRecord> {
         ProductFaceRecord {
             entity_id: EntityId::from_uuid(uuid(1)),
             face_id: FaceId::from_uuid(uuid(2)),
-            geometry: ProductFaceGeometry::Mesh(triangle()),
+            geometry: Arc::new(ProductFaceGeometry::Mesh(triangle())),
             display: DisplayAttributes {
                 color: [0.2, 0.4, 0.6, 1.0],
                 line_style: StrokePattern::Dashed,
@@ -98,7 +99,7 @@ fn face_records() -> Vec<ProductFaceRecord> {
         ProductFaceRecord {
             entity_id: EntityId::from_uuid(uuid(3)),
             face_id: FaceId::from_uuid(uuid(4)),
-            geometry: ProductFaceGeometry::Surface(plane()),
+            geometry: Arc::new(ProductFaceGeometry::Surface(plane())),
             display: DisplayAttributes::default(),
             attributes: Attributes::new(),
             metadata,
@@ -215,7 +216,7 @@ fn info() -> SpaceModelSaveInfo {
 
 fn bytes(model: &SpaceModel) -> Vec<u8> {
     let mut bytes = Vec::new();
-    write_space_model(&mut bytes, model, &info()).unwrap();
+    write_space_model(&mut bytes, &model.snapshot(), &info()).unwrap();
     bytes
 }
 
@@ -240,7 +241,7 @@ fn assert_same_faces(actual: &[ProductFaceRecord], expected: &[ProductFaceRecord
             (am.created_at, am.modified_at),
             (em.created_at, em.modified_at)
         );
-        match (&a.geometry, &e.geometry) {
+        match (a.geometry.as_ref(), e.geometry.as_ref()) {
             (ProductFaceGeometry::Mesh(a), ProductFaceGeometry::Mesh(e)) => {
                 assert_eq!(a.vertices(), e.vertices());
                 assert_eq!(a.indices(), e.indices());
@@ -484,7 +485,7 @@ fn files_are_saved_without_leaving_a_partial_file_and_loaded_again() {
     let path = dir.join("model.rrm");
     fs::write(&path, b"old").unwrap();
 
-    save_space_model(&path, &sample_model(), &info()).unwrap();
+    save_space_model(&path, &sample_model().snapshot(), &info()).unwrap();
     // 一時のファイルを残さない
     let names: Vec<_> = fs::read_dir(&dir)
         .unwrap()
@@ -498,7 +499,7 @@ fn files_are_saved_without_leaving_a_partial_file_and_loaded_again() {
     // 書けないときは、前のファイルを残し、一時のファイルも残さない
     let missing_dir = dir.join("missing").join("model.rrm");
     assert!(matches!(
-        save_space_model(&missing_dir, &sample_model(), &info()),
+        save_space_model(&missing_dir, &sample_model().snapshot(), &info()),
         Err(SpaceModelFileError::Io(_))
     ));
     assert!(matches!(
@@ -716,6 +717,47 @@ fn sequences_of_a_newer_version_are_rejected() {
 }
 
 #[test]
+fn a_snapshot_shares_the_large_data_and_is_not_changed_by_later_edits() {
+    use crate::imported_toolpath::{ImportedToolpathRecord, tests::toolpath_artifact};
+    let record = ImportedToolpathRecord {
+        operation: MachiningOperationId::from_uuid(uuid(13)),
+        revision: NonZeroU32::new(3).unwrap(),
+        revision_key: MachiningRevisionKey::from_uuid(uuid(14)),
+        edit_number: 2,
+        artifact: toolpath_artifact(2.5).into(),
+    };
+    let mut written_model = sample_model();
+    written_model.toolpaths = ImportedToolpathStore::from_records(vec![record]).unwrap();
+    // 知らない区画を持つファイルを開いたモデル（区画を書き戻す）
+    let original = with_extra_section(&bytes(&written_model), *b"ZZZZ", 1, 0, b"preserved");
+    let (mut model, _) = read(&original).unwrap();
+
+    let snapshot = model.snapshot();
+    // 写しは、別のスレッドに渡して書ける
+    fn sendable<T: Send + 'static>(_: &T) {}
+    sendable(&snapshot);
+    // 面の形状・CL・書き戻す区画は、コピーせずに共有する
+    for (shared, held) in snapshot.faces.iter().zip(model.shapes.records()) {
+        assert!(Arc::ptr_eq(&shared.geometry, &held.geometry));
+    }
+    assert!(Arc::ptr_eq(
+        &snapshot.toolpaths[0].artifact,
+        &model.toolpaths.records()[0].artifact
+    ));
+    assert!(Arc::ptr_eq(
+        &snapshot.preserved[0].body,
+        &model.preserved[0].body
+    ));
+
+    // 写しを作った後に変えても、写しは変わらない
+    model.shapes.add_face(ProductFaceGeometry::Surface(plane()));
+    model.toolpaths = ImportedToolpathStore::new();
+    let mut written = Vec::new();
+    write_space_model(&mut written, &snapshot, &info()).unwrap();
+    assert_eq!(written, original);
+}
+
+#[test]
 fn imported_toolpaths_round_trip_in_an_optional_section() {
     use crate::imported_toolpath::{ImportedToolpathRecord, tests::toolpath_artifact};
     let record = ImportedToolpathRecord {
@@ -723,7 +765,7 @@ fn imported_toolpaths_round_trip_in_an_optional_section() {
         revision: NonZeroU32::new(3).unwrap(),
         revision_key: MachiningRevisionKey::from_uuid(uuid(14)),
         edit_number: 2,
-        artifact: toolpath_artifact(2.5),
+        artifact: toolpath_artifact(2.5).into(),
     };
     let mut model = sample_model();
     model.toolpaths = ImportedToolpathStore::from_records(vec![record.clone()]).unwrap();
@@ -1578,7 +1620,7 @@ fn models_with_more_sections_than_the_reader_accepts_are_not_written() {
         .set_path_visible(&[occurrence_id(230)], false)
         .unwrap();
     assert!(matches!(
-        write_space_model(&mut Vec::new(), &model, &info()),
+        write_space_model(&mut Vec::new(), &model.snapshot(), &info()),
         Err(SpaceModelFileError::InvalidSectionTable("sections"))
     ));
 }
@@ -1604,7 +1646,7 @@ fn loading_reports_the_bytes_read_and_stops_when_cancellation_is_requested() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("model.rrm");
-    save_space_model(&path, &sample_model(), &info()).unwrap();
+    save_space_model(&path, &sample_model().snapshot(), &info()).unwrap();
     let total = fs::metadata(&path).unwrap().len();
 
     // 読み終えたら、ファイルのバイト数すべてを読んだと知らせる

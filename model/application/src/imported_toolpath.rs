@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use cam_core::read_toolpath_artifact_v1;
 
@@ -30,8 +31,8 @@ pub struct ImportedToolpathRecord {
     pub revision_key: MachiningRevisionKey,
     /// CL の編集の番号（0 は、計算の結果から編集していない）
     pub edit_number: u32,
-    /// CL（ツールパスの成果物のバイト列）
-    pub artifact: Vec<u8>,
+    /// CL（ツールパスの成果物のバイト列。書き替えないので、空間モデルの写しと共有する）
+    pub artifact: Arc<[u8]>,
 }
 
 /// 取り込んだ CL が、加工工程の今の条件の結果か
@@ -95,7 +96,7 @@ impl ImportedToolpathStore {
                     record.operation,
                 ));
             }
-            if read_toolpath_artifact_v1(&mut record.artifact.as_slice()).is_err() {
+            if read_toolpath_artifact_v1(&mut &record.artifact[..]).is_err() {
                 return Err(ImportedToolpathRestoreError::InvalidArtifact(
                     record.operation,
                 ));
@@ -113,7 +114,7 @@ impl ImportedToolpathStore {
     /// 加工工程 `operation` の CL のツールパス（取り込んでいない・読めないときは `None`）
     pub fn toolpath(&self, operation: MachiningOperationId) -> Option<cam_core::ToolPath<f64>> {
         let record = self.get(operation)?;
-        read_toolpath_artifact_v1(&mut record.artifact.as_slice())
+        read_toolpath_artifact_v1(&mut &record.artifact[..])
             .ok()
             .map(|(_, toolpath)| toolpath)
     }
@@ -206,7 +207,7 @@ impl ImportedToolpathStore {
                 .expect("the revision of an operation starts at 1 and only increases"),
             revision_key: current.revision_key(),
             edit_number: 0,
-            artifact: artifact.to_vec(),
+            artifact: Arc::from(artifact),
         };
         match self
             .toolpaths
@@ -241,7 +242,7 @@ impl ImportedToolpathStore {
         Ok(self
             .get(operation)
             .filter(|toolpath| toolpath.revision_key == key)
-            .map(|toolpath| toolpath.artifact.as_slice()))
+            .map(|toolpath| &toolpath.artifact[..]))
     }
 
     /// 加工手順 `sequence` の加工工程 `operation` の CL が、今の条件の結果か（前の条件の CL は、取り込んでいない

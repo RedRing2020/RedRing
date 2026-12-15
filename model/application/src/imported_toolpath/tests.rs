@@ -75,7 +75,7 @@ fn record_of(
             .operation_revision_key(sequence, operation)
             .unwrap(),
         edit_number: 0,
-        artifact: toolpath_artifact(1.0),
+        artifact: toolpath_artifact(1.0).into(),
     }
 }
 
@@ -199,7 +199,7 @@ fn records_that_break_the_rules_are_not_restored() {
         ImportedToolpathRestoreError::DuplicateOperation(operation)
     );
     let broken = ImportedToolpathRecord {
-        artifact: b"not a toolpath".to_vec(),
+        artifact: b"not a toolpath".as_slice().into(),
         ..record.clone()
     };
     assert_eq!(
