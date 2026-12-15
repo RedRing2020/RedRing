@@ -93,13 +93,10 @@ impl AppState {
                     self.request_file_action(FileAction::OpenPath(path.clone()));
                 }
             }
+            // 選んだファイルへの保存を、ほかに要求された操作より先に要求する（保存できたら、続けて `then` を行う）
             FileDialogPurpose::SaveModelAs { then } => {
-                let saved = paths
-                    .first()
-                    .is_some_and(|path| self.save_document_to_new_file(path.clone()));
-                // 保存できたら続けて行う（ほかに要求された操作より先に）
-                if saved && let Some(action) = then {
-                    self.file_actions.insert(0, action);
+                if let Some(path) = paths.first() {
+                    self.request_save_to_new_file(path.clone(), then);
                 }
             }
             // 選んだファイルは、落としたファイルと同じく、要求として積む（実行中のコマンドが許さなければ待つ）

@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use application::product_shape::{ProductFaceGeometry, SimilarityTransform3D};
+use application::space_model_file::{SpaceModelSaveInfo, save_space_model};
 use geo_algorithms::{Point3D, TriangleMesh3D, Vector3D};
 use geo_contracts::TriangleMesh3DConstructor;
 

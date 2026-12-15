@@ -5,7 +5,9 @@
 //! 別のスレッドで開き、閉じるまで残りの操作を待たせる。
 //!
 //! 操作は、コマンドとして行う。別のスレッドの形状の読み込みの最中は、製品形状を変える・空間モデルを入れ替える操作を
-//! 待たせ、読み込みが終わってから行う。アプリを終える操作は、読み込みを取り消し、止まってから行う。
+//! 待たせ、読み込みが終わってから行う。アプリを終える操作は、読み込みを取り消し、止まってから行う。保存は、保存し
+//! 始めた時点の写しを別のスレッドで書き、その間は、続けての保存・空間モデルを入れ替える操作・アプリを終える操作を、
+//! 書き終えるまで待たせる。
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -49,8 +51,13 @@ pub(crate) enum FileAction {
     OpenPath(PathBuf),
     /// 開いたファイルに保存する（まだなければ、名前を付けて保存）
     Save,
-    /// ファイルを選んで保存する
+    /// ファイルを選んで保存する（選んだファイルは `SaveTo` として保存する）
     SaveAs,
+    /// ファイル `path` に、別のスレッドで保存する（保存できたら、続けて操作 `then` を行う）
+    SaveTo {
+        path: PathBuf,
+        then: Option<Box<FileAction>>,
+    },
     /// STEP ファイルを選んで、新しい空間モデルを作る（選んだファイルは `NewFromStepPath` として読む）
     NewFromStep,
     /// STEP ファイルを別のスレッドで読み、読めたら、その形状の新しい空間モデルと入れ替える（保存していない変更は、
@@ -73,7 +80,8 @@ impl FileAction {
             Self::OpenPath(_) | Self::NewFromStepPath(_) => {
                 DocumentCommandKind::ReplaceModelInBackground
             }
-            Self::Save | Self::SaveAs => DocumentCommandKind::SaveModel,
+            // 名前を付けて保存は、ファイルを選ぶ画面を、保存の最中には開かない
+            Self::Save | Self::SaveAs | Self::SaveTo { .. } => DocumentCommandKind::SaveModel,
             // ファイルを選ぶ画面を開くだけで、選んだファイルは `OpenPath`・`LoadPath` として開く・読み込む
             Self::Open | Self::NewFromStep | Self::Load => DocumentCommandKind::NoAccess,
             Self::LoadPath(_) => DocumentCommandKind::ImportShapeInBackground,
@@ -128,6 +136,9 @@ impl AppState {
     /// 要求された操作は、終わった読み込みを反映する前に出す。読み込みの最中に頼んだ保存は、読み込む前の空間モデルを
     /// 書き、読み込みの最中に頼んだ終了は、読み終えていても、読み込みを取り消して（加えずに）から行う。
     pub(super) fn run_file_actions(&mut self) {
+        // 保存は、保存し始めた時点の写しを書くので、ファイルを選ぶ画面を開いている間も、書き終えたら反映する（続けて
+        // 行う操作は、画面を閉じてから出す）
+        self.finish_model_save();
         if self.file_dialog_open() {
             return;
         }
@@ -147,8 +158,10 @@ impl AppState {
         }
         self.finish_shape_import();
         self.finish_model_open();
-        // 待たせた操作のうち、行えるようになったもの（1 つ行うたびに、残りを確かめ直す）
+        // 待たせた操作のうち、行えるようになったもの（1 つ行うたびに、残りを確かめ直す）。行った操作が要求した操作
+        // （保存していない変更の保存）があれば、それを先に出し、残りは次のフレームに行う
         while self.can_start_file_action()
+            && self.file_actions.is_empty()
             && let Some(started) = self.commands.take_ready()
         {
             self.waiting_file_actions
@@ -185,7 +198,7 @@ impl AppState {
     }
 
     /// 実行を始めたコマンド `started` の操作を行う。その場で終わる操作は、行ってからコマンドを終える。別のスレッドの
-    /// 形状の読み込みと、モデルファイルを開く処理は、終わったときにコマンドを終える
+    /// 形状の読み込みと、モデルファイルを開く・保存する処理は、終わったときにコマンドを終える
     fn run_started(&mut self, started: Started<FileAction>) {
         let Started { id, command } = started;
         match command {
@@ -203,6 +216,16 @@ impl AppState {
                 } else {
                     self.commands.finish(id);
                 }
+            }
+            FileAction::Save => match self.document.path().map(Path::to_path_buf) {
+                Some(path) => self.start_model_save(id, path, None),
+                None => {
+                    self.save_document_as(None);
+                    self.commands.finish(id);
+                }
+            },
+            FileAction::SaveTo { path, then } => {
+                self.start_model_save(id, path, then.map(|then| *then))
             }
             action => {
                 self.run_file_action(action);
@@ -236,8 +259,8 @@ impl AppState {
             FileAction::NewFromStepPath(_) => {
                 unreachable!("a STEP file is read by a command that stays running")
             }
-            FileAction::Save => {
-                self.save_document(None);
+            FileAction::Save | FileAction::SaveTo { .. } => {
+                unreachable!("a model file is saved by a command that stays running")
             }
             FileAction::SaveAs => self.save_document_as(None),
             FileAction::Load => self.load_shape_file(),
@@ -252,15 +275,21 @@ impl AppState {
         }
     }
 
-    /// 保存していない変更があれば、保存するかを確かめる。続けてよければ `true`（保存した・保存しない・変更がない）。
-    /// まだ名前のない文書を保存するときは、名前を付けて保存する画面を開いて `false` を返し、保存できたら操作 `then`
-    /// をし直す
+    /// 保存していない変更があれば、保存するかを確かめる。続けてよければ `true`（保存しない・変更がない）。保存する
+    /// ときは、保存を要求して（まだ名前のない文書は、名前を付けて保存する画面を開いて）`false` を返し、保存できたら
+    /// 操作 `then` をし直す
     fn confirm_discard(&mut self, then: &FileAction) -> bool {
         if !self.document.is_modified() {
             return true;
         }
         match self.ask_discard() {
-            DiscardAnswer::Save => self.save_document(Some(then.clone())),
+            DiscardAnswer::Save => {
+                match self.document.path().map(Path::to_path_buf) {
+                    Some(path) => self.request_save_to(path, Some(then.clone())),
+                    None => self.save_document_as(Some(then.clone())),
+                }
+                false
+            }
             DiscardAnswer::DontSave => true,
             DiscardAnswer::Cancel => false,
         }
@@ -286,18 +315,6 @@ impl AppState {
         }
     }
 
-    /// 開いたファイルに保存する。保存したら `true`。まだなければ、名前を付けて保存する画面を開いて `false` を返す
-    /// （保存できたら、続けて操作 `then` を行う）
-    fn save_document(&mut self, then: Option<FileAction>) -> bool {
-        match self.document.path().map(Path::to_path_buf) {
-            Some(path) => self.save_document_to(&path),
-            None => {
-                self.save_document_as(then);
-                false
-            }
-        }
-    }
-
     /// 名前を付けて保存する画面を開く（保存できたら、続けて操作 `then` を行う）
     fn save_document_as(&mut self, then: Option<FileAction>) {
         let mut dialog = self.model_file_dialog();
@@ -315,36 +332,21 @@ impl AppState {
         self.open_file_dialog(FileDialogPurpose::SaveModelAs { then }, one_file(picking));
     }
 
-    /// 名前を付けて保存する画面で選んだ `path` に保存する（モデルファイルの拡張子がなければ足す）。保存したら `true`
-    pub(super) fn save_document_to_new_file(&mut self, path: PathBuf) -> bool {
-        self.save_document_to(&with_model_file_extension(path))
+    /// 名前を付けて保存する画面で選んだ `path` への保存を要求する（モデルファイルの拡張子がなければ足す。保存できたら、
+    /// 続けて操作 `then` を行う）
+    pub(super) fn request_save_to_new_file(&mut self, path: PathBuf, then: Option<FileAction>) {
+        self.request_save_to(with_model_file_extension(path), then);
     }
 
-    fn save_document_to(&mut self, path: &Path) -> bool {
-        let file = file_name(path);
-        let started = Instant::now();
-        let saved = self.document.save_as(path, env!("CARGO_PKG_VERSION"));
-        let elapsed_ms = millis_since(started);
-        match saved {
-            Ok(()) => {
-                tracing::info!(
-                    path = %path.display(),
-                    elapsed_ms,
-                    bytes = file_bytes(path),
-                    "model file saved"
-                );
-                self.set_notice(Notice::ModelSaved { file });
-                true
-            }
-            Err(error) => {
-                tracing::warn!(path = %path.display(), elapsed_ms, "model file save failed: {error}");
-                self.set_notice(Notice::ModelSaveFailed {
-                    file,
-                    reason: viewmodel::failure_message_mapper::model_file_failure_message(&error),
-                });
-                false
-            }
-        }
+    /// ファイル `path` への保存を、ほかに要求された操作より先に要求する（保存できたら、続けて操作 `then` を行う）
+    fn request_save_to(&mut self, path: PathBuf, then: Option<FileAction>) {
+        self.file_actions.insert(
+            0,
+            FileAction::SaveTo {
+                path,
+                then: then.map(Box::new),
+            },
+        );
     }
 
     /// 空間モデルの文書を `document` に置き換え、その製品形状を表示する
@@ -487,6 +489,13 @@ mod tests {
         );
         assert_eq!(kind(FileAction::Save), DocumentCommandKind::SaveModel);
         assert_eq!(kind(FileAction::SaveAs), DocumentCommandKind::SaveModel);
+        assert_eq!(
+            kind(FileAction::SaveTo {
+                path: PathBuf::from("a.rrm"),
+                then: Some(Box::new(FileAction::Exit)),
+            }),
+            DocumentCommandKind::SaveModel
+        );
         assert_eq!(kind(FileAction::Load), DocumentCommandKind::NoAccess);
         // STEP から新しい空間モデルを作るのは、読み終えてから入れ替える
         assert_eq!(kind(FileAction::NewFromStep), DocumentCommandKind::NoAccess);

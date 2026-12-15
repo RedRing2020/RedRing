@@ -6,7 +6,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use application::cam_simulation_workflow::{CamSimulationWorkflowResult, CamToolpathResult};
 pub use application::imported_toolpath::ImportedToolpathState;
@@ -24,9 +23,9 @@ use application::product_shape::{
 };
 /// 製品構造の木の行
 pub use application::product_shape::{ProductTreeItem, ProductTreeRow};
-use application::space_model_file::{
-    SpaceModel, SpaceModelFileError, SpaceModelSaveInfo, save_space_model,
-};
+use application::space_model_file::SpaceModel;
+#[cfg(test)]
+use application::space_model_file::SpaceModelFileError;
 use application::tool_library::align_sequence_tools;
 
 use crate::cam_sim_visualization_converter::create_toolpath_wireframe_vertices;
@@ -34,6 +33,7 @@ use crate::cutting_simulation_session::CuttingToolKind;
 use crate::display_mesh_preparation::DisplayMeshPreparation;
 use crate::mesh_converter::WireframeVertex;
 use crate::model_file_reading::ModelFile;
+use crate::model_file_saving::{ModelFileSaving, SavedModelFile};
 use crate::product_shape_converter::{
     ProductShapeDisplaySettings, ProductShapeMesh, ProductShapeMeshes, ProductShapeMeshesBuilder,
     face_set_entity_to_mesh,
@@ -98,8 +98,10 @@ pub struct SpaceModelDocument {
     path: Option<PathBuf>,
     /// まだ保存していない文書の名前（なければ `None`。保存すると、保存したファイルの名前になる）
     unsaved_name: Option<String>,
-    /// 保存していない変更があるか
-    modified: bool,
+    /// 変更の番号（変えるたびに 1 つ進める）
+    revision: u64,
+    /// 保存した・開いたときの変更の番号（今の番号と違えば、保存していない変更がある）
+    saved_revision: u64,
     display: ProductShapeDisplaySettings,
 }
 
@@ -163,7 +165,8 @@ impl SpaceModelDocument {
             operation,
             path,
             unsaved_name: None,
-            modified: false,
+            revision: 0,
+            saved_revision: 0,
             display: ProductShapeDisplaySettings::default(),
         };
         // 前の版で残した、前の条件の CL を除く（すべての加工手順。利用者が変えたものではないため、保存していない変更に
@@ -175,7 +178,7 @@ impl SpaceModelDocument {
                 .remove_outdated(&document.model.sequences, sequence)
                 .expect("the sequence is held");
         }
-        document.modified = false;
+        document.saved_revision = document.revision;
         document
     }
 
@@ -204,31 +207,44 @@ impl SpaceModelDocument {
 
     /// 保存していない変更があるか
     pub fn is_modified(&self) -> bool {
-        self.modified
+        self.revision != self.saved_revision
     }
 
-    /// モデルファイル `path` に保存し（プログラムの版 `program_version` を記録する）、以後はそのファイルを開いた
-    /// ファイルとする
+    /// 変えたことを記録する（保存していない変更にする）
+    fn mark_modified(&mut self) {
+        self.revision += 1;
+    }
+
+    /// 今の空間モデルの写しを、モデルファイル `path` に、別のスレッドで保存し始める（プログラムの版
+    /// `program_version` を記録する）
     ///
-    /// # Errors
-    ///
-    /// 書き込みの失敗。
-    pub fn save_as(
+    /// 保存し終えたら、結果を [`Self::finish_saving`] に渡す。保存し始めた後に変えたものは、保存しない。
+    pub fn start_saving(&self, path: PathBuf, program_version: &str) -> ModelFileSaving {
+        ModelFileSaving::start(self.model.snapshot(), self.revision, path, program_version)
+    }
+
+    /// 保存し終えたモデルファイル `saved` を、以後の開いたファイルとする（保存し始めた後に変えたものは、保存して
+    /// いない変更として残す）
+    pub fn finish_saving(&mut self, saved: SavedModelFile) {
+        self.path = Some(saved.path);
+        self.unsaved_name = None;
+        self.saved_revision = saved.revision;
+    }
+
+    /// モデルファイル `path` に、今のスレッドで保存する（試験で、保存したファイルを用意する）
+    #[cfg(test)]
+    pub(crate) fn save_as(
         &mut self,
         path: &Path,
         program_version: &str,
     ) -> Result<(), SpaceModelFileError> {
-        let saved_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        let info = SpaceModelSaveInfo {
-            program_version: program_version.to_string(),
-            saved_at_ms,
-        };
-        save_space_model(path, &self.model.snapshot(), &info)?;
-        self.path = Some(path.to_path_buf());
-        self.unsaved_name = None;
-        self.modified = false;
+        let saved = crate::model_file_saving::save_on_current_thread(
+            self.model.snapshot(),
+            self.revision,
+            path.to_path_buf(),
+            program_version,
+        )?;
+        self.finish_saving(saved);
         Ok(())
     }
 
@@ -344,7 +360,7 @@ impl SpaceModelDocument {
     /// 取り込む前の面 `before` になかった面を、編集の対象の加工手順の加工の対象に加え、保存していない変更にする
     /// （加工の対象が変われば、工程の改訂の番号が増える）
     fn target_imported_faces(&mut self, before: &HashSet<FaceReference>) {
-        self.modified = true;
+        self.mark_modified();
         let mut targets = self
             .model
             .sequences
@@ -402,7 +418,7 @@ impl SpaceModelDocument {
             .inspect_err(|error| tracing::warn!("product tree row is not changed: {error}"))
             .unwrap_or(false);
         if changed {
-            self.modified = true;
+            self.mark_modified();
         }
         changed
     }
@@ -514,7 +530,7 @@ impl SpaceModelDocument {
             .mark_operation_conditions_set(self.sequence, self.operation)
             .expect("the document holds its machining operation");
         if changed {
-            self.modified = true;
+            self.mark_modified();
         }
         changed
     }
@@ -537,7 +553,7 @@ impl SpaceModelDocument {
             .sequences
             .insert_operation(self.sequence, index, content)
             .expect("the document holds its machining sequence");
-        self.modified = true;
+        self.mark_modified();
     }
 
     /// 編集の対象の加工工程の名前を `name` にする（前後の空白を除く。空なら替えない）。替えたら保存していない変更にする
@@ -553,7 +569,7 @@ impl SpaceModelDocument {
             .sequences
             .set_operation_content(self.sequence, self.operation, content)
             .expect("the document holds its machining operation");
-        self.modified = true;
+        self.mark_modified();
     }
 
     /// 編集の対象の加工工程を消し、その工程の取り込んだ CL も消す。次の工程（最後の工程を消したときは前の工程）を
@@ -577,7 +593,7 @@ impl SpaceModelDocument {
             .remove_operation(self.sequence, self.operation)
             .expect("the document holds its machining operation");
         self.operation = next;
-        self.modified = true;
+        self.mark_modified();
         true
     }
 
@@ -598,7 +614,7 @@ impl SpaceModelDocument {
             .sequences
             .move_operation(self.sequence, self.operation, to)
             .expect("the document holds its machining operation");
-        self.modified = true;
+        self.mark_modified();
         true
     }
 
@@ -623,7 +639,7 @@ impl SpaceModelDocument {
     pub fn set_operation_content(&mut self, content: MachiningOperationContent) {
         // 属性（名前・加工の段階）だけを替えたときは改訂しないため、中身を比べて保存していない変更にする
         if *self.operation_content() != content {
-            self.modified = true;
+            self.mark_modified();
         }
         self.edit_sequences(|sequences, sequence, operation| {
             sequences
@@ -705,7 +721,7 @@ impl SpaceModelDocument {
             .import(&self.model.sequences, self.sequence, self.operation, result)
             .expect("the document holds its machining operation");
         if changed {
-            self.modified = true;
+            self.mark_modified();
         }
     }
 
@@ -718,14 +734,14 @@ impl SpaceModelDocument {
             .import_toolpath(&self.model.sequences, self.sequence, self.operation, result)
             .expect("the document holds its machining operation");
         if changed {
-            self.modified = true;
+            self.mark_modified();
         }
     }
 
     /// 編集の対象の加工工程に取り込んだ CL を除く（除いたら、保存していない変更になる）
     pub(crate) fn remove_toolpath(&mut self) {
         if self.model.toolpaths.remove(self.operation) {
-            self.modified = true;
+            self.mark_modified();
         }
     }
 
@@ -761,7 +777,7 @@ impl SpaceModelDocument {
         let before = self.revision_key();
         edit(&mut self.model.sequences, self.sequence, self.operation);
         if self.revision_key() != before {
-            self.modified = true;
+            self.mark_modified();
             self.model
                 .toolpaths
                 .remove_outdated(&self.model.sequences, self.sequence)
@@ -778,7 +794,7 @@ impl SpaceModelDocument {
             align_sequence_tools(&mut self.model.sequences, self.sequence, tools.catalog())
                 .expect("the document holds its machining sequence");
         if self.model.sequences.records() != before {
-            self.modified = true;
+            self.mark_modified();
             self.model
                 .toolpaths
                 .remove_outdated(&self.model.sequences, self.sequence)

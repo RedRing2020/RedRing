@@ -229,6 +229,7 @@ impl AppState {
             ),
             fraction: open.stage.fraction(),
             cancelling: open.stage.is_cancel_requested(),
+            cancellable: true,
         })
     }
 }
