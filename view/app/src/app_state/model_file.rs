@@ -184,6 +184,17 @@ impl AppState {
         self.submit_requested_file_actions();
     }
 
+    /// ファイルの操作が残っているか（別のスレッドの処理か、ファイルを選ぶ画面の結果を待っているか、まだ行っていない
+    /// 操作がある）
+    pub(crate) fn file_work_pending(&self) -> bool {
+        self.shape_import.is_some()
+            || self.model_open.is_some()
+            || self.model_save.is_some()
+            || self.file_dialog_open()
+            || !self.file_actions.is_empty()
+            || self.commands.has_ready()
+    }
+
     /// 確定を頼んだ、編集している名前を、まだ確定していないか（確定は、まだ入力欄が受け取っていない打った文字を
     /// 入れるよう、次の画面の描画で行う。最小化して描かない間は、待たずに今の名前で確定する）
     fn waits_for_operation_name_confirm(&mut self) -> bool {
