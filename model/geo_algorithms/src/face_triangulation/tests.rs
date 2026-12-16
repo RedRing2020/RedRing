@@ -724,6 +724,9 @@ fn a_hole_loop_through_the_same_vertex_twice_is_triangulated() {
     assert!((area - (100.0 - 16.0 - 1.0)).abs() < 1e-9, "area {area}");
 }
 
+/// 同じ稜線を往復するループの試験で、三角形の (u, v) の面積の和と、範囲の面積の差の上限
+const AREA_TOLERANCE: f64 = 1.0e-9;
+
 /// 頂点の番号と (u, v) の組から、ループを作る（同じ頂点を 2 回通るループ）
 fn numbered(points: impl IntoIterator<Item = (usize, (f64, f64))>) -> Vec<LoopPoint> {
     points
@@ -739,7 +742,8 @@ fn numbered(points: impl IntoIterator<Item = (usize, (f64, f64))>) -> Vec<LoopPo
 #[test]
 fn an_edge_retraced_across_a_plane_face_is_removed() {
     // 正方形の角 1 と角 3 を結ぶ対角の稜線を、続けて行って戻る。戻った角の (u, v) は、丸め誤差だけ違う
-    let shifted = 10.0 - 4.0 * f64::EPSILON;
+    let shifted = 10.0 - 8.0 * f64::EPSILON;
+    assert!(shifted < 10.0);
     let across = [
         (0, (0.0, 0.0)),
         (1, (10.0, 0.0)),
@@ -769,7 +773,7 @@ fn an_edge_retraced_across_a_plane_face_is_removed() {
             assert!(result.added.is_empty());
             assert_eq!(result.triangles.len(), 2, "start {start}");
             let area = plane_area(&loops, &result);
-            assert!((area - 100.0).abs() < 1e-9, "area {area}");
+            assert!((area - 100.0).abs() < AREA_TOLERANCE, "area {area}");
         }
     }
 }
@@ -795,7 +799,10 @@ fn an_edge_retraced_between_the_outer_loop_and_a_hole_leaves_the_hole() {
         let loops = vec![numbered(points)];
         let result = triangulate(&loops, &Plane, 0.01);
         let area = plane_area(&loops, &result);
-        assert!((area - 96.0).abs() < 1e-9, "start {start}: area {area}");
+        assert!(
+            (area - 96.0).abs() < AREA_TOLERANCE,
+            "start {start}: area {area}"
+        );
     }
 }
 
@@ -813,7 +820,7 @@ fn a_loop_of_one_retraced_edge_is_ignored_beside_other_loops() {
     };
     let loops = vec![square(), retraced()];
     let result = triangulate(&loops, &Plane, 0.01);
-    assert!((plane_area(&loops, &result) - 100.0).abs() < 1e-9);
+    assert!((plane_area(&loops, &result) - 100.0).abs() < AREA_TOLERANCE);
     // 行って戻るループだけでは、範囲が決まらない
     assert_eq!(
         region(&[retraced()], &Plane, &settings(0.01)).unwrap_err(),
