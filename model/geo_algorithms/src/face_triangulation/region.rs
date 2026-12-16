@@ -59,6 +59,11 @@ const MAX_WIDTH_SAMPLES: usize = 100_000;
 /// 同じ境界の頂点の 2 つの (u, v) を、同じ位置とみなす三角形分割の座標の差の上限（u・v のそれぞれ。格子の刻みが 1）
 const SAME_VERTEX_POSITION_TOLERANCE: f64 = 1.0e-9;
 
+/// 同じ 2 つの頂点の間を行って戻る辺の、行きと帰りの端の (u, v) を、同じとみなす差
+///
+/// 行きと帰りの (u, v) は、同じ稜線を 2 つの使用のパラメータ曲線で別々に求めるので、丸め誤差だけ違う。
+const RETRACED_EDGE_TOLERANCE: f64 = 1.0e-9;
+
 /// 範囲の多角形 `polygons` の、同じ境界の頂点の点のうち、三角形分割の座標（倍率 `scale`）で
 /// [`SAME_VERTEX_POSITION_TOLERANCE`] 以内の違う (u, v) にある点を、その頂点の先に出た点の (u, v) にそろえる
 ///
@@ -162,6 +167,14 @@ impl FaceRegion {
             .iter()
             .map(|points| Ring::unwrap(points, periods, poles))
             .collect::<Result<Vec<_>, _>>()?;
+        let rings: Vec<Ring> = rings
+            .into_iter()
+            .flat_map(|ring| ring.without_retraced_edges(periods))
+            .collect();
+        // 行って戻る辺だけのループは範囲を囲まない。ほかのループがなければ、範囲が決まらない
+        if rings.is_empty() && !loops.is_empty() {
+            return Err(FaceTriangulationError::InvalidLoops);
+        }
         let unsupported = rings.iter().any(|ring| {
             let (wu, wv) = ring.winding;
             wu.abs() > 1 || wv.abs() > 1 || (wu != 0 && wv != 0)
@@ -855,6 +868,108 @@ impl Ring {
             points: unwrapped,
             winding,
         })
+    }
+
+    /// 同じ 2 つの頂点の間を、同じ (u, v) で行って戻る辺の組を除き、残った辺をつないだループにする（どの辺も除かれれば
+    /// 空）
+    ///
+    /// 面の内側を横切る稜線を、同じループが行きと帰りで 2 回通る面がある。その辺の両側はどちらも面なので、除いても
+    /// 範囲は変わらない。行きと帰りの間のループは、残りのループから離れる（外側のループと穴を結ぶ稜線なら、外側の
+    /// ループと穴に分かれる）。継ぎ目の稜線は、行きと帰りの (u, v) が周期の分だけ離れるので除かない。ただし、周期を
+    /// まわるループでは、始めの点の選び方で、行きと帰りがループの 1 周の分だけ離れることがあり、それは同じ (u, v) と
+    /// みなす（残りの部分は、どちらかが周期をまわらないので、継ぎ目ではない）。
+    fn without_retraced_edges(self, periods: (Option<f64>, Option<f64>)) -> Vec<Self> {
+        let count = self.points.len();
+        let turn = (
+            f64::from(self.winding.0) * periods.0.unwrap_or(0.0),
+            f64::from(self.winding.1) * periods.1.unwrap_or(0.0),
+        );
+        let edge = |index: usize| {
+            let to = if index + 1 == count {
+                self.points[0].shifted(turn.0, turn.1)
+            } else {
+                self.points[index + 1]
+            };
+            (self.points[index], to)
+        };
+        let same = |p: Point, q: Point| {
+            (p.a - q.a).abs() <= RETRACED_EDGE_TOLERANCE
+                && (p.b - q.b).abs() <= RETRACED_EDGE_TOLERANCE
+        };
+        // 辺 `back` が、先に出た辺 `forth` を戻るか
+        let retraces = |forth: usize, back: usize| {
+            let ((from, to), (back_from, back_to)) = (edge(forth), edge(back));
+            [(0.0, 0.0), (-turn.0, -turn.1)].iter().any(|&(da, db)| {
+                same(from, back_to.shifted(da, db)) && same(to, back_from.shifted(da, db))
+            })
+        };
+        // 辺の次と前の辺。組を除くたびに、行きの前を帰りの次に、帰りの前を行きの次につなぐ
+        let mut next: Vec<usize> = (0..count).map(|index| (index + 1) % count).collect();
+        let mut previous: Vec<usize> = (0..count)
+            .map(|index| (index + count - 1) % count)
+            .collect();
+        let mut removed = vec![false; count];
+        // まだ組になっていない辺（始めと終わりの頂点ごと）
+        let mut open: HashMap<[FaceVertex; 2], Vec<usize>> = HashMap::with_capacity(count);
+        for back in 0..count {
+            let (from, to) = edge(back);
+            if from.vertex == to.vertex {
+                // 極の線の上の辺
+                continue;
+            }
+            let forth = open.get_mut(&[to.vertex, from.vertex]).and_then(|edges| {
+                let position = edges.iter().position(|&forth| retraces(forth, back))?;
+                Some(edges.remove(position))
+            });
+            let Some(forth) = forth else {
+                open.entry([from.vertex, to.vertex]).or_default().push(back);
+                continue;
+            };
+            let (before_forth, after_forth) = (previous[forth], next[forth]);
+            let (before_back, after_back) = (previous[back], next[back]);
+            for (before, after) in [(before_forth, after_back), (before_back, after_forth)] {
+                next[before] = after;
+                previous[after] = before;
+            }
+            removed[forth] = true;
+            removed[back] = true;
+        }
+        if !removed.contains(&true) {
+            return vec![self];
+        }
+        // 点 `to` から点 `from` への差のうち、周期の整数倍の分
+        let whole = |to: Point, from: Point| {
+            let of = |period: Option<f64>, delta: f64| {
+                period.map_or(0.0, |period| (delta / period).round() * period)
+            };
+            (of(periods.0, to.a - from.a), of(periods.1, to.b - from.b))
+        };
+        let turns = |period: Option<f64>, total: f64| {
+            period.map_or(0, |period| (total / period).round() as i32)
+        };
+        let mut rings = Vec::new();
+        for start in 0..count {
+            if removed[start] {
+                continue;
+            }
+            let mut points = Vec::new();
+            // 残った辺をたどる。ループの終わりをまたぐ所では、周期の分だけ動かしてつなげる
+            let mut shift = (0.0, 0.0);
+            let mut index = start;
+            while !removed[index] {
+                removed[index] = true;
+                let (from, to) = edge(index);
+                points.push(from.shifted(shift.0, shift.1));
+                index = next[index];
+                let jump = whole(to, self.points[index]);
+                shift = (shift.0 + jump.0, shift.1 + jump.1);
+            }
+            rings.push(Self {
+                points,
+                winding: (turns(periods.0, shift.0), turns(periods.1, shift.1)),
+            });
+        }
+        rings
     }
 
     fn into_frame(self, swap: bool) -> Self {

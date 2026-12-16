@@ -724,6 +724,140 @@ fn a_hole_loop_through_the_same_vertex_twice_is_triangulated() {
     assert!((area - (100.0 - 16.0 - 1.0)).abs() < 1e-9, "area {area}");
 }
 
+/// 頂点の番号と (u, v) の組から、ループを作る（同じ頂点を 2 回通るループ）
+fn numbered(points: impl IntoIterator<Item = (usize, (f64, f64))>) -> Vec<LoopPoint> {
+    points
+        .into_iter()
+        .map(|(vertex, (u, v))| LoopPoint {
+            vertex,
+            uv: Point2D::new(u, v),
+            point: unplaced(),
+        })
+        .collect()
+}
+
+#[test]
+fn an_edge_retraced_across_a_plane_face_is_removed() {
+    // 正方形の角 1 と角 3 を結ぶ対角の稜線を、続けて行って戻る。戻った角の (u, v) は、丸め誤差だけ違う
+    let shifted = 10.0 - 4.0 * f64::EPSILON;
+    let across = [
+        (0, (0.0, 0.0)),
+        (1, (10.0, 0.0)),
+        (3, (0.0, 10.0)),
+        (1, (shifted, 0.0)),
+        (2, (10.0, 10.0)),
+        (3, (0.0, 10.0)),
+    ];
+    // 角 1 から内側の点 4・5 を通り、点 5 で折り返す（折れ線の稜線の行きと帰り）
+    let inside = [
+        (0, (0.0, 0.0)),
+        (1, (10.0, 0.0)),
+        (4, (6.0, 3.0)),
+        (5, (4.0, 7.0)),
+        (4, (6.0, 3.0)),
+        (1, (shifted, 0.0)),
+        (2, (10.0, 10.0)),
+        (3, (0.0, 10.0)),
+    ];
+    for points in [across.to_vec(), inside.to_vec()] {
+        // ループのどの点から始めても同じ
+        for start in 0..points.len() {
+            let mut points = points.clone();
+            points.rotate_left(start);
+            let loops = vec![numbered(points)];
+            let result = triangulate(&loops, &Plane, 0.01);
+            assert!(result.added.is_empty());
+            assert_eq!(result.triangles.len(), 2, "start {start}");
+            let area = plane_area(&loops, &result);
+            assert!((area - 100.0).abs() < 1e-9, "area {area}");
+        }
+    }
+}
+
+#[test]
+fn an_edge_retraced_between_the_outer_loop_and_a_hole_leaves_the_hole() {
+    // 外側の正方形の角 0 と、四角い穴の角 4 を結ぶ稜線を、穴のまわりをたどる前と後に 1 回ずつ通る
+    let points = [
+        (0, (0.0, 0.0)),
+        (1, (10.0, 0.0)),
+        (2, (10.0, 10.0)),
+        (3, (0.0, 10.0)),
+        (0, (0.0, 0.0)),
+        (4, (4.0, 4.0)),
+        (5, (4.0, 6.0)),
+        (6, (6.0, 6.0)),
+        (7, (6.0, 4.0)),
+        (4, (4.0, 4.0)),
+    ];
+    for start in 0..points.len() {
+        let mut points = points.to_vec();
+        points.rotate_left(start);
+        let loops = vec![numbered(points)];
+        let result = triangulate(&loops, &Plane, 0.01);
+        let area = plane_area(&loops, &result);
+        assert!((area - 96.0).abs() < 1e-9, "start {start}: area {area}");
+    }
+}
+
+#[test]
+fn a_loop_of_one_retraced_edge_is_ignored_beside_other_loops() {
+    let square = || ring(0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    // 面の内側の、どのループともつながらない稜線を行って戻るループ
+    let retraced = || {
+        numbered([
+            (4, (3.0, 3.0)),
+            (5, (5.0, 4.0)),
+            (6, (7.0, 3.0)),
+            (5, (5.0, 4.0)),
+        ])
+    };
+    let loops = vec![square(), retraced()];
+    let result = triangulate(&loops, &Plane, 0.01);
+    assert!((plane_area(&loops, &result) - 100.0).abs() < 1e-9);
+    // 行って戻るループだけでは、範囲が決まらない
+    assert_eq!(
+        region(&[retraced()], &Plane, &settings(0.01)).unwrap_err(),
+        FaceTriangulationError::InvalidLoops
+    );
+}
+
+#[test]
+fn an_edge_retraced_along_a_cylinder_is_removed_and_the_seam_is_kept() {
+    let cylinder = Cylinder { radius: 5.0 };
+    let count = 40;
+    // 下の円（番号 0 から）・上の円（番号 100 から）の、u の刻み `index` の点
+    let at = |first: usize, index: usize, v: f64| {
+        let u = TAU * index as f64 / count as f64;
+        (first + index % count, (u, v))
+    };
+    let lower: Vec<_> = (0..count).map(|index| at(0, index, 0.0)).collect();
+    let upper: Vec<_> = (1..=count).rev().map(|index| at(100, index, 3.0)).collect();
+    let middle = count / 2;
+    let slit = [at(0, middle, 0.0), at(100, middle, 3.0)];
+    // 下の円の途中から、上の円の上の頂点まで行って戻る
+    let with_slit = [&lower[..middle], &slit, &lower[middle..]].concat();
+
+    // 継ぎ目の稜線（(u, v) では周期の分だけ離れる）で、上下の円をつないだループ
+    let seamed = |lower: &[(usize, (f64, f64))]| {
+        let end = [at(0, count, 0.0)];
+        let start = [at(100, 0, 3.0)];
+        numbered([lower, &end, &upper, &start].concat())
+    };
+    let loops = vec![seamed(&with_slit)];
+    let with = triangulate(&loops, &cylinder, 0.05);
+    let without = triangulate(&[seamed(&lower)], &cylinder, 0.05);
+    assert_eq!(with.triangles, without.triangles);
+
+    // 継ぎ目がなく、上下の円が 1 つずつのループ（ループが周期をまわる）。どの点から始めても同じ
+    for start in 0..with_slit.len() {
+        let mut points = with_slit.clone();
+        points.rotate_left(start);
+        let loops = vec![numbered(points), numbered(upper.clone())];
+        let result = triangulate(&loops, &cylinder, 0.05);
+        assert_eq!(result.triangles.len(), 2 * count, "start {start}");
+    }
+}
+
 #[test]
 fn a_hole_crossing_the_outer_loop_thinly_is_cut_at_the_outer_loop() {
     // 穴のループが、外側のループの上の辺（v = 10）を 0.004 だけ越える（稜線が許容誤差の中で近づいて交わる）
