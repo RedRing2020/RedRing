@@ -1,17 +1,37 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::keyboard::{Key, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, ElementState, WindowEvent},
-    event_loop::ActiveEventLoop,
+    event_loop::{ActiveEventLoop, ControlFlow},
     window::{WindowAttributes, WindowId},
 };
 
 use crate::app_state::AppState;
 
+#[cfg(test)]
+mod tests;
+
 /// ウィンドウのタイトル（切削シミュレーションを取り込む前と、デバッグ表示の間）
 pub(crate) const APP_TITLE: &str = "RedRing";
+
+/// 最小化している間に、別のスレッドの処理が終わったかを確かめ直す間隔
+const MINIMIZED_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// 時刻 `now` から、次のイベントをどう待つか（`minimized` は最小化しているか、`file_work_pending` はファイルの操作が
+/// 残っているか）
+///
+/// 最小化している間は描き直しを頼まないため、ファイルの操作が残っていれば、間隔を空けて確かめ直す。ほかは、イベントが
+/// 来るまで待つ（最小化していなければ、描き直しのたびに確かめる）。
+fn next_wait(minimized: bool, file_work_pending: bool, now: Instant) -> ControlFlow {
+    if minimized && file_work_pending {
+        ControlFlow::WaitUntil(now + MINIMIZED_CHECK_INTERVAL)
+    } else {
+        ControlFlow::Wait
+    }
+}
 
 #[derive(Default)]
 pub struct App {
@@ -160,12 +180,15 @@ impl ApplicationHandler for App {
                 event_loop.exit();
                 return;
             }
-            state.tick_snapshot_playback(std::time::Instant::now());
+            let now = Instant::now();
+            state.tick_snapshot_playback(now);
             // 最小化している間は描かない（画面のテクスチャを得られず、描き直しを頼み続けると CPU を使い続けるため）。
             // 元に戻すと、OS が描き直しを頼む
-            if state.window.is_minimized() != Some(true) {
+            let minimized = state.window.is_minimized() == Some(true);
+            if !minimized {
                 state.window.request_redraw();
             }
+            event_loop.set_control_flow(next_wait(minimized, state.file_work_pending(), now));
         }
     }
 }
