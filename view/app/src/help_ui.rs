@@ -379,6 +379,8 @@ pub(crate) struct ProgressLine {
     pub(crate) fraction: Option<f32>,
     /// 取り消しを頼んであり、止まるのを待っているか
     pub(crate) cancelling: bool,
+    /// 取り消せるか（取り消せない処理には、取り消しのボタンを出さない）
+    pub(crate) cancellable: bool,
 }
 
 /// 進み具合の棒の幅
@@ -460,8 +462,8 @@ impl NoticeBarUiState<'_> {
         });
     }
 
-    /// 時間のかかる処理の最中は、進み具合（割合が分からなければ、動いている印）・処理の名前・取り消しのボタンを出す
-    /// （取り消しを頼んだ後は、止まるまで、ボタンを押せなくして取り消し中と出す）
+    /// 時間のかかる処理の最中は、進み具合（割合が分からなければ、動いている印）・処理の名前・取り消しのボタン（取り
+    /// 消せる処理だけ）を出す（取り消しを頼んだ後は、止まるまで、ボタンを押せなくして取り消し中と出す）
     fn show_progress(&mut self, ui: &mut Ui) {
         let Some(progress) = &self.progress else {
             return;
@@ -479,6 +481,10 @@ impl NoticeBarUiState<'_> {
             }
         }
         ui.label(&progress.text);
+        if !progress.cancellable {
+            ui.separator();
+            return;
+        }
         let key = if progress.cancelling {
             "progress.cancelling"
         } else {

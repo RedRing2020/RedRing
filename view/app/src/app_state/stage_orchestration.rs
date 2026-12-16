@@ -62,9 +62,7 @@ impl AppState {
             details: self.notice_details(),
             log_opened: false,
             navigation: self.navigation_text(),
-            progress: self
-                .shape_import_progress()
-                .or_else(|| self.model_open_progress()),
+            progress: self.progress_line(),
             cancel_requested: false,
         };
         self.renderer.prepare_ui_windows(

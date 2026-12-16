@@ -59,6 +59,8 @@ mod input_actions;
 mod mouse_actions;
 // AppState の、モデルファイルを開く処理（表示用の三角形を別のスレッドで作る）
 mod model_open;
+// AppState の、モデルファイルに保存する処理（保存し始めた時点の写しを別のスレッドで書く）
+mod model_save;
 // AppState の製品形状の取り込みと表示
 mod product_shapes;
 // AppState の設定アクセサ（種類別: Snapshot/Camera）
@@ -241,6 +243,8 @@ pub struct AppState {
     shape_import: Option<shape_import::RunningShapeImport>,
     /// 開いた後、表示用の三角形を別のスレッドで作っているモデルファイル
     model_open: Option<model_open::RunningModelOpen>,
+    /// 別のスレッドで保存しているモデルファイル
+    model_save: Option<model_save::RunningModelSave>,
     /// 開いているファイルを選ぶ画面（閉じたら、選んだ結果を受け取る）
     file_dialog: Option<file_dialog::PendingFileDialog>,
     /// アプリを終えてよいことが決まった（保存していない変更を確かめた後）
@@ -378,6 +382,7 @@ impl AppState {
             waiting_file_actions: Vec::new(),
             shape_import: None,
             model_open: None,
+            model_save: None,
             file_dialog: None,
             exit_confirmed: false,
             window_title: String::new(),

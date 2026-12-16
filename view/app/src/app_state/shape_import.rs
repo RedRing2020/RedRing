@@ -357,6 +357,7 @@ impl AppState {
             ),
             fraction,
             cancelling: import.reading.is_cancel_requested(),
+            cancellable: true,
         })
     }
 }

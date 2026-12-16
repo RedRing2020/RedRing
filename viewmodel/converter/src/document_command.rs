@@ -29,7 +29,7 @@ pub enum DocumentCommandKind {
     ReplaceModel,
     /// モデルファイルを別のスレッドで読み、表示用の三角形を作り終えたら、空間モデルを入れ替える
     ReplaceModelInBackground,
-    /// モデルファイルに保存する
+    /// 保存し始めた時点の空間モデルの写しを、別のスレッドでモデルファイルに書く
     SaveModel,
     /// 形状ファイルを、別のスレッドで読み込み、終わったら製品形状に加える
     ImportShapeInBackground,
@@ -71,14 +71,26 @@ impl DocumentCommandKind {
         };
         match self {
             Self::ReplaceModel => synchronous(replace_model(), WhenBlocked::Wait),
-            Self::SaveModel => synchronous(
-                vec![
+            Self::SaveModel => CommandDeclaration {
+                execution: Execution::Asynchronous,
+                touches: vec![
                     access(AccessKind::ReadOnly, DocumentTarget::ProductShapes),
                     access(AccessKind::ReadOnly, DocumentTarget::MachiningSequences),
                     access(AccessKind::Modify, DocumentTarget::ModelFile),
                 ],
-                WhenBlocked::Wait,
-            ),
+                // 保存し始めた時点の写しを書くので、空間モデルを変えるコマンドは許す。続けての保存（モデルファイルを
+                // 変える）と、空間モデルを入れ替えるコマンドは、書き終えるまで待たせる
+                allowed_interrupts: [
+                    view_and_read(),
+                    vec![AllowedInterrupt {
+                        kind: AccessKind::Modify,
+                        targets: TargetSet::AnyExcept(vec![DocumentTarget::ModelFile]),
+                    }],
+                ]
+                .concat(),
+                when_blocked: WhenBlocked::Wait,
+                cancellable: false,
+            },
             Self::ReplaceModelInBackground => CommandDeclaration {
                 execution: Execution::Asynchronous,
                 touches: replace_model(),
@@ -203,8 +215,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_background_commands_stay_running_and_can_be_cancelled() {
-        for kind in [ReplaceModel, SaveModel, NoAccess, Exit] {
+    fn only_the_background_commands_stay_running_and_only_reading_can_be_cancelled() {
+        for kind in [ReplaceModel, NoAccess, Exit] {
             let declaration = kind.declaration();
             assert_eq!(declaration.execution, Execution::Synchronous, "{kind:?}");
             assert!(!declaration.cancellable, "{kind:?}");
@@ -214,6 +226,32 @@ mod tests {
             assert_eq!(background.execution, Execution::Asynchronous, "{kind:?}");
             assert!(background.cancellable, "{kind:?}");
         }
+        // 保存は別のスレッドで書くが、取り消せない
+        let saving = SaveModel.declaration();
+        assert_eq!(saving.execution, Execution::Asynchronous);
+        assert!(!saving.cancellable);
+    }
+
+    #[test]
+    fn shapes_are_imported_while_saving_but_saving_and_replacing_wait_for_it() {
+        let mut scheduler = DocumentCommandScheduler::default();
+        let saving = start(&mut scheduler, SaveModel);
+
+        // 形状の読み込みは、保存し始めた時点の写しを変えないので始まる。ファイルを選ぶ画面は、空間モデルに触らない
+        for kind in [ImportShapeInBackground, NoAccess] {
+            let id = start(&mut scheduler, kind);
+            scheduler.finish(id);
+        }
+        // 続けての保存・入れ替え・終了は、書き終えるまで待つ
+        for kind in [SaveModel, ReplaceModel, ReplaceModelInBackground, Exit] {
+            assert_eq!(submit(&mut scheduler, kind), Submission::Queued, "{kind:?}");
+        }
+        // 保存は取り消せないので、終了は取り消しを頼まずに待つ
+        assert!(scheduler.take_cancel_requests().is_empty());
+        assert_eq!(scheduler.take_ready(), None);
+
+        scheduler.finish(saving);
+        assert_eq!(scheduler.take_ready().unwrap().command, SaveModel);
     }
 
     #[test]
