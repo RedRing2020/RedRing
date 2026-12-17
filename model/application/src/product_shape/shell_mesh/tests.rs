@@ -4,9 +4,9 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use super::*;
 use crate::product_shape::test_fixtures::{
     BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep,
-    disk_with_near_hole_brep, extruded_arch_brep, extruded_ellipse_brep,
-    holes_near_each_other_brep, plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep,
-    sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
+    cylinder_with_retraced_edges_brep, disk_with_near_hole_brep, extruded_arch_brep,
+    extruded_ellipse_brep, holes_near_each_other_brep, plate_with_hole_brep, seamed_sphere_brep,
+    sliver_face_brep, sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -377,6 +377,14 @@ fn holes_crossing_each_other_are_divided_again_finer_than_the_edge_tolerance() {
         chord_tolerance,
     );
     assert!(!mesh.face_within_tolerance(0).unwrap().triangles.is_empty());
+}
+
+#[test]
+fn faces_with_edges_retraced_by_the_same_loop_are_triangulated() {
+    for chord_tolerance in [0.05, 0.001] {
+        let mesh = triangulate_brep(&cylinder_with_retraced_edges_brep(), chord_tolerance);
+        assert_closed(&mesh, PI * 100.0 * 20.0);
+    }
 }
 
 #[test]

@@ -251,6 +251,99 @@ pub(crate) fn cylinder_brep() -> Brep<f64> {
     brep
 }
 
+/// 試験の B-rep: [`cylinder_brep`] と同じ円柱で、上下の円を 2 つの円弧に分け、面を横切って行って戻る稜線を足したもの
+///
+/// 円柱の面は、継ぎ目の稜線のほかに、軸の向きの直線の稜線を、上の面は、円弧の両端を結ぶ直径の稜線を、それぞれ
+/// 同じループの中で続けて 2 回（行きと帰り）使う
+pub(crate) fn cylinder_with_retraced_edges_brep() -> Brep<f64> {
+    use geo_contracts::{
+        Circle3DConstructor, Circle3DEvaluation, CylindricalSurface3DConstructor,
+        InfiniteLine3DConstructor, Plane3DConstructor,
+    };
+    use geo_shapes::{CurveRef, SurfaceRef};
+    use geo_topology::{
+        Point3D, TopoCircle3D, TopoCylindricalSurface3D, TopoInfiniteLine3D, TopoPlane3D,
+        TopologyToleranceSettings, Vector3D,
+    };
+    use std::f64::consts::{PI, TAU};
+    let mut brep = Brep::new(TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let circles =
+        [0.0, 20.0].map(|z| TopoCircle3D::new_xy_plane(Point3D::new(0.0, 0.0, z), 10.0).unwrap());
+    // 上下の円の、向かい合う 2 点
+    let points =
+        [0, 1].map(|level: usize| [0.0, PI].map(|angle| circles[level].point_at_parameter(angle)));
+    let vertices = points.map(|ends| ends.map(|point| brep.add_vertex(point, 0.0).unwrap()));
+    let [bottom, top] = [0, 1].map(|level: usize| {
+        let [start, end] = vertices[level];
+        [(start, end, (0.0, PI)), (end, start, (PI, TAU))].map(|(from, to, range)| {
+            brep.add_edge(from, to, CurveRef::Circle(circles[level]), range, 0.0)
+                .unwrap()
+        })
+    });
+    let mut segment = |(a, b): ((usize, usize), (usize, usize))| {
+        let (from, to) = (points[a.0][a.1], points[b.0][b.1]);
+        let line = TopoInfiniteLine3D::from_two_points(from, to).unwrap();
+        brep.add_edge(
+            vertices[a.0][a.1],
+            vertices[b.0][b.1],
+            CurveRef::Line(line),
+            (0.0, from.distance_to(to)),
+            0.0,
+        )
+        .unwrap()
+    };
+    let seam = segment(((0, 0), (1, 0)));
+    let slit = segment(((0, 1), (1, 1)));
+    let diameter = segment(((1, 1), (1, 0)));
+    let side = SurfaceRef::Cylinder(
+        TopoCylindricalSurface3D::new_standard(Point3D::new(0.0, 0.0, 0.0), 10.0).unwrap(),
+    );
+    let plane = |z: f64, up: f64| {
+        let normal = geo_primitives::Direction3D::from_vector(Vector3D::new(0.0, 0.0, up)).unwrap();
+        SurfaceRef::Plane(
+            TopoPlane3D::from_point_and_normal(Point3D::new(0.0, 0.0, z), normal).unwrap(),
+        )
+    };
+    let faces = vec![
+        brep.add_face(
+            side,
+            true,
+            vec![vec![
+                edge_use(bottom[0], true),
+                edge_use(slit, true),
+                edge_use(slit, false),
+                edge_use(bottom[1], true),
+                edge_use(seam, true),
+                edge_use(top[1], false),
+                edge_use(top[0], false),
+                edge_use(seam, false),
+            ]],
+        )
+        .unwrap(),
+        brep.add_face(
+            plane(0.0, -1.0),
+            true,
+            vec![vec![edge_use(bottom[1], false), edge_use(bottom[0], false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            plane(20.0, 1.0),
+            true,
+            vec![vec![
+                edge_use(top[0], true),
+                edge_use(diameter, true),
+                edge_use(diameter, false),
+                edge_use(top[1], true),
+            ]],
+        )
+        .unwrap(),
+    ];
+    let shell = brep.add_shell(faces).unwrap();
+    brep.add_solid(vec![shell]).unwrap();
+    assert!(brep.is_shell_closed(shell));
+    brep
+}
+
 /// 試験の B-rep: 半径 10 の球（ループのない 1 つの面）
 pub(crate) fn sphere_brep() -> Brep<f64> {
     use geo_contracts::SphericalSurface3DConstructor;
