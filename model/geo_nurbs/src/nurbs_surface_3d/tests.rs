@@ -476,6 +476,75 @@ fn a_surface_closed_without_a_crease_is_detected() {
     assert!(!line.closed_without_crease(tolerance, angle).0);
 }
 
+/// 5 次の多項式 1024 v (v - 1/4) (v - 1/2) (v - 3/4) (v - 1) の、ベジエの係数（v の 4 等分の点で 0）
+const CREASE_BETWEEN_QUARTERS: [f64; 6] =
+    [0.0, 96.0 / 5.0, -208.0 / 5.0, 208.0 / 5.0, -96.0 / 5.0, 0.0];
+
+#[test]
+fn a_crease_between_the_compared_points_is_found() {
+    // u の断面の 4 つめの制御点の y を、v の 4 等分の点で 0 になる 5 次の多項式で動かす。継ぎ目の法線は、
+    // v の 4 等分の点ではそろい、その間（v = 1/8 など）では 70° ほど折れる
+    let control_points: Vec<Vec<Point3D<f64>>> =
+        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, 0.0)]
+            .iter()
+            .enumerate()
+            .map(|(index, &(x, y))| {
+                // v の制御点は、z = 0 から 1 まで等間隔（5 次の 6 つ）
+                CREASE_BETWEEN_QUARTERS
+                    .iter()
+                    .zip(0_u32..)
+                    .map(|(&crease, j)| {
+                        let offset = if index == 3 { crease } else { 0.0 };
+                        Point3D::new(x, y + offset, f64::from(j) / 5.0)
+                    })
+                    .collect()
+            })
+            .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        5,
+        clamped_knot_vector(3, 5),
+        clamped_knot_vector(5, CREASE_BETWEEN_QUARTERS.len()),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    let angle = Angle::from_radians(SEAM_ANGLE);
+    assert_eq!(
+        surface.closed_without_crease(TOLERANCE_F64, angle),
+        (false, false)
+    );
+}
+
+#[test]
+fn a_smooth_seam_of_a_tiny_surface_is_detected() {
+    // 偏導関数の長さが距離の許容誤差の既定の値（1e-6）より短い、ごく小さい曲面でも、法線を大きさによらずに
+    // 比べる
+    const SCALE: f64 = 1.0e-7;
+    let tiny: Vec<(f64, f64)> = SMOOTH_PROFILE
+        .iter()
+        .map(|&(x, y)| (x * SCALE, y * SCALE))
+        .collect();
+    let control_points: Vec<Vec<Point3D<f64>>> = tiny
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(x, y, SCALE)])
+        .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, tiny.len()),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    let angle = Angle::from_radians(SEAM_ANGLE);
+    assert_eq!(
+        surface.closed_without_crease(TOLERANCE_F64, angle),
+        (true, false)
+    );
+}
+
 #[test]
 fn a_periodic_surface_wraps_its_parameter_into_the_domain() {
     let plain = extruded_profile(&SMOOTH_PROFILE);

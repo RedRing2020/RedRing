@@ -156,50 +156,6 @@ impl<T: Scalar> NurbsSurface3D<T> {
         derivatives
     }
 
-    /// 定義域内の `(u, v)` での法線（`normal_at` と同じ。周期で折り返さない）
-    pub(super) fn normal_in_domain(&self, u: T, v: T) -> Option<Direction3D<T>> {
-        let ((u_start, u_end), (v_start, v_end)) = self.parameter_domain();
-        let (u_width, v_width) = (u_end - u_start, v_end - v_start);
-        let tolerance = default_distance_tolerance::<T>();
-        let scaled = |derivative: Vector3D<T>, factor: T| {
-            let vector = derivative * factor;
-            if vector.length() <= tolerance {
-                Vector3D::zero()
-            } else {
-                vector
-            }
-        };
-
-        let first = self.partial_derivatives(u, v, 1);
-        let partial_u = scaled(to_vector(first[1][0]), u_width);
-        let partial_v = scaled(to_vector(first[0][1]), v_width);
-        if let Some(normal) = cross_sum_direction(&[(partial_u, partial_v)]) {
-            return Some(normal);
-        }
-
-        let two = T::ONE + T::ONE;
-        let toward_center = |value: T, start: T, end: T| {
-            if value <= (start + end) / two {
-                T::ONE
-            } else {
-                -T::ONE
-            }
-        };
-        let du = toward_center(u, u_start, u_end) * u_width;
-        let dv = toward_center(v, v_start, v_end) * v_width;
-        let second = self.partial_derivatives(u, v, 2);
-        let [second_along_u, second_mixed, second_along_v] =
-            [second[2][0], second[1][1], second[0][2]].map(to_vector);
-        // 近づく向きへの ∂u・∂v の変化率
-        let rate_of_partial_u = scaled(second_along_u * du + second_mixed * dv, u_width);
-        let rate_of_partial_v = scaled(second_mixed * du + second_along_v * dv, v_width);
-        cross_sum_direction(&[
-            (partial_u, rate_of_partial_v),
-            (rate_of_partial_u, partial_v),
-        ])
-        .or_else(|| cross_sum_direction(&[(rate_of_partial_u, rate_of_partial_v)]))
-    }
-
     /// 定義域内の `(u, v)` での点と、u・v 方向の偏導関数
     pub(super) fn point_and_partials(&self, u: T, v: T) -> (Point3D<T>, Vector3D<T>, Vector3D<T>) {
         let derivatives = self.partial_derivatives(u, v, 1);
@@ -214,8 +170,9 @@ impl<T: Scalar> NurbsSurface3D<T> {
     /// 点 `point` に近い曲面の上の点の `(u, v)`（`start` から、ガウス・ニュートン法で詰める局所的な最近点）
     ///
     /// 1 回に動く量を曲面の上の長さにした値が `tolerance` 以下になるか、`NEWTON_MAX_ITER` 回で止める。
-    /// `(u, v)` は定義域に収める（周期のある向きは収めず、`start` からつながった値にする）。偏導関数が平行な点（極・1 点に縮退した辺）では、0 でない偏導関数の向き
-    /// だけを動かす。`start` が有限の値でなければ `None`。
+    /// `(u, v)` は定義域に収める（周期のある向きは収めず、`start` からつながった値にする）。偏導関数が
+    /// 平行な点（極・1 点に縮退した辺）では、0 でない偏導関数の向きだけを動かす。`start` が有限の値で
+    /// なければ `None`。
     ///
     /// 曲面に近い点を、近い `start` から詰めることを前提にする（離れた `start` からは、曲面の別の部分の
     /// 近い点に落ちることがある）。
@@ -462,6 +419,45 @@ impl<T: Scalar> NurbsSurface3DEvaluation<T> for NurbsSurface3D<T> {
     /// した偏導関数で行い、長さが距離トレランス以下の偏導関数は 0 とみなす。
     fn normal_at(&self, u: T, v: T) -> Option<Direction3D<T>> {
         let (u, v) = self.clamp_to_domain(u, v)?;
-        self.normal_in_domain(u, v)
+        let ((u_start, u_end), (v_start, v_end)) = self.parameter_domain();
+        let (u_width, v_width) = (u_end - u_start, v_end - v_start);
+        let tolerance = default_distance_tolerance::<T>();
+        let scaled = |derivative: Vector3D<T>, factor: T| {
+            let vector = derivative * factor;
+            if vector.length() <= tolerance {
+                Vector3D::zero()
+            } else {
+                vector
+            }
+        };
+
+        let first = self.partial_derivatives(u, v, 1);
+        let partial_u = scaled(to_vector(first[1][0]), u_width);
+        let partial_v = scaled(to_vector(first[0][1]), v_width);
+        if let Some(normal) = cross_sum_direction(&[(partial_u, partial_v)]) {
+            return Some(normal);
+        }
+
+        let two = T::ONE + T::ONE;
+        let toward_center = |value: T, start: T, end: T| {
+            if value <= (start + end) / two {
+                T::ONE
+            } else {
+                -T::ONE
+            }
+        };
+        let du = toward_center(u, u_start, u_end) * u_width;
+        let dv = toward_center(v, v_start, v_end) * v_width;
+        let second = self.partial_derivatives(u, v, 2);
+        let [second_along_u, second_mixed, second_along_v] =
+            [second[2][0], second[1][1], second[0][2]].map(to_vector);
+        // 近づく向きへの ∂u・∂v の変化率
+        let rate_of_partial_u = scaled(second_along_u * du + second_mixed * dv, u_width);
+        let rate_of_partial_v = scaled(second_mixed * du + second_along_v * dv, v_width);
+        cross_sum_direction(&[
+            (partial_u, rate_of_partial_v),
+            (rate_of_partial_u, partial_v),
+        ])
+        .or_else(|| cross_sum_direction(&[(rate_of_partial_u, rate_of_partial_v)]))
     }
 }

@@ -1,10 +1,17 @@
 //! `NurbsSurface3D` の周期（u・v の向きに折れずに閉じた曲面）
 
 use crate::NurbsSurface3D;
-use geo_contracts::{Angle, NurbsSurface3DProperties, Scalar};
+use geo_contracts::{
+    Angle, NurbsSurface3DProperties, Scalar, default_parallel_cross_error_tolerance,
+};
+use geo_core::Vector3D;
 
-/// 閉じ方を確かめるとき、もう一方の向きのノットの区間 1 つを分ける数
-const SEAM_SAMPLES_PER_SPAN: u32 = 4;
+/// 閉じ方を確かめるとき、もう一方の向きのノットの区間 1 つを、その向きの次数の何倍に分けるか
+///
+/// 区間の中では、両端の線の法線（偏導関数の外積）の外積は、次数で決まる次数の多項式（有理の曲面は分母を
+/// 払った多項式）になる。その次数（有理の曲面でも、もう一方の向きの次数の 8 倍以下）より多くの点で両端の
+/// 法線がそろえば、区間の中のどこでもそろう。
+const SEAM_SAMPLES_PER_DEGREE: u32 = 8;
 
 impl<T: Scalar> NurbsSurface3D<T> {
     /// u・v の向きに周期を持たせた曲面（`u`・`v` が真の向きに持たせる。周期は定義域の幅）
@@ -34,8 +41,9 @@ impl<T: Scalar> NurbsSurface3D<T> {
     ///
     /// - v の制御点の列ごとに、u の両端の制御点の距離が `distance_tolerance` 以下で、端の 2 つの制御点の
     ///   距離が `distance_tolerance` より大きい（端の線が 1 点に縮んだ辺のある曲面は、閉じていないとする）
-    /// - v の定義域をノットの区間ごとに分けた点で、u の両端の線の点の距離が `distance_tolerance` 以下で、
-    ///   法線の角が `angle_tolerance` 以下
+    /// - v の定義域のノットの区間を、v の次数の 8 倍に分けた点で、u の両端の線の点の距離が
+    ///   `distance_tolerance` 以下で、法線の角が `angle_tolerance` 以下。法線は偏導関数の外積で、曲面の
+    ///   大きさによらずに求める（偏導関数が 0 か平行で法線が決まらない点があれば、閉じていないとする）
     ///
     /// 接線の大きさ（パラメータの速さ）は比べない。両端の線の上の点・法線が同じなら、違うのは両側の偏導関数の
     /// 大きさだけになる。
@@ -99,6 +107,9 @@ impl<T: Scalar> NurbsSurface3D<T> {
             (self.u_knots(), self.u_degree)
         };
         let span_ends = &knots[degree..knots.len() - degree];
+        let samples = u32::try_from(degree.max(1)).map_or(u32::MAX, |degree| {
+            degree.saturating_mul(SEAM_SAMPLES_PER_DEGREE)
+        });
         let at = |parameter: T, other: T| {
             if along_u {
                 (parameter, other)
@@ -108,29 +119,24 @@ impl<T: Scalar> NurbsSurface3D<T> {
         };
         let angle_limit = angle_tolerance.to_radians();
         span_ends.windows(2).all(|span| {
-            (0..=SEAM_SAMPLES_PER_SPAN).all(|step| {
-                let fraction = T::from_f64(f64::from(step) / f64::from(SEAM_SAMPLES_PER_SPAN));
+            (0..=samples).all(|step| {
+                let fraction = T::from_f64(f64::from(step) / f64::from(samples));
                 let other = span[0] + (span[1] - span[0]) * fraction;
                 let (low, high) = (at(start, other), at(end, other));
-                let points = (
-                    self.point_and_partials(low.0, low.1).0,
-                    self.point_and_partials(high.0, high.1).0,
-                );
                 // 周期を持たせた曲面でも両端の線を比べるため、折り返さずに評価する
-                let normals = (
-                    self.normal_in_domain(low.0, low.1),
-                    self.normal_in_domain(high.0, high.1),
-                );
-                let (Some(low_normal), Some(high_normal)) = normals else {
+                let (low_point, low_u, low_v) = self.point_and_partials(low.0, low.1);
+                let (high_point, high_u, high_v) = self.point_and_partials(high.0, high.1);
+                let (Some(low_normal), Some(high_normal)) =
+                    (normal_of(low_u, low_v), normal_of(high_u, high_v))
+                else {
                     return false;
                 };
                 // 角は、内積と外積の大きさから求める（小さい角でも、cos のように 1 に丸まらない）
-                let (low_normal, high_normal) = (low_normal.as_vector(), high_normal.as_vector());
                 let angle = low_normal
                     .cross(high_normal)
                     .length()
                     .atan2(low_normal.dot(high_normal));
-                points.0.distance_to(points.1) <= distance_tolerance && angle <= angle_limit
+                low_point.distance_to(high_point) <= distance_tolerance && angle <= angle_limit
             })
         })
     }
@@ -156,4 +162,13 @@ impl<T: Scalar> NurbsSurface3D<T> {
             },
         )
     }
+}
+
+/// 偏導関数の外積の法線（長さは正規化しない。偏導関数が 0 か平行なら `None`）
+///
+/// 平行の判定は、偏導関数の長さの積に対する割合で行う（曲面の大きさによらない）。
+fn normal_of<T: Scalar>(partial_u: Vector3D<T>, partial_v: Vector3D<T>) -> Option<Vector3D<T>> {
+    let normal = partial_u.cross(partial_v);
+    let scale = partial_u.length() * partial_v.length();
+    (normal.length() > default_parallel_cross_error_tolerance::<T>() * scale).then_some(normal)
 }
