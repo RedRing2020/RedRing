@@ -6,6 +6,9 @@
 //! 読み込みは、三角形の区切りごとに、読んだバイト数とファイルのバイト数を閉包に渡す。閉包が止めると返したら、
 //! 途中で止まり、[`StlError::Cancelled`] を返す。
 
+#[cfg(test)]
+mod tests;
+
 use crate::error::StlError;
 use geo_contracts::{
     Scalar, Triangle3DBoundaryAccess, Triangle3DDerived, TriangleMesh3DConstructor,
@@ -17,6 +20,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::str::FromStr;
+use vertex_merger::VertexMerger;
+
+mod vertex_merger;
 
 /// 読み込みの進み具合を受け取り、続けるか止めるかを返す閉包（引数は、読んだバイト数とファイルのバイト数）
 pub type Progress<'a> = dyn FnMut(u64, u64) -> ControlFlow<()> + 'a;
@@ -61,7 +67,7 @@ where
     // 読んだバイト数（行の終わりの改行を含む）
     let mut done = 0u64;
 
-    let mut vertices = Vec::new();
+    let mut vertices = VertexMerger::new();
     let mut indices = Vec::new();
     let mut current_triangle_vertices = Vec::new();
 
@@ -110,7 +116,7 @@ where
             })?;
 
             let vertex = Point3D::new(x, y, z);
-            let vertex_index = add_or_find_vertex(&mut vertices, vertex);
+            let vertex_index = vertices.add_or_find(vertex);
             current_triangle_vertices.push(vertex_index);
         } else if line.starts_with("endfacet") {
             // End of triangle - create triangle indices
@@ -132,7 +138,8 @@ where
         }
     }
 
-    TriangleMesh3D::new(vertices, indices).map_err(|e| StlError::InvalidTriangle(e.to_string()))
+    TriangleMesh3D::new(vertices.into_vertices(), indices)
+        .map_err(|e| StlError::InvalidTriangle(e.to_string()))
 }
 
 /// Binary STLファイルを読み込む（進み具合を `progress` に知らせる）
@@ -140,8 +147,9 @@ pub fn load_binary_stl<T: Scalar>(
     path: &Path,
     progress: &mut Progress<'_>,
 ) -> Result<TriangleMesh3D<T>, StlError> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let total = file.metadata()?.len();
+    let mut file = BufReader::new(file);
 
     // Skip 80-byte header
     let mut header = [0u8; 80];
@@ -152,7 +160,7 @@ pub fn load_binary_stl<T: Scalar>(
     file.read_exact(&mut triangle_count_bytes)?;
     let triangle_count = u32::from_le_bytes(triangle_count_bytes);
 
-    let mut vertices = Vec::new();
+    let mut vertices = VertexMerger::new();
     let mut indices = Vec::new();
 
     // Read triangles
@@ -197,7 +205,7 @@ pub fn load_binary_stl<T: Scalar>(
             let z = T::from_f32(z_f32);
 
             let vertex = Point3D::new(x, y, z);
-            let vertex_index = add_or_find_vertex(&mut vertices, vertex);
+            let vertex_index = vertices.add_or_find(vertex);
             triangle_vertices.push(vertex_index);
         }
 
@@ -216,7 +224,8 @@ pub fn load_binary_stl<T: Scalar>(
         }
     }
 
-    TriangleMesh3D::new(vertices, indices).map_err(|e| StlError::InvalidTriangle(e.to_string()))
+    TriangleMesh3D::new(vertices.into_vertices(), indices)
+        .map_err(|e| StlError::InvalidTriangle(e.to_string()))
 }
 
 /// ASCII STLファイルとして保存
@@ -313,28 +322,4 @@ fn is_binary_stl(path: &Path) -> Result<bool, StlError> {
 
     // Default to binary if no clear ASCII indicators
     Ok(true)
-}
-
-/// 頂点を追加するか、既存の頂点のインデックスを見つける
-/// 重複する頂点を自動的にマージ
-fn add_or_find_vertex<T: Scalar>(vertices: &mut Vec<Point3D<T>>, vertex: Point3D<T>) -> usize {
-    // Simple linear search for exact matches
-    // TODO: In Phase 2, replace with spatial hash or other optimization
-    for (index, existing_vertex) in vertices.iter().enumerate() {
-        if vertex_equals(*existing_vertex, vertex) {
-            return index;
-        }
-    }
-
-    // Not found, add new vertex
-    vertices.push(vertex);
-    vertices.len() - 1
-}
-
-/// 頂点が等しいかどうかを判定（浮動小数点比較）
-fn vertex_equals<T: Scalar>(a: Point3D<T>, b: Point3D<T>) -> bool {
-    let tolerance = T::EPSILON;
-    (a.x() - b.x()).abs() <= tolerance
-        && (a.y() - b.y()).abs() <= tolerance
-        && (a.z() - b.z()).abs() <= tolerance
 }
