@@ -6,6 +6,9 @@
 //! 読み込みは、三角形の区切りごとに、読んだバイト数とファイルのバイト数を閉包に渡す。閉包が止めると返したら、
 //! 途中で止まり、[`StlError::Cancelled`] を返す。
 
+#[cfg(test)]
+mod tests;
+
 use crate::error::StlError;
 use geo_contracts::{
     Scalar, Triangle3DBoundaryAccess, Triangle3DDerived, TriangleMesh3DConstructor,
