@@ -9,7 +9,7 @@ use geo_contracts::{
     NurbsCurve3DConstructor, NurbsSurface3DConstructor, Plane3DConstructor,
     SphericalSurface3DConstructor, TorusSurface3DConstructor, TorusSurface3DEvaluation,
 };
-use geo_core::Direction3D;
+use geo_core::{Direction3D, ToleranceSettings};
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 /// 試験の頂点・稜線の許容誤差
@@ -244,7 +244,7 @@ fn a_seam_edge_is_used_twice_by_one_face() {
     assert!(brep.validate().disconnected_loops.is_empty());
 
     // 戻した表も、同じ使用の並びになる
-    let restored = Brep::from_records(brep.records()).unwrap();
+    let restored = Brep::from_records(brep.records(), &ToleranceSettings::standard()).unwrap();
     assert_same_table(&brep, &restored);
 }
 
@@ -1365,7 +1365,7 @@ fn a_table_is_restored_from_its_records() {
     let mut indices = faces;
     let brep = brep.into_canonical_order(&mut indices);
 
-    let restored = Brep::from_records(brep.records()).unwrap();
+    let restored = Brep::from_records(brep.records(), &ToleranceSettings::standard()).unwrap();
     assert_same_table(&brep, &restored);
     assert!(restored.validate().is_valid());
     assert!(restored.is_shell_closed(ShellIndex(0)));
@@ -1383,7 +1383,7 @@ fn a_table_is_restored_from_its_records() {
         vec![vec![backward(bottom)], vec![forward(top)]],
     )
     .unwrap();
-    let restored = Brep::from_records(band.records()).unwrap();
+    let restored = Brep::from_records(band.records(), &ToleranceSettings::standard()).unwrap();
     assert_same_table(&band, &restored);
 }
 
@@ -1395,42 +1395,42 @@ fn broken_records_are_refused() {
     let mut broken = records.clone();
     broken.vertices[0].point = Point3D::new(f64::NAN, 0.0, 0.0);
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidPoint)
     );
 
     let mut broken = records.clone();
     broken.edges[0].start = 99;
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::UnknownVertex)
     );
 
     let mut broken = records.clone();
     broken.edges[0].parameter_range = (0.0, f64::NAN);
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidParameterRange)
     );
 
     let mut broken = records.clone();
     broken.faces[0].loops[0][0].0 = 99;
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::UnknownEdge)
     );
 
     let mut broken = records.clone();
     broken.shells.push(Vec::new());
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::EmptyShell)
     );
 
     let mut broken = records;
     broken.tolerance = -1.0;
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidTolerance)
     );
 }
@@ -1848,7 +1848,7 @@ fn a_period_on_a_nurbs_surface_that_is_not_closed_is_refused_when_restored() {
         vec![vec![forward(bottom)], vec![backward(top)]],
     )
     .unwrap();
-    let restored = Brep::from_records(brep.records()).unwrap();
+    let restored = Brep::from_records(brep.records(), &ToleranceSettings::standard()).unwrap();
     assert_same_table(&brep, &restored);
 
     // 両端の接線の向きが違う（折れて閉じる）断面の曲面と、閉じていない断面の曲面には、周期を持たせられない
@@ -1860,7 +1860,7 @@ fn a_period_on_a_nurbs_surface_that_is_not_closed_is_refused_when_restored() {
         let mut records = brep.records();
         records.faces[0].surface = with_u_period(extruded(&profile, &knots).0);
         assert_eq!(
-            Brep::from_records(records).err(),
+            Brep::from_records(records, &ToleranceSettings::standard()).err(),
             Some(BrepError::InvalidPeriod)
         );
     }
@@ -1871,7 +1871,7 @@ fn a_period_on_a_nurbs_surface_that_is_not_closed_is_refused_when_restored() {
     };
     records.faces[0].surface = SurfaceRef::Nurbs(surface.with_periods(true, true));
     assert_eq!(
-        Brep::from_records(records).err(),
+        Brep::from_records(records, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidPeriod)
     );
 }

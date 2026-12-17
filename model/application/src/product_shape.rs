@@ -1578,6 +1578,7 @@ mod product_structure;
 mod product_tree;
 mod shell_mesh;
 mod step_import;
+pub(crate) use step_import::geometry_tolerances;
 mod step_shapes;
 mod stl_import;
 

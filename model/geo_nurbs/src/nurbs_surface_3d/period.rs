@@ -1,7 +1,7 @@
 //! `NurbsSurface3D` の周期（u・v の向きに折れずに閉じた曲面）
 
 use crate::NurbsSurface3D;
-use geo_contracts::{NurbsSurface3DProperties, Scalar, default_distance_tolerance};
+use geo_contracts::{Angle, NurbsSurface3DProperties, Scalar};
 
 /// 閉じ方を確かめるとき、もう一方の向きのノットの区間 1 つを分ける数
 const SEAM_SAMPLES_PER_SPAN: u32 = 4;
@@ -32,15 +32,19 @@ impl<T: Scalar> NurbsSurface3D<T> {
     ///
     /// u の向きでは、次のすべてを満たすとき閉じているとする（v も同じ）。
     ///
-    /// - v の制御点の列ごとに、u の両端の制御点の距離が `distance_tolerance` 以下で、端の 2 つの制御点が
-    ///   重ならない（端の線が 1 点に縮んだ辺のある曲面は、閉じていないとする）
+    /// - v の制御点の列ごとに、u の両端の制御点の距離が `distance_tolerance` 以下で、端の 2 つの制御点の
+    ///   距離が `distance_tolerance` より大きい（端の線が 1 点に縮んだ辺のある曲面は、閉じていないとする）
     /// - v の定義域をノットの区間ごとに分けた点で、u の両端の線の点の距離が `distance_tolerance` 以下で、
     ///   法線の角が `angle_tolerance` 以下
     ///
     /// 接線の大きさ（パラメータの速さ）は比べない。両端の線の上の点・法線が同じなら、違うのは両側の偏導関数の
     /// 大きさだけになる。
     #[must_use]
-    pub fn closed_without_crease(&self, distance_tolerance: T, angle_tolerance: T) -> (bool, bool) {
+    pub fn closed_without_crease(
+        &self,
+        distance_tolerance: T,
+        angle_tolerance: Angle<T>,
+    ) -> (bool, bool) {
         (
             self.closed_along(true, distance_tolerance, angle_tolerance),
             self.closed_along(false, distance_tolerance, angle_tolerance),
@@ -48,7 +52,12 @@ impl<T: Scalar> NurbsSurface3D<T> {
     }
 
     /// u の向き（`along_u` が偽なら v の向き）に折れずに閉じているか
-    fn closed_along(&self, along_u: bool, distance_tolerance: T, angle_tolerance: T) -> bool {
+    fn closed_along(
+        &self,
+        along_u: bool,
+        distance_tolerance: T,
+        angle_tolerance: Angle<T>,
+    ) -> bool {
         let (count, other_count) = if along_u {
             (self.u_count, self.v_count)
         } else {
@@ -65,15 +74,14 @@ impl<T: Scalar> NurbsSurface3D<T> {
         if count < 2 {
             return false;
         }
-        let zero = default_distance_tolerance::<T>();
         let rows_close = (0..other_count).all(|other| {
             let points = [0, 1, count - 2, count - 1].map(|index| control(index, other));
             let [Some(first), Some(second), Some(before_last), Some(last)] = points else {
                 return false;
             };
             first.distance_to(last) <= distance_tolerance
-                && first.distance_to(second) > zero
-                && before_last.distance_to(last) > zero
+                && first.distance_to(second) > distance_tolerance
+                && before_last.distance_to(last) > distance_tolerance
         });
         if !rows_close {
             return false;
@@ -98,7 +106,7 @@ impl<T: Scalar> NurbsSurface3D<T> {
                 (other, parameter)
             }
         };
-        let cos_limit = angle_tolerance.cos();
+        let angle_limit = angle_tolerance.to_radians();
         span_ends.windows(2).all(|span| {
             (0..=SEAM_SAMPLES_PER_SPAN).all(|step| {
                 let fraction = T::from_f64(f64::from(step) / f64::from(SEAM_SAMPLES_PER_SPAN));
@@ -116,8 +124,13 @@ impl<T: Scalar> NurbsSurface3D<T> {
                 let (Some(low_normal), Some(high_normal)) = normals else {
                     return false;
                 };
-                points.0.distance_to(points.1) <= distance_tolerance
-                    && low_normal.as_vector().dot(high_normal.as_vector()) >= cos_limit
+                // 角は、内積と外積の大きさから求める（小さい角でも、cos のように 1 に丸まらない）
+                let (low_normal, high_normal) = (low_normal.as_vector(), high_normal.as_vector());
+                let angle = low_normal
+                    .cross(high_normal)
+                    .length()
+                    .atan2(low_normal.dot(high_normal));
+                points.0.distance_to(points.1) <= distance_tolerance && angle <= angle_limit
             })
         })
     }

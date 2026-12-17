@@ -6,7 +6,7 @@ use crate::{AdaptiveTessellationSettings, NurbsSurfaceAdaptiveTessellation};
 use analysis::test_constants::{
     FINITE_DIFFERENCE_STEP_F64, FINITE_DIFFERENCE_TOLERANCE_F64, TOLERANCE_F64,
 };
-use geo_contracts::{Bounded, PrimitiveKind, PrimitiveMetadata};
+use geo_contracts::{Angle, Bounded, PrimitiveKind, PrimitiveMetadata};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 /// (0, 0, 0)-(1, 1, 0) の XY 平面上の 1 次の曲面
@@ -397,6 +397,13 @@ fn extruded_profile(profile: &[(f64, f64)]) -> NurbsSurface3D<f64> {
     .unwrap()
 }
 
+/// 継ぎ目の法線の角の許容誤差（読み込みが使う標準の角度。共有の角度の定数より緩い）
+const SEAM_ANGLE: f64 = 1.0e-4;
+
+/// 点の (u, v) を詰めるときの許容誤差と、詰めた (u, v) を確かめる許容誤差
+const PARAMETER_SEARCH_TOLERANCE: f64 = 1.0e-12;
+const PARAMETER_CHECK_TOLERANCE: f64 = 1.0e-9;
+
 /// 両端の接線が同じ向き（+y）の、折れずに閉じた断面
 const SMOOTH_PROFILE: [(f64, f64); 6] = [
     (1.0, 0.0),
@@ -410,9 +417,15 @@ const SMOOTH_PROFILE: [(f64, f64); 6] = [
 #[test]
 fn a_surface_closed_without_a_crease_is_detected() {
     let tolerance = TOLERANCE_F64;
-    let angle = 1.0e-4;
+    let angle = Angle::from_radians(SEAM_ANGLE);
     assert_eq!(
         extruded_profile(&SMOOTH_PROFILE).closed_without_crease(tolerance, angle),
+        (true, false)
+    );
+    // 角度の許容誤差がごく小さくても（cos が 1 に丸まる大きさ）、滑らかな継ぎ目は閉じている
+    assert_eq!(
+        extruded_profile(&SMOOTH_PROFILE)
+            .closed_without_crease(tolerance, Angle::from_radians(1.0e-10)),
         (true, false)
     );
     // 終わりの接線が (1, 1) の向きで、始まりの +y と違う（継ぎ目で折れる）
@@ -486,14 +499,14 @@ fn a_point_past_the_seam_is_found_without_wrapping_the_parameter() {
     let target = periodic.point_at_uv(0.05, 0.5).unwrap();
     // 継ぎ目の手前から詰めると、u は定義域の端で止まらず、継ぎ目の先のつながった値になる
     let (u, v) = periodic
-        .parameter_for_point_from(target, (0.95, 0.5), 1.0e-12)
+        .parameter_for_point_from(target, (0.95, 0.5), PARAMETER_SEARCH_TOLERANCE)
         .unwrap();
-    assert!((u - 1.05).abs() < 1.0e-9, "u {u}");
-    assert!((v - 0.5).abs() < 1.0e-9);
+    assert!((u - 1.05).abs() < PARAMETER_CHECK_TOLERANCE, "u {u}");
+    assert!((v - 0.5).abs() < PARAMETER_CHECK_TOLERANCE);
 
     let plain = extruded_profile(&SMOOTH_PROFILE);
     let (u, _) = plain
-        .parameter_for_point_from(target, (0.95, 0.5), 1.0e-12)
+        .parameter_for_point_from(target, (0.95, 0.5), PARAMETER_SEARCH_TOLERANCE)
         .unwrap();
     assert_eq!(u, 1.0);
 }

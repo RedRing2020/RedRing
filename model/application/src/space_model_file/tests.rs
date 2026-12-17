@@ -1083,7 +1083,9 @@ fn breps_whose_edges_or_loops_do_not_fit_are_rejected() {
         let face = face_records().remove(1);
         let shell = ProductShellRecord {
             entity_id: EntityId::from_uuid(uuid(30)),
-            brep: std::sync::Arc::new(Brep::from_records(records).unwrap()),
+            brep: std::sync::Arc::new(
+                Brep::from_records(records, &crate::product_shape::geometry_tolerances()).unwrap(),
+            ),
             placement: Some(SimilarityTransform3D::identity()),
             face_ids: (0..4)
                 .map(|index| FaceId::from_uuid(uuid(31 + index)))
@@ -1208,6 +1210,20 @@ fn nurbs_surface_periods_are_written_and_read_back() {
         .collect();
     assert_eq!(periods, vec![(Some(1.0), None)]);
     assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+}
+
+#[test]
+fn a_face_on_a_periodic_nurbs_surface_is_not_written_to_the_face_section() {
+    let mut faces = face_records();
+    faces[1].geometry = Arc::new(ProductFaceGeometry::Surface(
+        plane().with_periods(true, false),
+    ));
+    assert!(matches!(
+        codec::write_faces(&faces),
+        Err(SpaceModelFileError::Format(
+            cam_core::BinaryFormatError::InvalidPayload("face.surface.period")
+        ))
+    ));
 }
 
 #[test]

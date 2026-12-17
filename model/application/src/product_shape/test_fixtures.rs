@@ -739,7 +739,7 @@ pub(crate) const TUBE_HEIGHT: f64 = 10.0;
 /// 筒の曲面は u に周期を持ち、面は、継ぎ目の稜線のない帯（上下の断面の曲線の、1 周する 2 つのループ）にする。
 pub(crate) fn periodic_nurbs_tube_brep() -> Brep<f64> {
     use geo_contracts::{NurbsCurve3DConstructor, NurbsSurface3DConstructor};
-    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
     let section = |z: f64| -> Vec<geo_topology::Point3D<f64>> {
         TUBE_PROFILE
             .iter()
@@ -748,7 +748,7 @@ pub(crate) fn periodic_nurbs_tube_brep() -> Brep<f64> {
     };
     let mut closed_edge = |z: f64| {
         let points = section(z);
-        let vertex = brep.add_vertex(points[0], 1.0e-9).unwrap();
+        let vertex = brep.add_vertex(points[0], BREP_TOLERANCE).unwrap();
         let curve =
             geo_topology::TopoNurbsCurve3D::new(3, TUBE_KNOTS.to_vec(), &points, None).unwrap();
         brep.add_edge(
@@ -756,7 +756,7 @@ pub(crate) fn periodic_nurbs_tube_brep() -> Brep<f64> {
             vertex,
             geo_shapes::CurveRef::Nurbs(curve),
             (0.0, 1.0),
-            1.0e-9,
+            BREP_TOLERANCE,
         )
         .unwrap()
     };
@@ -843,8 +843,8 @@ pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
     brep
 }
 
-/// 細い面・極を越える球の面の試験の B-rep の、B-rep の全体の許容誤差（稜線と頂点の許容誤差の下限。稜線ごとの
-/// 許容誤差は、形ごとに別に決める）
+/// 細い面・極を越える球の面・周期のある NURBS 曲面の筒の試験の B-rep の、B-rep の全体の許容誤差（稜線と頂点の
+/// 許容誤差の下限。稜線ごとの許容誤差は、形ごとに別に決める）
 const BREP_TOLERANCE: f64 = 1.0e-9;
 
 /// 試験の B-rep: z = 0 の平面の上の、直線の稜線で (0, −1)・(5, −0.25)・(9, 0.003)・(10, 0)・(9, −0.003)・

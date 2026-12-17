@@ -5,7 +5,7 @@
 
 use super::{Brep, BrepError, EdgeIndex, EdgeUse, FaceIndex, ShellIndex, VertexIndex};
 use crate::{Point3D, TopologyToleranceSettings};
-use geo_contracts::Scalar;
+use geo_contracts::{Angle, Scalar};
 use geo_core::ToleranceSettings;
 use geo_shapes::{CurveRef, SurfaceRef};
 
@@ -113,26 +113,20 @@ impl<T: Scalar> Brep<T> {
     /// 表の確かめ（`validate`）は呼び出し元が行う（取り出した表が確かめに合わなければ、戻した表も合わない）。
     ///
     /// 面を足す前に、周期を持つ NURBS 曲面が、1 つの向きにだけ周期を持ち、その向きに折れずに閉じているかを
-    /// 確かめる（型は形の判定をしないため）。距離は頂点・稜線の許容誤差の最大（なければ表の全体の許容誤差）、
-    /// 角度は標準の値（`ToleranceSettings::standard()`）とする。
+    /// `period_tolerances` の距離・角度で確かめる（型は形の判定をしないため。周期を決めたときと同じ許容誤差を
+    /// 渡せば、同じ曲面は同じ結果になる）。
     ///
     /// # Errors
     ///
     /// 足す処理が誤りを返すとき（許容誤差・点・区間が正しくない、表にない番号を指す、稜線をパラメータ曲線で
     /// 表せない、空のループ・シェル・立体、シェル・立体に同じ要素が 2 回ある、NURBS 曲面の周期が形に合わない
     /// など）。
-    pub fn from_records(records: BrepRecords<T>) -> Result<Self, BrepError> {
-        // 周期を決めた読み込みの距離（ファイルの許容誤差）は、頂点・稜線の許容誤差以下
-        let distance = records
-            .vertices
-            .iter()
-            .map(|vertex| vertex.tolerance)
-            .chain(records.edges.iter().map(|edge| edge.tolerance))
-            .fold(None, |max: Option<T>, tolerance| {
-                Some(max.map_or(tolerance, |max| max.max(tolerance)))
-            })
-            .unwrap_or(records.tolerance);
-        let angle = ToleranceSettings::<T>::standard().angle_tolerance;
+    pub fn from_records(
+        records: BrepRecords<T>,
+        period_tolerances: &ToleranceSettings<T>,
+    ) -> Result<Self, BrepError> {
+        let distance = period_tolerances.distance_tolerance;
+        let angle = Angle::from_radians(period_tolerances.angle_tolerance);
         let mut brep = Self::new(TopologyToleranceSettings::new(records.tolerance))?;
         for vertex in records.vertices {
             brep.add_vertex(vertex.point, vertex.tolerance)?;

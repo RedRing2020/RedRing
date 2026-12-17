@@ -481,7 +481,7 @@ impl<'a> Converter<'a> {
                     bspline::surface(record, |id| self.raw_point(id)).map_err(bspline_error)?;
                 let closed = surface.closed_without_crease(
                     self.tolerances.distance_tolerance,
-                    self.tolerances.angle_tolerance,
+                    Angle::from_radians(self.tolerances.angle_tolerance),
                 );
                 let surface = match closed {
                     (true, false) => surface.with_periods(true, false),

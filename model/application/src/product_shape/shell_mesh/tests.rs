@@ -259,10 +259,14 @@ fn tube_profile_area() -> f64 {
         / 2.0
 }
 
+/// 粗い許容弦誤差（表示の既定）と、細かい許容弦誤差（モデルの許容誤差の既定）
+const COARSE_CHORD_TOLERANCE: f64 = 0.05;
+const FINE_CHORD_TOLERANCE: f64 = 0.001;
+
 #[test]
 fn a_band_on_a_periodic_nurbs_surface_is_triangulated() {
     let volume = tube_profile_area() * TUBE_HEIGHT;
-    for chord_tolerance in [0.05, 0.001] {
+    for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
         let mesh = triangulate_brep(&periodic_nurbs_tube_brep(), chord_tolerance);
         assert_closed(&mesh, volume);
     }

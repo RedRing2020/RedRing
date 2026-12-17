@@ -92,7 +92,7 @@ use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{
     Brep, MAX_OCCURRENCE_DEPTH, OccurrenceRecord, PartDefinitionId, PartDefinitionRecord,
     PartDefinitionSource, ProductFaceGeometry, ProductFaceRecord, ProductShellRecord,
-    ProductStructureRecord, ShellSource, SimilarityTransform3D,
+    ProductStructureRecord, ShellSource, SimilarityTransform3D, geometry_tolerances,
 };
 use crate::tool_library::{read_tool, write_tool};
 
@@ -167,6 +167,12 @@ pub(super) fn write_faces(faces: &[ProductFaceRecord]) -> Result<Vec<u8>, SpaceM
                 write_triangle_mesh(&mut out.0, mesh).map_err(geometry_write_error)?;
             }
             ProductFaceGeometry::Surface(surface) => {
+                // 区画 FACE は周期の印を持たないので、周期のある曲面は書かない（読み戻すと周期が消える）
+                if surface.periods() != (None, None) {
+                    return Err(SpaceModelFileError::Format(
+                        cam_core::BinaryFormatError::InvalidPayload("face.surface.period"),
+                    ));
+                }
                 out.u8(GEOMETRY_NURBS_SURFACE);
                 write_nurbs_surface(&mut out.0, surface).map_err(geometry_write_error)?;
             }
@@ -975,7 +981,8 @@ pub(super) fn read_shells(
     let mut breps = Vec::with_capacity(brep_count);
     for _ in 0..brep_count {
         let records = read_brep(&mut cursor, version)?;
-        let brep = Brep::from_records(records).map_err(|_| "brep")?;
+        // NURBS 曲面の周期は、STEP の読み込みが周期を決めたのと同じ許容誤差で確かめ直す
+        let brep = Brep::from_records(records, &geometry_tolerances()).map_err(|_| "brep")?;
         // 保存する表なら必ず満たす性質（稜線の端と頂点の一致・ループのつながり）だけを確かめる。面の向きなどは、
         // 取り込んだ表で合わないことがあるため求めない
         let report = brep.validate();
