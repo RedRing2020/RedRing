@@ -169,11 +169,19 @@ impl<T: Scalar> NurbsSurface3D<T> {
 /// 偏導関数を長さ 1 にしてから外積をとる。ごく小さい曲面でも、長さの 2 乗が 0 に丸まらず、平行の判定と
 /// 法線どうしの角が曲面の大きさによらない。
 fn normal_of<T: Scalar>(partial_u: Vector3D<T>, partial_v: Vector3D<T>) -> Option<Vector3D<T>> {
-    let (u_length, v_length) = (partial_u.length(), partial_v.length());
-    if u_length == T::ZERO || v_length == T::ZERO {
-        return None;
-    }
-    let normal = (partial_u / u_length).cross(partial_v / v_length);
+    let normal = unit_of(partial_u)?.cross(unit_of(partial_v)?);
     let length = normal.length();
     (length > default_parallel_cross_error_tolerance::<T>()).then(|| normal / length)
+}
+
+/// 長さ 1 のベクトル（0 なら `None`）
+///
+/// 絶対値の最も大きい成分で割ってから長さを求める（成分がごく小さくても、2 乗が 0 に丸まらない）。
+fn unit_of<T: Scalar>(vector: Vector3D<T>) -> Option<Vector3D<T>> {
+    let largest = vector.x().abs().max(vector.y().abs()).max(vector.z().abs());
+    if largest == T::ZERO {
+        return None;
+    }
+    let scaled = vector / largest;
+    Some(scaled / scaled.length())
 }

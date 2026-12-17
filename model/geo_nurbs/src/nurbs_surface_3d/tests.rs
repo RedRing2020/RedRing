@@ -1,8 +1,8 @@
 //! `NurbsSurface3D` のテスト
 
 use super::*;
-use crate::clamped_knot_vector;
 use crate::{AdaptiveTessellationSettings, NurbsSurfaceAdaptiveTessellation};
+use crate::{clamped_knot_vector, uniform_knot_vector};
 use analysis::test_constants::{
     FINITE_DIFFERENCE_STEP_F64, FINITE_DIFFERENCE_TOLERANCE_F64, TOLERANCE_F64,
 };
@@ -577,6 +577,44 @@ fn a_crease_of_a_tiny_f32_surface_is_found() {
     assert_eq!(
         surface.closed_without_crease(DISTANCE, Angle::from_radians(ANGLE)),
         (false, false)
+    );
+}
+
+#[test]
+fn a_smooth_seam_of_an_f32_surface_with_extreme_domains_is_detected() {
+    // u の定義域が 1e25、v が 1e-10 の幅の f32 の曲面では、u の偏導関数の成分が 1e-24 ほどで、成分の
+    // 2 乗が 0 に丸まる。最も大きい成分で割ってから長さを求め、0 でない偏導関数として扱う
+    const U_WIDTH: f32 = 1.0e25;
+    const V_WIDTH: f32 = 1.0e-10;
+    // 制御点の大きさ（1）より十分小さい、距離の許容誤差
+    const DISTANCE: f32 = 1.0e-4;
+    // 読み込みが使う標準の角度（SEAM_ANGLE と同じ値）
+    const ANGLE: f32 = 1.0e-4;
+    // SMOOTH_PROFILE と同じ断面
+    let profile: [(f32, f32); 6] = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let control_points: Vec<Vec<Point3D<f32>>> = profile
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(x, y, 1.0)])
+        .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        1,
+        uniform_knot_vector(3, profile.len(), 0.0, U_WIDTH),
+        uniform_knot_vector(1, 2, 0.0, V_WIDTH),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        surface.closed_without_crease(DISTANCE, Angle::from_radians(ANGLE)),
+        (true, false)
     );
 }
 
