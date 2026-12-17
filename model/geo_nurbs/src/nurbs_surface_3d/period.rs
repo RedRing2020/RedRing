@@ -164,11 +164,16 @@ impl<T: Scalar> NurbsSurface3D<T> {
     }
 }
 
-/// 偏導関数の外積の法線（長さは正規化しない。偏導関数が 0 か平行なら `None`）
+/// 偏導関数の外積の、長さ 1 の法線（偏導関数が 0 か平行なら `None`）
 ///
-/// 平行の判定は、偏導関数の長さの積に対する割合で行う（曲面の大きさによらない）。
+/// 偏導関数を長さ 1 にしてから外積をとる。ごく小さい曲面でも、長さの 2 乗が 0 に丸まらず、平行の判定と
+/// 法線どうしの角が曲面の大きさによらない。
 fn normal_of<T: Scalar>(partial_u: Vector3D<T>, partial_v: Vector3D<T>) -> Option<Vector3D<T>> {
-    let normal = partial_u.cross(partial_v);
-    let scale = partial_u.length() * partial_v.length();
-    (normal.length() > default_parallel_cross_error_tolerance::<T>() * scale).then_some(normal)
+    let (u_length, v_length) = (partial_u.length(), partial_v.length());
+    if u_length == T::ZERO || v_length == T::ZERO {
+        return None;
+    }
+    let normal = (partial_u / u_length).cross(partial_v / v_length);
+    let length = normal.length();
+    (length > default_parallel_cross_error_tolerance::<T>()).then(|| normal / length)
 }

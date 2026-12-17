@@ -546,6 +546,41 @@ fn a_smooth_seam_of_a_tiny_surface_is_detected() {
 }
 
 #[test]
+fn a_crease_of_a_tiny_f32_surface_is_found() {
+    // 大きさ 1e-7 の f32 の曲面では、法線を長さ 1 にせずに角を求めると、外積の長さの 2 乗が 0 に丸まり、
+    // 折れを見落とす
+    const SCALE: f32 = 1.0e-7;
+    // 制御点の大きさ（1e-7）より十分小さい、距離の許容誤差
+    const DISTANCE: f32 = 1.0e-9;
+    // 読み込みが使う標準の角度（SEAM_ANGLE と同じ値）
+    const ANGLE: f32 = 1.0e-4;
+    // 始まりの接線は +x、終わりの接線は (1, 1) の向き（継ぎ目で 45° 折れる）
+    let control_points: Vec<Vec<Point3D<f32>>> =
+        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-1.0, -1.0), (0.0, 0.0)]
+            .iter()
+            .map(|&(x, y): &(f32, f32)| {
+                vec![
+                    Point3D::new(x * SCALE, y * SCALE, 0.0),
+                    Point3D::new(x * SCALE, y * SCALE, SCALE),
+                ]
+            })
+            .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, 5),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        surface.closed_without_crease(DISTANCE, Angle::from_radians(ANGLE)),
+        (false, false)
+    );
+}
+
+#[test]
 fn a_periodic_surface_wraps_its_parameter_into_the_domain() {
     let plain = extruded_profile(&SMOOTH_PROFILE);
     assert_eq!(plain.periods(), (None, None));
