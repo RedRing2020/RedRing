@@ -1,0 +1,92 @@
+<#
+.SYNOPSIS
+    試験に足した行の、許容誤差の数値の直書きの検出
+.DESCRIPTION
+    運用ルール「試験の値は analysis::test_constants を既定の参照元とし、通常の場合に数値をそのまま書かない。
+    個別に調整が要るときは、試験の中に意味の分かる名前の定数を置く」
+    （dev/architecture/GEOMETRIC_TOLERANCE_USAGE_RULES.md「運用ルール」）の違反を検出して失敗します。
+
+    今ある試験には数値の直書きが多く残っているため、develop から分かれた後に足した行（まだコミットしていない
+    変更を含む）だけを調べます。
+
+    対象:
+    - 試験のファイル（tests.rs・*_tests.rs・test_fixtures.rs・tests/ の下）の *.rs
+    - 指数で書いた数値（1e-9・1.0e-12 など。許容誤差の値はほぼこの形で書く）
+
+    検出しないもの:
+    - 定数の定義の行（const NAME: f64 = 1.0e-9;）
+    - コメントだけの行
+    - 行末に「test-literal-check: allow」を付けた行（数値のまま書く理由を、同じ行か前の行のコメントに書く）
+.EXAMPLE
+    pwsh scripts/check_test_literals.ps1
+#>
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Push-Location $repoRoot
+try {
+    $base = git merge-base HEAD origin/develop 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $base) {
+        Write-Host "origin/develop が見つからないため、試験の数値の直書きの検査を飛ばします（git fetch origin develop で取れます）" -ForegroundColor Yellow
+        exit 0
+    }
+
+    # 分かれた所から作業ツリーまでの差分（まだコミットしていない変更を含む）。足した行だけを、行番号とともに取る
+    $diff = git diff --no-color --unified=0 $base -- "*.rs"
+    if ($LASTEXITCODE -ne 0) {
+        throw "git diff failed"
+    }
+
+    $testFileRegex = '(^|/)(tests\.rs|[A-Za-z0-9_]+_tests\.rs|test_fixtures\.rs)$|(^|/)tests/'
+    $literalRegex = '(?<![A-Za-z0-9_.])\d[\d_]*(\.[\d_]+)?[eE]-\d+'
+    $constRegex = '^\s*(pub(\([a-z]+\))?\s+)?const\s+[A-Z0-9_]+\s*:'
+    $commentRegex = '^\s*//'
+    $allowMarkerRegex = 'test-literal-check: allow\s*$'
+
+    $violations = @()
+    $path = $null
+    $lineNumber = 0
+    foreach ($line in $diff) {
+        if ($line -match '^\+\+\+ (b/)?(.*)$') {
+            $path = $Matches[2]
+            continue
+        }
+        if ($line -match '^@@ -\d+(,\d+)? \+(\d+)(,\d+)? @@') {
+            $lineNumber = [int]$Matches[2]
+            continue
+        }
+        if (-not $path -or $path -notmatch $testFileRegex) {
+            continue
+        }
+        if ($line.StartsWith("+")) {
+            $text = $line.Substring(1)
+            $ignored = ($text -match $constRegex) -or ($text -match $commentRegex) -or ($text -match $allowMarkerRegex)
+            if (-not $ignored -and $text -match $literalRegex) {
+                $violations += [PSCustomObject]@{
+                    Path = $path
+                    Line = $lineNumber
+                    Text = $text.Trim()
+                }
+            }
+            $lineNumber++
+        }
+    }
+}
+finally {
+    Pop-Location
+}
+
+if ($violations.Count -gt 0) {
+    Write-Host "試験に足した行に、許容誤差の数値がそのまま書かれています:" -ForegroundColor Red
+    foreach ($violation in $violations) {
+        Write-Host ("  {0}:{1} {2}" -f $violation.Path, $violation.Line, $violation.Text)
+    }
+    Write-Host ""
+    Write-Host "analysis::test_constants の定数か、試験の中の名前の付いた定数（理由をコメントに書く）を使ってください（GEOMETRIC_TOLERANCE_USAGE_RULES.md「運用ルール」）。" -ForegroundColor Yellow
+    Write-Host "数値のまま書く理由があるときは、理由をコメントに書き、行末に「test-literal-check: allow」を付けてください。" -ForegroundColor Yellow
+    exit 1
+}
+
+Write-Host "✓ 試験に足した行に、許容誤差の数値の直書きなし" -ForegroundColor Green
+exit 0

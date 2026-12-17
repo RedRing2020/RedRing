@@ -182,7 +182,9 @@ let v: Vector3D<f64> = axis.as_vector();
 ### 許容誤差
 
 - 許容誤差は `analysis` に集約したものを使う（`default_distance_tolerance::<T>()` / `default_kernel_numerical_zero_tolerance::<T>()` 等、`geo_contracts` から再エクスポート）
-- モジュール内に独自の許容誤差の定数を置かない（`dev/architecture/GEOMETRIC_TOLERANCE_USAGE_RULES.md`）
+- 実装のモジュール内に独自の許容誤差の定数を置かない（`dev/architecture/GEOMETRIC_TOLERANCE_USAGE_RULES.md`）
+- 試験では許容誤差を数値のまま書かない。`analysis::test_constants` の定数を使い、個別に調整が要るときは、試験の中に名前の付いた定数を置いて、その値にした理由をコメントに書く（同じ文書の「運用ルール」）。周りの試験に数値の直書きが残っていても、手本にしない
+- 試験に足した行の、指数で書いた数値（`1e-9` など）は、`scripts/check_test_literals.ps1` が検出する（push 前の確認で実行）
 
 ---
 
@@ -207,7 +209,7 @@ let v: Vector3D<f64> = axis.as_vector();
 - [ ] 相似変換（変換後の点が点の変換と一致すること）
 
 ### 4. 検証
-- [ ] `pwsh scripts/check_all_before_push.ps1`（fmt / clippy / テスト / 呼び出し元のない公開メソッドの警告）
+- [ ] `pwsh scripts/check_all_before_push.ps1`（fmt / clippy / テスト / 試験の数値の直書き / 呼び出し元のない公開メソッドの警告）
 
 ---
 
