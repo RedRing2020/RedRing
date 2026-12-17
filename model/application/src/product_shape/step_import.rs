@@ -289,7 +289,7 @@ pub(crate) fn read_contents(
     .map_err(|geo_step::Cancelled| TaskFailure::Cancelled)?;
 
     begin(&mut report_stage, StepImportStage::Geometry)?;
-    let tolerances = ToleranceSettings::<f64>::standard();
+    let tolerances = geometry_tolerances();
     let geometries = geo_step::geometry::convert(&records, &tolerances, &mut |done, total| {
         report_stage(StepImportStage::Geometry, done, total)
     })
@@ -925,6 +925,11 @@ fn control_points(brep: &Brep<f64>) -> usize {
         })
         .sum();
     curves + surfaces
+}
+
+/// STEP の要素を形状に変える許容誤差（閉じた NURBS 曲面に周期を持たせるかを判定する距離・角度を含む）
+pub(crate) fn geometry_tolerances() -> ToleranceSettings<f64> {
+    ToleranceSettings::standard()
 }
 
 #[cfg(test)]

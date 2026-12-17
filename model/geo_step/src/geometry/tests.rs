@@ -439,6 +439,83 @@ fn an_unclamped_b_spline_surface_is_clamped_without_changing_its_shape() {
     }
 }
 
+/// xy の 3 次の閉じた断面 `profile` を z = 0〜1 に押し出した B-spline 曲面の記録（`transposed` なら、断面を v、
+/// 高さを u にする）
+fn closed_profile_surface(builder: &mut Builder, profile: &[[f64; 2]], transposed: bool) -> u64 {
+    let rows: Vec<Vec<u64>> = profile
+        .iter()
+        .map(|&[x, y]| vec![builder.point(x, y, 0.0), builder.point(x, y, 1.0)])
+        .collect();
+    let (control_points, u_degree, v_degree, u_count) = if transposed {
+        let columns = (0..2)
+            .map(|j| rows.iter().map(|row| row[j]).collect())
+            .collect();
+        (columns, 1, 3, 2)
+    } else {
+        (rows, 3, 1, profile.len())
+    };
+    let v_count = profile.len() + 2 - u_count;
+    let knots = |count: usize, degree: i64| -> (Vec<i64>, Vec<f64>) {
+        let inner = count - degree as usize - 1;
+        let mut multiplicities = vec![degree + 1];
+        multiplicities.extend(vec![1; inner]);
+        multiplicities.push(degree + 1);
+        let values = (0..=inner + 1).map(|index| index as f64).collect();
+        (multiplicities, values)
+    };
+    let (u_multiplicities, u_knots) = knots(u_count, u_degree);
+    let (v_multiplicities, v_knots) = knots(v_count, v_degree);
+    builder.add(Record::BSplineSurface(BSplineSurface {
+        u_degree,
+        v_degree,
+        control_points,
+        u_closed: Some(!transposed),
+        v_closed: Some(transposed),
+        u_multiplicities,
+        v_multiplicities,
+        u_knots,
+        v_knots,
+        weights: None,
+    }))
+}
+
+#[test]
+fn a_b_spline_surface_closed_without_a_crease_gets_a_period() {
+    // 両端の接線が同じ向き（+y）の、折れずに閉じた断面と、終わりの接線が (1, 1) の向きの、折れて閉じた断面
+    let smooth = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ];
+    let mut creased = smooth;
+    creased[4] = [0.0, -1.0];
+    let mut builder = Builder::new();
+    let cases = [
+        (
+            closed_profile_surface(&mut builder, &smooth, false),
+            (Some(3.0), None),
+        ),
+        (
+            closed_profile_surface(&mut builder, &smooth, true),
+            (None, Some(3.0)),
+        ),
+        (
+            closed_profile_surface(&mut builder, &creased, false),
+            (None, None),
+        ),
+    ];
+    let geometries = builder.convert();
+    for (id, periods) in cases {
+        let SurfaceRef::Nurbs(nurbs) = &geometries.surfaces[&id].surface else {
+            panic!("a NURBS surface: {:?}", geometries.skipped);
+        };
+        assert_eq!(nurbs.periods(), periods);
+    }
+}
+
 #[test]
 fn b_splines_with_wrong_knots_are_skipped() {
     let mut builder = Builder::new();

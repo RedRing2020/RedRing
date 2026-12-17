@@ -106,8 +106,14 @@ impl<T: Scalar> Brep<T> {
 enum LoopInUv<T: Scalar> {
     /// 周期をまわらないループ（`area` は符号つきの面積。反時計回りが正）
     Plain { area: T },
-    /// 周期をまわるループ（`turns_u`・`turns_v` は u・v の周期をまわる回数、`mean_v` は v の平均）
-    Winding { turns_u: T, turns_v: T, mean_v: T },
+    /// 周期をまわるループ（`turns_u`・`turns_v` は u・v の周期をまわる回数、`mean_u`・`mean_v` は u・v の
+    /// 平均）
+    Winding {
+        turns_u: T,
+        turns_v: T,
+        mean_u: T,
+        mean_v: T,
+    },
 }
 
 impl<T: Scalar> Brep<T> {
@@ -162,6 +168,7 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
             Some(LoopInUv::Winding {
                 turns_u,
                 turns_v,
+                mean_u,
                 mean_v,
             }) => {
                 // 1 回より多くまわる、または u・v の両方でまわるループは扱わない
@@ -171,7 +178,7 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
                 {
                     return false;
                 }
-                windings.push((turns_u, turns_v, mean_v));
+                windings.push((turns_u, turns_v, mean_v, mean_u));
             }
             None => return false,
         }
@@ -241,7 +248,28 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
                 _ => false,
             }
         }
-        SurfaceRef::Plane(_) | SurfaceRef::Nurbs(_) => false,
+        // 周期のある NURBS 曲面は、1 つの向きにだけ周期を持つ。帯だけを読む（極は扱わない）。v に周期があれば、
+        // v の正の向きにまわるループ（面はその左の、u の小さい側）が、負の向きにまわるループより u の大きい側
+        SurfaceRef::Nurbs(_) => match windings.as_slice() {
+            [first, second] if first.0 != T::ZERO => {
+                let (lower, upper) = if first.0 > T::ZERO {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                lower.0 == T::ONE && upper.0 == -T::ONE && lower.2 < upper.2
+            }
+            [first, second] => {
+                let (right, left) = if first.1 > T::ZERO {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                right.1 == T::ONE && left.1 == -T::ONE && left.3 < right.3
+            }
+            _ => false,
+        },
+        SurfaceRef::Plane(_) => false,
     }
 }
 
@@ -300,11 +328,13 @@ fn loop_in_uv<T: Scalar>(
         }) / T::from_f64(2.0);
         Some(LoopInUv::Plain { area: area * sense })
     } else {
-        let mean_v = points.iter().fold(T::ZERO, |sum, point| sum + point.y())
-            / T::from_f64(points.len() as f64);
+        let count = T::from_f64(points.len() as f64);
+        let mean_u = points.iter().fold(T::ZERO, |sum, point| sum + point.x()) / count;
+        let mean_v = points.iter().fold(T::ZERO, |sum, point| sum + point.y()) / count;
         Some(LoopInUv::Winding {
             turns_u: turns_u * sense,
             turns_v: turns_v * sense,
+            mean_u,
             mean_v,
         })
     }

@@ -219,6 +219,8 @@ pub enum BrepError {
     ParameterCurveGap,
     /// 表の全体の許容誤差が正の有限の値でない、または頂点・稜線の許容誤差が有限の値でない
     InvalidTolerance,
+    /// 面の曲面の周期が、曲面の形に合わない（戻す表の NURBS 曲面が、周期を持つ向きに折れずに閉じていない）
+    InvalidPeriod,
     /// 表にない面
     UnknownFace,
     /// 表にないシェル
@@ -244,6 +246,7 @@ impl std::fmt::Display for BrepError {
             Self::NoParameterCurve => "no parameter curve",
             Self::ParameterCurveGap => "parameter curves do not join in (u, v)",
             Self::InvalidTolerance => "invalid tolerance",
+            Self::InvalidPeriod => "surface period does not match its shape",
             Self::UnknownFace => "unknown face",
             Self::UnknownShell => "unknown shell",
             Self::EmptyShell => "empty shell",

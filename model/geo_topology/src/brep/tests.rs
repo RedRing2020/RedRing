@@ -9,7 +9,7 @@ use geo_contracts::{
     NurbsCurve3DConstructor, NurbsSurface3DConstructor, Plane3DConstructor,
     SphericalSurface3DConstructor, TorusSurface3DConstructor, TorusSurface3DEvaluation,
 };
-use geo_core::Direction3D;
+use geo_core::{Direction3D, ToleranceSettings};
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 /// 試験の頂点・稜線の許容誤差
@@ -244,7 +244,7 @@ fn a_seam_edge_is_used_twice_by_one_face() {
     assert!(brep.validate().disconnected_loops.is_empty());
 
     // 戻した表も、同じ使用の並びになる
-    let restored = Brep::from_records(brep.records()).unwrap();
+    let restored = Brep::from_records(brep.records(), &ToleranceSettings::standard()).unwrap();
     assert_same_table(&brep, &restored);
 }
 
@@ -1365,7 +1365,7 @@ fn a_table_is_restored_from_its_records() {
     let mut indices = faces;
     let brep = brep.into_canonical_order(&mut indices);
 
-    let restored = Brep::from_records(brep.records()).unwrap();
+    let restored = Brep::from_records(brep.records(), &ToleranceSettings::standard()).unwrap();
     assert_same_table(&brep, &restored);
     assert!(restored.validate().is_valid());
     assert!(restored.is_shell_closed(ShellIndex(0)));
@@ -1383,7 +1383,7 @@ fn a_table_is_restored_from_its_records() {
         vec![vec![backward(bottom)], vec![forward(top)]],
     )
     .unwrap();
-    let restored = Brep::from_records(band.records()).unwrap();
+    let restored = Brep::from_records(band.records(), &ToleranceSettings::standard()).unwrap();
     assert_same_table(&band, &restored);
 }
 
@@ -1395,42 +1395,42 @@ fn broken_records_are_refused() {
     let mut broken = records.clone();
     broken.vertices[0].point = Point3D::new(f64::NAN, 0.0, 0.0);
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidPoint)
     );
 
     let mut broken = records.clone();
     broken.edges[0].start = 99;
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::UnknownVertex)
     );
 
     let mut broken = records.clone();
     broken.edges[0].parameter_range = (0.0, f64::NAN);
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidParameterRange)
     );
 
     let mut broken = records.clone();
     broken.faces[0].loops[0][0].0 = 99;
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::UnknownEdge)
     );
 
     let mut broken = records.clone();
     broken.shells.push(Vec::new());
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::EmptyShell)
     );
 
     let mut broken = records;
     broken.tolerance = -1.0;
     assert_eq!(
-        Brep::from_records(broken).err(),
+        Brep::from_records(broken, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidTolerance)
     );
 }
@@ -1630,4 +1630,248 @@ fn periodic_extrusion_band_closes_at_the_seam_and_requires_opposite_windings() {
         let face = brep.add_face(surface.clone(), true, loops).unwrap();
         assert!(!brep.is_face_oriented(face));
     }
+}
+
+/// 両端の制御点が重なり、両端の接線が同じ向き（+y）の、折れずに閉じた断面（xy）と、そのノット
+fn closed_profile() -> ([Point3D<f64>; 6], [f64; 10]) {
+    (
+        [
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(1.0, 1.0, 0.0),
+            Point3D::new(-1.0, 1.0, 0.0),
+            Point3D::new(-1.0, -1.0, 0.0),
+            Point3D::new(1.0, -1.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+        ],
+        [0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0],
+    )
+}
+
+/// NURBS 曲面 `surface` の u に周期を持たせたもの
+fn with_u_period(surface: SurfaceRef<f64>) -> SurfaceRef<f64> {
+    let SurfaceRef::Nurbs(surface) = surface else {
+        panic!("not a NURBS surface");
+    };
+    SurfaceRef::Nurbs(surface.with_periods(true, false))
+}
+
+/// 閉じた断面の上下の曲線を、継ぎ目の点 (1, 0, z) の頂点で閉じた稜線にし、継ぎ目の直線の稜線と足す
+fn closed_sections(
+    brep: &mut Brep<f64>,
+    bottom: TopoNurbsCurve3D<f64>,
+    top: TopoNurbsCurve3D<f64>,
+) -> (EdgeIndex, EdgeIndex, EdgeIndex) {
+    let lower = brep
+        .add_vertex(Point3D::new(1.0, 0.0, 0.0), TOLERANCE)
+        .unwrap();
+    let upper = brep
+        .add_vertex(Point3D::new(1.0, 0.0, 1.0), TOLERANCE)
+        .unwrap();
+    let bottom = brep
+        .add_edge(lower, lower, CurveRef::Nurbs(bottom), (0.0, 1.0), TOLERANCE)
+        .unwrap();
+    let top = brep
+        .add_edge(upper, upper, CurveRef::Nurbs(top), (0.0, 1.0), TOLERANCE)
+        .unwrap();
+    let seam = line_edge(brep, lower, upper);
+    (bottom, top, seam)
+}
+
+#[test]
+fn a_seam_edge_loop_is_read_on_a_periodic_nurbs_surface() {
+    let (profile, knots) = closed_profile();
+    let (surface, bottom, top) = extruded(&profile, &knots);
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let (bottom, top, seam) = closed_sections(&mut brep, bottom, top);
+
+    // 継ぎ目の稜線は、行きと帰りで、周期の分だけ離れた u の端の線に写る
+    let face = brep
+        .add_face(
+            with_u_period(surface),
+            true,
+            vec![vec![
+                forward(bottom),
+                forward(seam),
+                backward(top),
+                backward(seam),
+            ]],
+        )
+        .unwrap();
+    assert!(brep.is_face_oriented(face));
+    assert!(brep.has_readable_winding(face));
+    let face_loop = brep.face_loop(brep.face(face).loops()[0]);
+    let curves = face_loop.parameter_curves();
+    let (start, end) = (
+        curves[0].point_at(0.0).unwrap(),
+        curves[0].point_at(1.0).unwrap(),
+    );
+    assert!((end.x() - start.x() - 1.0).abs() < TOLERANCE);
+    let (up, down) = (
+        curves[1].point_at(0.5).unwrap(),
+        curves[3].point_at(0.5).unwrap(),
+    );
+    assert!(((up.x() - down.x()).abs() - 1.0).abs() < TOLERANCE);
+}
+
+#[test]
+fn a_band_on_a_periodic_nurbs_surface_needs_opposite_windings() {
+    let (profile, knots) = closed_profile();
+    let (surface, bottom, top) = extruded(&profile, &knots);
+    let surface = with_u_period(surface);
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let (bottom, top, _) = closed_sections(&mut brep, bottom, top);
+
+    // 継ぎ目の稜線のない帯: 下の曲線は u の正の向き、上の曲線は負の向きに 1 周する
+    let band = brep
+        .add_face(
+            surface.clone(),
+            true,
+            vec![vec![forward(bottom)], vec![backward(top)]],
+        )
+        .unwrap();
+    assert!(brep.has_readable_winding(band));
+    assert!(brep.is_face_oriented(band));
+    for loops in [
+        vec![vec![forward(bottom)], vec![forward(top)]],
+        vec![vec![backward(bottom)], vec![forward(top)]],
+        vec![vec![forward(bottom)]],
+    ] {
+        let face = brep.add_face(surface.clone(), true, loops).unwrap();
+        assert!(!brep.is_face_oriented(face));
+    }
+}
+
+#[test]
+fn a_band_on_a_nurbs_surface_with_a_period_in_v_has_the_upward_loop_on_the_right() {
+    // 断面を v、高さを u にした曲面（法線は、u・v を入れ替えない曲面と逆の内向き）
+    let (profile, knots) = closed_profile();
+    let (_, bottom, top) = extruded(&profile, &knots);
+    let rows: Vec<Vec<Point3D<f64>>> = [0.0, 1.0]
+        .iter()
+        .map(|&z| {
+            profile
+                .iter()
+                .map(|point| Point3D::new(point.x(), point.y(), z))
+                .collect()
+        })
+        .collect();
+    let surface = <crate::TopoNurbsSurface3D<f64> as NurbsSurface3DConstructor<f64>>::new(
+        1,
+        3,
+        vec![0.0, 0.0, 1.0, 1.0],
+        knots.to_vec(),
+        &rows,
+        None,
+    )
+    .unwrap()
+    .with_periods(false, true);
+    let surface = SurfaceRef::Nurbs(surface);
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let (bottom, top, _) = closed_sections(&mut brep, bottom, top);
+
+    // 外向きの帯は、曲面の法線と逆の向き。下の曲線（u の小さい側）は v の正の向きに回る
+    for (same_sense, oriented) in [(false, true), (true, false)] {
+        let band = brep
+            .add_face(
+                surface.clone(),
+                same_sense,
+                vec![vec![forward(bottom)], vec![backward(top)]],
+            )
+            .unwrap();
+        assert!(brep.has_readable_winding(band));
+        assert_eq!(brep.is_face_oriented(band), oriented);
+    }
+}
+
+#[test]
+fn an_edge_across_the_seam_is_read_on_a_periodic_nurbs_surface() {
+    // 継ぎ目 (1, 0) の前後の 3 つの制御点が x = 1 の線に並ぶ断面（継ぎ目の両側の Bezier の区間は、x = 1 の線分）
+    let third = 1.0 / 3.0;
+    let profile = [
+        Point3D::new(1.0, 0.0, 0.0),
+        Point3D::new(1.0, third, 0.0),
+        Point3D::new(1.0, 2.0 * third, 0.0),
+        Point3D::new(1.0, 1.0, 0.0),
+        Point3D::new(-1.0, 1.0, 0.0),
+        Point3D::new(-1.0, -1.0, 0.0),
+        Point3D::new(1.0, -1.0, 0.0),
+        Point3D::new(1.0, -2.0 * third, 0.0),
+        Point3D::new(1.0, -third, 0.0),
+        Point3D::new(1.0, 0.0, 0.0),
+    ];
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..7).map(|index| index as f64 / 7.0));
+    knots.extend([1.0; 4]);
+    let (surface, _, _) = extruded(&profile, &knots);
+
+    // x = 1 の平らな所の、継ぎ目をまたぐ四角形（下と上の直線の稜線が、継ぎ目をまたぐ）
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let corners: Vec<VertexIndex> = [(-0.25, 0.0), (0.25, 0.0), (0.25, 1.0), (-0.25, 1.0)]
+        .into_iter()
+        .map(|(y, z)| brep.add_vertex(Point3D::new(1.0, y, z), TOLERANCE).unwrap())
+        .collect();
+    let loop_uses: Vec<EdgeUse> = (0..4)
+        .map(|index| {
+            forward(line_edge(
+                &mut brep,
+                corners[index],
+                corners[(index + 1) % 4],
+            ))
+        })
+        .collect();
+
+    // 周期のない曲面では、継ぎ目をまたぐ稜線の点が定義域の端に止まり、パラメータ曲線を作れない
+    assert!(
+        brep.add_face(surface.clone(), true, vec![loop_uses.clone()])
+            .is_err()
+    );
+    let face = brep
+        .add_face(with_u_period(surface), true, vec![loop_uses])
+        .unwrap();
+    assert!(brep.is_face_oriented(face));
+    let face_loop = brep.face_loop(brep.face(face).loops()[0]);
+    let bottom = &face_loop.parameter_curves()[0];
+    let (start, end) = (bottom.point_at(0.0).unwrap(), bottom.point_at(0.5).unwrap());
+    // 継ぎ目をまたいでも、u は折り返さずに進む
+    assert!(end.x() > start.x());
+}
+
+#[test]
+fn a_period_on_a_nurbs_surface_that_is_not_closed_is_refused_when_restored() {
+    let (profile, knots) = closed_profile();
+    let (surface, bottom, top) = extruded(&profile, &knots);
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let (bottom, top, _) = closed_sections(&mut brep, bottom, top);
+    brep.add_face(
+        with_u_period(surface),
+        true,
+        vec![vec![forward(bottom)], vec![backward(top)]],
+    )
+    .unwrap();
+    let restored = Brep::from_records(brep.records(), &ToleranceSettings::standard()).unwrap();
+    assert_same_table(&brep, &restored);
+
+    // 両端の接線の向きが違う（折れて閉じる）断面の曲面と、閉じていない断面の曲面には、周期を持たせられない
+    let mut creased = profile;
+    creased[4] = Point3D::new(0.0, -1.0, 0.0);
+    let mut open = profile;
+    open[5] = Point3D::new(1.0, -0.5, 0.0);
+    for profile in [creased, open] {
+        let mut records = brep.records();
+        records.faces[0].surface = with_u_period(extruded(&profile, &knots).0);
+        assert_eq!(
+            Brep::from_records(records, &ToleranceSettings::standard()).err(),
+            Some(BrepError::InvalidPeriod)
+        );
+    }
+    // 両方の向きに周期を持たせた曲面も、戻さない
+    let mut records = brep.records();
+    let SurfaceRef::Nurbs(surface) = extruded(&profile, &knots).0 else {
+        unreachable!();
+    };
+    records.faces[0].surface = SurfaceRef::Nurbs(surface.with_periods(true, true));
+    assert_eq!(
+        Brep::from_records(records, &ToleranceSettings::standard()).err(),
+        Some(BrepError::InvalidPeriod)
+    );
 }

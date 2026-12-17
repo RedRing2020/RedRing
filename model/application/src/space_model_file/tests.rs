@@ -1083,7 +1083,9 @@ fn breps_whose_edges_or_loops_do_not_fit_are_rejected() {
         let face = face_records().remove(1);
         let shell = ProductShellRecord {
             entity_id: EntityId::from_uuid(uuid(30)),
-            brep: std::sync::Arc::new(Brep::from_records(records).unwrap()),
+            brep: std::sync::Arc::new(
+                Brep::from_records(records, &crate::product_shape::geometry_tolerances()).unwrap(),
+            ),
             placement: Some(SimilarityTransform3D::identity()),
             face_ids: (0..4)
                 .map(|index| FaceId::from_uuid(uuid(31 + index)))
@@ -1180,6 +1182,48 @@ fn extrusion_surfaces_are_written_and_read_back() {
     }
     // 書き直しても、同じバイト列になる
     assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+}
+
+#[test]
+fn nurbs_surface_periods_are_written_and_read_back() {
+    use crate::product_shape::test_fixtures::periodic_nurbs_tube_brep;
+    use geo_shapes::SurfaceRef;
+    let mut shells = extrusion_shells();
+    shells.truncate(1);
+    shells[0].brep = Arc::new(periodic_nurbs_tube_brep());
+    let face_count = shells[0].brep.records().faces.len();
+    shells[0].face_ids = (0..face_count)
+        .map(|index| FaceId::from_uuid(uuid(60 + index as u128)))
+        .collect();
+    let bytes = codec::write_shells(&shells).unwrap();
+    let read = codec::read_shells(&bytes, section_version(SHEL)).unwrap();
+    assert!(read[0].brep.validate().is_valid());
+    let periods: Vec<_> = read[0]
+        .brep
+        .records()
+        .faces
+        .iter()
+        .filter_map(|face| match &face.surface {
+            SurfaceRef::Nurbs(surface) => Some(surface.periods()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(periods, vec![(Some(1.0), None)]);
+    assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+}
+
+#[test]
+fn a_face_on_a_periodic_nurbs_surface_is_not_written_to_the_face_section() {
+    let mut faces = face_records();
+    faces[1].geometry = Arc::new(ProductFaceGeometry::Surface(
+        plane().with_periods(true, false),
+    ));
+    assert!(matches!(
+        codec::write_faces(&faces),
+        Err(SpaceModelFileError::Format(
+            cam_core::BinaryFormatError::InvalidPayload("face.surface.period")
+        ))
+    ));
 }
 
 #[test]

@@ -3,10 +3,11 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use super::*;
 use crate::product_shape::test_fixtures::{
-    BUMP_HEIGHT, EXTRUSION, bump_brep, cone_brep, cube_brep, cylinder_brep,
-    cylinder_with_retraced_edges_brep, disk_with_near_hole_brep, extruded_arch_brep,
-    extruded_ellipse_brep, holes_near_each_other_brep, plate_with_hole_brep, seamed_sphere_brep,
-    sliver_face_brep, sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
+    BUMP_HEIGHT, EXTRUSION, TUBE_HEIGHT, TUBE_KNOTS, TUBE_PROFILE, bump_brep, cone_brep, cube_brep,
+    cylinder_brep, cylinder_with_retraced_edges_brep, disk_with_near_hole_brep, extruded_arch_brep,
+    extruded_ellipse_brep, holes_near_each_other_brep, periodic_nurbs_tube_brep,
+    plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
+    sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
@@ -235,6 +236,40 @@ fn bump_distance(point: Point3D<f64>) -> f64 {
         v = (v + (a * q - b * p) / determinant).clamp(0.0, 1.0);
     }
     point.distance_to(Point3D::new(10.0 * u, 10.0 * v, height(u, v)))
+}
+
+/// `TUBE_PROFILE` の断面の曲線で囲む面積（曲線の上の細かい点を結んだ多角形の面積）
+fn tube_profile_area() -> f64 {
+    use geo_contracts::NurbsCurve3DConstructor;
+    let points: Vec<_> = TUBE_PROFILE
+        .iter()
+        .map(|&[x, y]| Point3D::new(x, y, 0.0))
+        .collect();
+    let curve = geo_shapes::CurveRef::Nurbs(
+        geo_topology::TopoNurbsCurve3D::new(3, TUBE_KNOTS.to_vec(), &points, None).unwrap(),
+    );
+    let count = 100_000;
+    let on_curve = |index: usize| curve.point_at_parameter((index % count) as f64 / count as f64);
+    (0..count)
+        .map(|index| {
+            let (a, b) = (on_curve(index), on_curve(index + 1));
+            a.x() * b.y() - b.x() * a.y()
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// 粗い許容弦誤差（表示の既定）と、細かい許容弦誤差（モデルの許容誤差の既定）
+const COARSE_CHORD_TOLERANCE: f64 = 0.05;
+const FINE_CHORD_TOLERANCE: f64 = 0.001;
+
+#[test]
+fn a_band_on_a_periodic_nurbs_surface_is_triangulated() {
+    let volume = tube_profile_area() * TUBE_HEIGHT;
+    for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
+        let mesh = triangulate_brep(&periodic_nurbs_tube_brep(), chord_tolerance);
+        assert_closed(&mesh, volume);
+    }
 }
 
 #[test]

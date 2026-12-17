@@ -1,12 +1,12 @@
 //! `NurbsSurface3D` のテスト
 
 use super::*;
-use crate::clamped_knot_vector;
 use crate::{AdaptiveTessellationSettings, NurbsSurfaceAdaptiveTessellation};
+use crate::{clamped_knot_vector, uniform_knot_vector};
 use analysis::test_constants::{
     FINITE_DIFFERENCE_STEP_F64, FINITE_DIFFERENCE_TOLERANCE_F64, TOLERANCE_F64,
 };
-use geo_contracts::{Bounded, PrimitiveKind, PrimitiveMetadata};
+use geo_contracts::{Angle, Bounded, PrimitiveKind, PrimitiveMetadata};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 /// (0, 0, 0)-(1, 1, 0) の XY 平面上の 1 次の曲面
@@ -377,4 +377,281 @@ fn a_point_near_a_degenerate_edge_is_found() {
             .distance_to(point);
         assert!(distance < 1.0e-9, "from {start:?}: {distance}");
     }
+}
+
+/// xy の閉じた 3 次の B-spline `profile`（両端の制御点が重なる）を、z の方向に 0〜1 押し出した曲面（u: 断面、
+/// v: 高さ）
+fn extruded_profile(profile: &[(f64, f64)]) -> NurbsSurface3D<f64> {
+    let control_points: Vec<Vec<Point3D<f64>>> = profile
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(x, y, 1.0)])
+        .collect();
+    NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, profile.len()),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap()
+}
+
+/// 継ぎ目の法線の角の許容誤差（読み込みが使う標準の角度。共有の角度の定数より緩い）
+const SEAM_ANGLE: f64 = 1.0e-4;
+
+/// cos が f64 で 1 に丸まるほど小さい、継ぎ目の法線の角の許容誤差（cos の丸めは 1e-8 ほどから）
+const TINY_SEAM_ANGLE: f64 = 1.0e-10;
+
+/// 点の (u, v) を詰めるときの許容誤差と、詰めた (u, v) を確かめる許容誤差
+const PARAMETER_SEARCH_TOLERANCE: f64 = 1.0e-12;
+const PARAMETER_CHECK_TOLERANCE: f64 = 1.0e-9;
+
+/// 両端の接線が同じ向き（+y）の、折れずに閉じた断面
+const SMOOTH_PROFILE: [(f64, f64); 6] = [
+    (1.0, 0.0),
+    (1.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, -1.0),
+    (1.0, -1.0),
+    (1.0, 0.0),
+];
+
+#[test]
+fn a_surface_closed_without_a_crease_is_detected() {
+    let tolerance = TOLERANCE_F64;
+    let angle = Angle::from_radians(SEAM_ANGLE);
+    assert_eq!(
+        extruded_profile(&SMOOTH_PROFILE).closed_without_crease(tolerance, angle),
+        (true, false)
+    );
+    // 角度の許容誤差がごく小さくても（cos が 1 に丸まる大きさ）、滑らかな継ぎ目は閉じている
+    assert_eq!(
+        extruded_profile(&SMOOTH_PROFILE)
+            .closed_without_crease(tolerance, Angle::from_radians(TINY_SEAM_ANGLE)),
+        (true, false)
+    );
+    // 終わりの接線が (1, 1) の向きで、始まりの +y と違う（継ぎ目で折れる）
+    let mut creased = SMOOTH_PROFILE;
+    creased[4] = (0.0, -1.0);
+    assert_eq!(
+        extruded_profile(&creased).closed_without_crease(tolerance, angle),
+        (false, false)
+    );
+    // 両端が重ならない
+    let mut open = SMOOTH_PROFILE;
+    open[5] = (1.0, -0.5);
+    assert_eq!(
+        extruded_profile(&open).closed_without_crease(tolerance, angle),
+        (false, false)
+    );
+    // 上の辺が 1 点に縮んだ曲面（端の 2 つの制御点が重なる列がある）は、閉じていないとする
+    let control_points: Vec<Vec<Point3D<f64>>> = SMOOTH_PROFILE
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(0.0, 0.0, 1.0)])
+        .collect();
+    let cone = NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, SMOOTH_PROFILE.len()),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cone.closed_without_crease(tolerance, angle), (false, false));
+    // u の制御点が 1 列だけ（0 次）の曲面は、u の向きに閉じない（両端の線が同じ 1 本の線）
+    let line = NurbsSurface3D::new(
+        0,
+        1,
+        vec![0.0, 1.0],
+        clamped_knot_vector(1, 2),
+        &[vec![
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(0.0, 0.0, 1.0),
+        ]],
+        None,
+    )
+    .unwrap();
+    assert!(!line.closed_without_crease(tolerance, angle).0);
+}
+
+/// 5 次の多項式 1024 v (v - 1/4) (v - 1/2) (v - 3/4) (v - 1) の、ベジエの係数（v の 4 等分の点で 0）
+const CREASE_BETWEEN_QUARTERS: [f64; 6] =
+    [0.0, 96.0 / 5.0, -208.0 / 5.0, 208.0 / 5.0, -96.0 / 5.0, 0.0];
+
+#[test]
+fn a_crease_between_the_compared_points_is_found() {
+    // u の断面の 4 つめの制御点の y を、v の 4 等分の点で 0 になる 5 次の多項式で動かす。継ぎ目の法線は、
+    // v の 4 等分の点ではそろい、その間（v = 1/8 など）では 70° ほど折れる
+    let control_points: Vec<Vec<Point3D<f64>>> =
+        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, 0.0)]
+            .iter()
+            .enumerate()
+            .map(|(index, &(x, y))| {
+                // v の制御点は、z = 0 から 1 まで等間隔（5 次の 6 つ）
+                CREASE_BETWEEN_QUARTERS
+                    .iter()
+                    .zip(0_u32..)
+                    .map(|(&crease, j)| {
+                        let offset = if index == 3 { crease } else { 0.0 };
+                        Point3D::new(x, y + offset, f64::from(j) / 5.0)
+                    })
+                    .collect()
+            })
+            .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        5,
+        clamped_knot_vector(3, 5),
+        clamped_knot_vector(5, CREASE_BETWEEN_QUARTERS.len()),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    let angle = Angle::from_radians(SEAM_ANGLE);
+    assert_eq!(
+        surface.closed_without_crease(TOLERANCE_F64, angle),
+        (false, false)
+    );
+}
+
+#[test]
+fn a_smooth_seam_of_a_tiny_surface_is_detected() {
+    // 偏導関数の長さが距離の許容誤差の既定の値（1e-6）より短い、ごく小さい曲面でも、法線を大きさによらずに
+    // 比べる
+    const SCALE: f64 = 1.0e-7;
+    let tiny: Vec<(f64, f64)> = SMOOTH_PROFILE
+        .iter()
+        .map(|&(x, y)| (x * SCALE, y * SCALE))
+        .collect();
+    let control_points: Vec<Vec<Point3D<f64>>> = tiny
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(x, y, SCALE)])
+        .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, tiny.len()),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    let angle = Angle::from_radians(SEAM_ANGLE);
+    assert_eq!(
+        surface.closed_without_crease(TOLERANCE_F64, angle),
+        (true, false)
+    );
+}
+
+#[test]
+fn a_crease_of_a_tiny_f32_surface_is_found() {
+    // 大きさ 1e-7 の f32 の曲面では、法線を長さ 1 にせずに角を求めると、外積の長さの 2 乗が 0 に丸まり、
+    // 折れを見落とす
+    const SCALE: f32 = 1.0e-7;
+    // 制御点の大きさ（1e-7）より十分小さい、距離の許容誤差
+    const DISTANCE: f32 = 1.0e-9;
+    // 読み込みが使う標準の角度（SEAM_ANGLE と同じ値）
+    const ANGLE: f32 = 1.0e-4;
+    // 始まりの接線は +x、終わりの接線は (1, 1) の向き（継ぎ目で 45° 折れる）
+    let control_points: Vec<Vec<Point3D<f32>>> =
+        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-1.0, -1.0), (0.0, 0.0)]
+            .iter()
+            .map(|&(x, y): &(f32, f32)| {
+                vec![
+                    Point3D::new(x * SCALE, y * SCALE, 0.0),
+                    Point3D::new(x * SCALE, y * SCALE, SCALE),
+                ]
+            })
+            .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, 5),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        surface.closed_without_crease(DISTANCE, Angle::from_radians(ANGLE)),
+        (false, false)
+    );
+}
+
+#[test]
+fn a_smooth_seam_of_an_f32_surface_with_extreme_domains_is_detected() {
+    // u の定義域が 1e25、v が 1e-10 の幅の f32 の曲面では、u の偏導関数の成分が 1e-24 ほどで、成分の
+    // 2 乗が 0 に丸まる。最も大きい成分で割ってから長さを求め、0 でない偏導関数として扱う
+    const U_WIDTH: f32 = 1.0e25;
+    const V_WIDTH: f32 = 1.0e-10;
+    // 制御点の大きさ（1）より十分小さい、距離の許容誤差
+    const DISTANCE: f32 = 1.0e-4;
+    // 読み込みが使う標準の角度（SEAM_ANGLE と同じ値）
+    const ANGLE: f32 = 1.0e-4;
+    // SMOOTH_PROFILE と同じ断面
+    let profile: [(f32, f32); 6] = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let control_points: Vec<Vec<Point3D<f32>>> = profile
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(x, y, 1.0)])
+        .collect();
+    let surface = NurbsSurface3D::new(
+        3,
+        1,
+        uniform_knot_vector(3, profile.len(), 0.0, U_WIDTH),
+        uniform_knot_vector(1, 2, 0.0, V_WIDTH),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        surface.closed_without_crease(DISTANCE, Angle::from_radians(ANGLE)),
+        (true, false)
+    );
+}
+
+#[test]
+fn a_periodic_surface_wraps_its_parameter_into_the_domain() {
+    let plain = extruded_profile(&SMOOTH_PROFILE);
+    assert_eq!(plain.periods(), (None, None));
+    assert_eq!(plain.point_at_uv(-0.25, 0.5), None);
+
+    let periodic = plain.clone().with_periods(true, false);
+    assert_eq!(periodic.periods(), (Some(1.0), None));
+    for u in [-0.25, 1.75, 3.0] {
+        let wrapped = u - f64::floor(u);
+        let point = periodic.point_at_uv(u, 0.5).unwrap();
+        assert!(point.distance_to(plain.point_at_uv(wrapped, 0.5).unwrap()) < TOLERANCE_F64);
+        let normal = periodic.normal_at(u, 0.5).unwrap();
+        let expected = plain.normal_at(wrapped, 0.5).unwrap();
+        assert!((normal.as_vector() - expected.as_vector()).length() < TOLERANCE_F64);
+    }
+    // 周期のない向き（v）は、今までどおり定義域の外を評価しない
+    assert_eq!(periodic.point_at_uv(0.5, 1.5), None);
+}
+
+#[test]
+fn a_point_past_the_seam_is_found_without_wrapping_the_parameter() {
+    let periodic = extruded_profile(&SMOOTH_PROFILE).with_periods(true, false);
+    let target = periodic.point_at_uv(0.05, 0.5).unwrap();
+    // 継ぎ目の手前から詰めると、u は定義域の端で止まらず、継ぎ目の先のつながった値になる
+    let (u, v) = periodic
+        .parameter_for_point_from(target, (0.95, 0.5), PARAMETER_SEARCH_TOLERANCE)
+        .unwrap();
+    assert!((u - 1.05).abs() < PARAMETER_CHECK_TOLERANCE, "u {u}");
+    assert!((v - 0.5).abs() < PARAMETER_CHECK_TOLERANCE);
+
+    let plain = extruded_profile(&SMOOTH_PROFILE);
+    let (u, _) = plain
+        .parameter_for_point_from(target, (0.95, 0.5), PARAMETER_SEARCH_TOLERANCE)
+        .unwrap();
+    assert_eq!(u, 1.0);
 }

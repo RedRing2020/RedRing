@@ -92,7 +92,7 @@ use crate::model_tolerance::ModelTolerance;
 use crate::product_shape::{
     Brep, MAX_OCCURRENCE_DEPTH, OccurrenceRecord, PartDefinitionId, PartDefinitionRecord,
     PartDefinitionSource, ProductFaceGeometry, ProductFaceRecord, ProductShellRecord,
-    ProductStructureRecord, ShellSource, SimilarityTransform3D,
+    ProductStructureRecord, ShellSource, SimilarityTransform3D, geometry_tolerances,
 };
 use crate::tool_library::{read_tool, write_tool};
 
@@ -167,6 +167,12 @@ pub(super) fn write_faces(faces: &[ProductFaceRecord]) -> Result<Vec<u8>, SpaceM
                 write_triangle_mesh(&mut out.0, mesh).map_err(geometry_write_error)?;
             }
             ProductFaceGeometry::Surface(surface) => {
+                // 区画 FACE は周期の印を持たないので、周期のある曲面は書かない（読み戻すと周期が消える）
+                if surface.periods() != (None, None) {
+                    return Err(SpaceModelFileError::Format(
+                        cam_core::BinaryFormatError::InvalidPayload("face.surface.period"),
+                    ));
+                }
                 out.u8(GEOMETRY_NURBS_SURFACE);
                 write_nurbs_surface(&mut out.0, surface).map_err(geometry_write_error)?;
             }
@@ -765,6 +771,12 @@ const SURFACE_EXTRUSION: u8 = 7;
 const SHELL_EXTRUSION_VERSION: u16 = 2;
 /// シェルの配置の有無を書く（定義のシェルを持つ）区画 `SHEL` の版
 const SHELL_DEFINITION_VERSION: u16 = 3;
+/// NURBS 曲面の周期の印を書く区画 `SHEL` の版（版 3 を書くアプリを出す前に足したので、版 3 のまま）
+const SHELL_NURBS_PERIOD_VERSION: u16 = 3;
+/// NURBS 曲面の周期の印（周期なし・u に周期・v に周期）
+const NURBS_PERIOD_NONE: u8 = 0;
+const NURBS_PERIOD_U: u8 = 1;
+const NURBS_PERIOD_V: u8 = 2;
 
 /// 配置（4×4 の行列の `f64`×16。行の順）を書く
 fn write_placement(out: &mut ByteWriter, placement: &SimilarityTransform3D<f64>) {
@@ -892,6 +904,17 @@ pub(super) fn write_brep(
             SurfaceRef::Nurbs(nurbs) => {
                 out.u8(SURFACE_NURBS);
                 write_nurbs_surface(&mut out.0, nurbs).map_err(geometry_write_error)?;
+                out.u8(match nurbs.periods() {
+                    (None, None) => NURBS_PERIOD_NONE,
+                    (Some(_), None) => NURBS_PERIOD_U,
+                    (None, Some(_)) => NURBS_PERIOD_V,
+                    // 表を戻す処理が受けない（読み込みは、1 つの向きにだけ周期を持たせる）
+                    (Some(_), Some(_)) => {
+                        return Err(SpaceModelFileError::Format(
+                            cam_core::BinaryFormatError::InvalidPayload("brep.face.surface.period"),
+                        ));
+                    }
+                });
             }
             SurfaceRef::Extrusion(extrusion) => {
                 out.u8(SURFACE_EXTRUSION);
@@ -958,7 +981,8 @@ pub(super) fn read_shells(
     let mut breps = Vec::with_capacity(brep_count);
     for _ in 0..brep_count {
         let records = read_brep(&mut cursor, version)?;
-        let brep = Brep::from_records(records).map_err(|_| "brep")?;
+        // NURBS 曲面の周期は、STEP の読み込みが周期を決めたのと同じ許容誤差で確かめ直す
+        let brep = Brep::from_records(records, &geometry_tolerances()).map_err(|_| "brep")?;
         // 保存する表なら必ず満たす性質（稜線の端と頂点の一致・ループのつながり）だけを確かめる。面の向きなどは、
         // 取り込んだ表で合わないことがあるため求めない
         let report = brep.validate();
@@ -1079,7 +1103,21 @@ fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f6
             SURFACE_CONE => SurfaceRef::Cone(cursor.geometry(read_cone)?),
             SURFACE_SPHERE => SurfaceRef::Sphere(cursor.geometry(read_sphere)?),
             SURFACE_TORUS => SurfaceRef::Torus(cursor.geometry(read_torus)?),
-            SURFACE_NURBS => SurfaceRef::Nurbs(cursor.geometry(read_nurbs_surface)?),
+            SURFACE_NURBS => {
+                let surface = cursor.geometry(read_nurbs_surface)?;
+                // 印が曲面の形に合うかは、表を戻す処理が確かめる
+                let period = if version >= SHELL_NURBS_PERIOD_VERSION {
+                    cursor.u8()?
+                } else {
+                    NURBS_PERIOD_NONE
+                };
+                SurfaceRef::Nurbs(match period {
+                    NURBS_PERIOD_NONE => surface,
+                    NURBS_PERIOD_U => surface.with_periods(true, false),
+                    NURBS_PERIOD_V => surface.with_periods(false, true),
+                    _ => return Err("brep.face.surface.period"),
+                })
+            }
             SURFACE_EXTRUSION if version >= SHELL_EXTRUSION_VERSION => {
                 let curve = read_curve(cursor, "brep.face.surface")?;
                 let vector = Vector3D::new(cursor.f64()?, cursor.f64()?, cursor.f64()?);

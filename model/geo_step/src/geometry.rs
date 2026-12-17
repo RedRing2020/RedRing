@@ -474,9 +474,22 @@ impl<'a> Converter<'a> {
                     }
                 }
             }
-            Record::BSplineSurface(record) => same(SurfaceRef::Nurbs(
-                bspline::surface(record, |id| self.raw_point(id)).map_err(bspline_error)?,
-            )),
+            // 1 つの向きにだけ折れずに閉じた曲面は、その向きに周期（定義域の幅）を持たせる。両方の向きに閉じた
+            // 曲面と、折れて閉じた曲面は、周期のない曲面のまま（BREP_AND_STEP_IMPORT_DESIGN.md 5.5.1）
+            Record::BSplineSurface(record) => {
+                let surface =
+                    bspline::surface(record, |id| self.raw_point(id)).map_err(bspline_error)?;
+                let closed = surface.closed_without_crease(
+                    self.tolerances.distance_tolerance,
+                    Angle::from_radians(self.tolerances.angle_tolerance),
+                );
+                let surface = match closed {
+                    (true, false) => surface.with_periods(true, false),
+                    (false, true) => surface.with_periods(false, true),
+                    _ => surface,
+                };
+                same(SurfaceRef::Nurbs(surface))
+            }
             Record::SurfaceOfLinearExtrusion { curve, vector } => {
                 let direction = self.vector(*vector)?;
                 let extrusion = self.scaled_vector(*vector)?;
