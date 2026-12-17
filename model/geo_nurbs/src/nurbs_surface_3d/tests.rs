@@ -400,6 +400,9 @@ fn extruded_profile(profile: &[(f64, f64)]) -> NurbsSurface3D<f64> {
 /// 継ぎ目の法線の角の許容誤差（読み込みが使う標準の角度。共有の角度の定数より緩い）
 const SEAM_ANGLE: f64 = 1.0e-4;
 
+/// cos が f64 で 1 に丸まるほど小さい、継ぎ目の法線の角の許容誤差（cos の丸めは 1e-8 ほどから）
+const TINY_SEAM_ANGLE: f64 = 1.0e-10;
+
 /// 点の (u, v) を詰めるときの許容誤差と、詰めた (u, v) を確かめる許容誤差
 const PARAMETER_SEARCH_TOLERANCE: f64 = 1.0e-12;
 const PARAMETER_CHECK_TOLERANCE: f64 = 1.0e-9;
@@ -425,7 +428,7 @@ fn a_surface_closed_without_a_crease_is_detected() {
     // 角度の許容誤差がごく小さくても（cos が 1 に丸まる大きさ）、滑らかな継ぎ目は閉じている
     assert_eq!(
         extruded_profile(&SMOOTH_PROFILE)
-            .closed_without_crease(tolerance, Angle::from_radians(1.0e-10)),
+            .closed_without_crease(tolerance, Angle::from_radians(TINY_SEAM_ANGLE)),
         (true, false)
     );
     // 終わりの接線が (1, 1) の向きで、始まりの +y と違う（継ぎ目で折れる）
