@@ -40,7 +40,7 @@ impl<T: Scalar> SurfaceRef<T> {
         matches!(self, Self::Sphere(_) | Self::Torus(_))
     }
 
-    /// パラメータ (u, v) の点（NURBS 曲面・NURBS 曲線の押し出しの面で定義域の外なら `None`）
+    /// パラメータ (u, v) の点（NURBS 曲面・NURBS 曲線の押し出しの面で、周期のない向きの定義域の外なら `None`）
     pub fn point_at_uv(&self, u: T, v: T) -> Option<Point3D<T>> {
         match self {
             Self::Plane(plane) => Some(
@@ -58,7 +58,8 @@ impl<T: Scalar> SurfaceRef<T> {
     /// u・v の周期（周期のない方向は `None`）
     pub fn periods(&self) -> (Option<T>, Option<T>) {
         match self {
-            Self::Plane(_) | Self::Nurbs(_) => (None, None),
+            Self::Plane(_) => (None, None),
+            Self::Nurbs(surface) => surface.periods(),
             Self::Cylinder(_) | Self::Cone(_) | Self::Sphere(_) => (Some(T::TAU), None),
             Self::Torus(surface) => match torus_pole(surface) {
                 Some(_) => (Some(T::TAU), None),

@@ -378,3 +378,122 @@ fn a_point_near_a_degenerate_edge_is_found() {
         assert!(distance < 1.0e-9, "from {start:?}: {distance}");
     }
 }
+
+/// xy の閉じた 3 次の B-spline `profile`（両端の制御点が重なる）を、z の方向に 0〜1 押し出した曲面（u: 断面、
+/// v: 高さ）
+fn extruded_profile(profile: &[(f64, f64)]) -> NurbsSurface3D<f64> {
+    let control_points: Vec<Vec<Point3D<f64>>> = profile
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(x, y, 1.0)])
+        .collect();
+    NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, profile.len()),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap()
+}
+
+/// 両端の接線が同じ向き（+y）の、折れずに閉じた断面
+const SMOOTH_PROFILE: [(f64, f64); 6] = [
+    (1.0, 0.0),
+    (1.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, -1.0),
+    (1.0, -1.0),
+    (1.0, 0.0),
+];
+
+#[test]
+fn a_surface_closed_without_a_crease_is_detected() {
+    let tolerance = TOLERANCE_F64;
+    let angle = 1.0e-4;
+    assert_eq!(
+        extruded_profile(&SMOOTH_PROFILE).closed_without_crease(tolerance, angle),
+        (true, false)
+    );
+    // 終わりの接線が (1, 1) の向きで、始まりの +y と違う（継ぎ目で折れる）
+    let mut creased = SMOOTH_PROFILE;
+    creased[4] = (0.0, -1.0);
+    assert_eq!(
+        extruded_profile(&creased).closed_without_crease(tolerance, angle),
+        (false, false)
+    );
+    // 両端が重ならない
+    let mut open = SMOOTH_PROFILE;
+    open[5] = (1.0, -0.5);
+    assert_eq!(
+        extruded_profile(&open).closed_without_crease(tolerance, angle),
+        (false, false)
+    );
+    // 上の辺が 1 点に縮んだ曲面（端の 2 つの制御点が重なる列がある）は、閉じていないとする
+    let control_points: Vec<Vec<Point3D<f64>>> = SMOOTH_PROFILE
+        .iter()
+        .map(|&(x, y)| vec![Point3D::new(x, y, 0.0), Point3D::new(0.0, 0.0, 1.0)])
+        .collect();
+    let cone = NurbsSurface3D::new(
+        3,
+        1,
+        clamped_knot_vector(3, SMOOTH_PROFILE.len()),
+        clamped_knot_vector(1, 2),
+        &control_points,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cone.closed_without_crease(tolerance, angle), (false, false));
+    // u の制御点が 1 列だけ（0 次）の曲面は、u の向きに閉じない（両端の線が同じ 1 本の線）
+    let line = NurbsSurface3D::new(
+        0,
+        1,
+        vec![0.0, 1.0],
+        clamped_knot_vector(1, 2),
+        &[vec![
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(0.0, 0.0, 1.0),
+        ]],
+        None,
+    )
+    .unwrap();
+    assert!(!line.closed_without_crease(tolerance, angle).0);
+}
+
+#[test]
+fn a_periodic_surface_wraps_its_parameter_into_the_domain() {
+    let plain = extruded_profile(&SMOOTH_PROFILE);
+    assert_eq!(plain.periods(), (None, None));
+    assert_eq!(plain.point_at_uv(-0.25, 0.5), None);
+
+    let periodic = plain.clone().with_periods(true, false);
+    assert_eq!(periodic.periods(), (Some(1.0), None));
+    for u in [-0.25, 1.75, 3.0] {
+        let wrapped = u - f64::floor(u);
+        let point = periodic.point_at_uv(u, 0.5).unwrap();
+        assert!(point.distance_to(plain.point_at_uv(wrapped, 0.5).unwrap()) < TOLERANCE_F64);
+        let normal = periodic.normal_at(u, 0.5).unwrap();
+        let expected = plain.normal_at(wrapped, 0.5).unwrap();
+        assert!((normal.as_vector() - expected.as_vector()).length() < TOLERANCE_F64);
+    }
+    // 周期のない向き（v）は、今までどおり定義域の外を評価しない
+    assert_eq!(periodic.point_at_uv(0.5, 1.5), None);
+}
+
+#[test]
+fn a_point_past_the_seam_is_found_without_wrapping_the_parameter() {
+    let periodic = extruded_profile(&SMOOTH_PROFILE).with_periods(true, false);
+    let target = periodic.point_at_uv(0.05, 0.5).unwrap();
+    // 継ぎ目の手前から詰めると、u は定義域の端で止まらず、継ぎ目の先のつながった値になる
+    let (u, v) = periodic
+        .parameter_for_point_from(target, (0.95, 0.5), 1.0e-12)
+        .unwrap();
+    assert!((u - 1.05).abs() < 1.0e-9, "u {u}");
+    assert!((v - 0.5).abs() < 1.0e-9);
+
+    let plain = extruded_profile(&SMOOTH_PROFILE);
+    let (u, _) = plain
+        .parameter_for_point_from(target, (0.95, 0.5), 1.0e-12)
+        .unwrap();
+    assert_eq!(u, 1.0);
+}

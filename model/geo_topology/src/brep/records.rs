@@ -6,6 +6,7 @@
 use super::{Brep, BrepError, EdgeIndex, EdgeUse, FaceIndex, ShellIndex, VertexIndex};
 use crate::{Point3D, TopologyToleranceSettings};
 use geo_contracts::Scalar;
+use geo_core::ToleranceSettings;
 use geo_shapes::{CurveRef, SurfaceRef};
 
 /// B-rep の表の中身（番号は、表の中の位置）
@@ -111,11 +112,27 @@ impl<T: Scalar> Brep<T> {
     /// 区間と、稜線をパラメータ曲線で表せるかまで。稜線の端と頂点の一致・ループのつながりは確かめないので、
     /// 表の確かめ（`validate`）は呼び出し元が行う（取り出した表が確かめに合わなければ、戻した表も合わない）。
     ///
+    /// 面を足す前に、周期を持つ NURBS 曲面が、1 つの向きにだけ周期を持ち、その向きに折れずに閉じているかを
+    /// 確かめる（型は形の判定をしないため）。距離は頂点・稜線の許容誤差の最大（なければ表の全体の許容誤差）、
+    /// 角度は標準の値（`ToleranceSettings::standard()`）とする。
+    ///
     /// # Errors
     ///
     /// 足す処理が誤りを返すとき（許容誤差・点・区間が正しくない、表にない番号を指す、稜線をパラメータ曲線で
-    /// 表せない、空のループ・シェル・立体、シェル・立体に同じ要素が 2 回あるなど）。
+    /// 表せない、空のループ・シェル・立体、シェル・立体に同じ要素が 2 回ある、NURBS 曲面の周期が形に合わない
+    /// など）。
     pub fn from_records(records: BrepRecords<T>) -> Result<Self, BrepError> {
+        // 周期を決めた読み込みの距離（ファイルの許容誤差）は、頂点・稜線の許容誤差以下
+        let distance = records
+            .vertices
+            .iter()
+            .map(|vertex| vertex.tolerance)
+            .chain(records.edges.iter().map(|edge| edge.tolerance))
+            .fold(None, |max: Option<T>, tolerance| {
+                Some(max.map_or(tolerance, |max| max.max(tolerance)))
+            })
+            .unwrap_or(records.tolerance);
+        let angle = ToleranceSettings::<T>::standard().angle_tolerance;
         let mut brep = Self::new(TopologyToleranceSettings::new(records.tolerance))?;
         for vertex in records.vertices {
             brep.add_vertex(vertex.point, vertex.tolerance)?;
@@ -130,6 +147,19 @@ impl<T: Scalar> Brep<T> {
             )?;
         }
         for face in records.faces {
+            // 周期のない曲面は確かめない（閉じ方の判定は、継ぎ目の線の上の点を評価するため）
+            if let SurfaceRef::Nurbs(surface) = &face.surface {
+                let fits = match surface.periods() {
+                    (None, None) => true,
+                    (Some(_), None) => surface.closed_without_crease(distance, angle).0,
+                    (None, Some(_)) => surface.closed_without_crease(distance, angle).1,
+                    // 読み込みは、1 つの向きにだけ周期を持たせる
+                    (Some(_), Some(_)) => false,
+                };
+                if !fits {
+                    return Err(BrepError::InvalidPeriod);
+                }
+            }
             let loops = face
                 .loops
                 .into_iter()

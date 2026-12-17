@@ -718,6 +718,90 @@ fn horizontal_plane(z: f64, up: bool) -> geo_shapes::SurfaceRef<f64> {
     )
 }
 
+/// [`periodic_nurbs_tube_brep`] の断面の、3 次の B-spline の制御点（xy。最初と最後が重なり、両端の接線が同じ向きの
+/// +y なので、断面は折れずに閉じる）とノット
+pub(crate) const TUBE_PROFILE: [[f64; 2]; 6] = [
+    [10.0, 0.0],
+    [10.0, 10.0],
+    [-10.0, 10.0],
+    [-10.0, -10.0],
+    [10.0, -10.0],
+    [10.0, 0.0],
+];
+pub(crate) const TUBE_KNOTS: [f64; 10] =
+    [0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0];
+/// [`periodic_nurbs_tube_brep`] の高さ
+pub(crate) const TUBE_HEIGHT: f64 = 10.0;
+
+/// 試験の B-rep: `TUBE_PROFILE` の断面を z = 0 から `TUBE_HEIGHT` まで押し出した NURBS 曲面（u: 断面、v: 高さ）の
+/// 筒と、上下の平面のふたで閉じた立体
+///
+/// 筒の曲面は u に周期を持ち、面は、継ぎ目の稜線のない帯（上下の断面の曲線の、1 周する 2 つのループ）にする。
+pub(crate) fn periodic_nurbs_tube_brep() -> Brep<f64> {
+    use geo_contracts::{NurbsCurve3DConstructor, NurbsSurface3DConstructor};
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let section = |z: f64| -> Vec<geo_topology::Point3D<f64>> {
+        TUBE_PROFILE
+            .iter()
+            .map(|&[x, y]| geo_topology::Point3D::new(x, y, z))
+            .collect()
+    };
+    let mut closed_edge = |z: f64| {
+        let points = section(z);
+        let vertex = brep.add_vertex(points[0], 1.0e-9).unwrap();
+        let curve =
+            geo_topology::TopoNurbsCurve3D::new(3, TUBE_KNOTS.to_vec(), &points, None).unwrap();
+        brep.add_edge(
+            vertex,
+            vertex,
+            geo_shapes::CurveRef::Nurbs(curve),
+            (0.0, 1.0),
+            1.0e-9,
+        )
+        .unwrap()
+    };
+    let (bottom, top) = (closed_edge(0.0), closed_edge(TUBE_HEIGHT));
+    let control_points: Vec<Vec<_>> = section(0.0)
+        .into_iter()
+        .zip(section(TUBE_HEIGHT))
+        .map(|(low, high)| vec![low, high])
+        .collect();
+    let surface = geo_topology::TopoNurbsSurface3D::new(
+        3,
+        1,
+        TUBE_KNOTS.to_vec(),
+        vec![0.0, 0.0, 1.0, 1.0],
+        &control_points,
+        None,
+    )
+    .unwrap()
+    .with_periods(true, false);
+    let faces = vec![
+        brep.add_face(
+            geo_shapes::SurfaceRef::Nurbs(surface),
+            true,
+            vec![vec![edge_use(bottom, true)], vec![edge_use(top, false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            horizontal_plane(0.0, false),
+            true,
+            vec![vec![edge_use(bottom, false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            horizontal_plane(TUBE_HEIGHT, true),
+            true,
+            vec![vec![edge_use(top, true)]],
+        )
+        .unwrap(),
+    ];
+    let shell = brep.add_shell(faces).unwrap();
+    brep.add_solid(vec![shell]).unwrap();
+    assert!(brep.is_shell_closed(shell));
+    brep
+}
+
 /// 試験の B-rep: z = 0 の平面の上の、1 辺 10 の正方形の面 1 つ。境界の稜線と頂点は、平面から `height` だけ上にあり、
 /// 稜線と頂点の許容誤差は `tolerance`（稜線と面の離れ `height` が、稜線の許容誤差の半分に収まる値を渡す）
 pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {

@@ -1183,6 +1183,34 @@ fn extrusion_surfaces_are_written_and_read_back() {
 }
 
 #[test]
+fn nurbs_surface_periods_are_written_and_read_back() {
+    use crate::product_shape::test_fixtures::periodic_nurbs_tube_brep;
+    use geo_shapes::SurfaceRef;
+    let mut shells = extrusion_shells();
+    shells.truncate(1);
+    shells[0].brep = Arc::new(periodic_nurbs_tube_brep());
+    let face_count = shells[0].brep.records().faces.len();
+    shells[0].face_ids = (0..face_count)
+        .map(|index| FaceId::from_uuid(uuid(60 + index as u128)))
+        .collect();
+    let bytes = codec::write_shells(&shells).unwrap();
+    let read = codec::read_shells(&bytes, section_version(SHEL)).unwrap();
+    assert!(read[0].brep.validate().is_valid());
+    let periods: Vec<_> = read[0]
+        .brep
+        .records()
+        .faces
+        .iter()
+        .filter_map(|face| match &face.surface {
+            SurfaceRef::Nurbs(surface) => Some(surface.periods()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(periods, vec![(Some(1.0), None)]);
+    assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+}
+
+#[test]
 fn the_shell_section_is_written_in_version_3_and_version_1_has_no_extrusion() {
     let shells = extrusion_shells();
     let bytes = codec::write_shells(&shells).unwrap();

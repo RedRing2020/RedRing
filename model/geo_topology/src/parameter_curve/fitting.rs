@@ -180,15 +180,20 @@ impl<T: Scalar> Mapper<'_, T> {
     }
 
     /// NURBS 曲面では、(u, v) を定義域に収めた値（Bezier は制御点の凸包の中にあるので、中の制御点を収めれば、
-    /// 定義域の端の近くを通る稜線でも、Bezier が定義域の外に出ない）。NURBS 曲線の押し出しの面では、u だけを
+    /// 定義域の端の近くを通る稜線でも、Bezier が定義域の外に出ない。周期のある向きは収めない）。NURBS 曲線の押し出しの面では、u だけを
     /// 元の曲線の定義域に収める（v には限りがない）。ほかの曲面では、そのまま
     fn inside(&self, uv: Point2D<T>) -> Point2D<T> {
         match self.surface {
             SurfaceRef::Nurbs(surface) => {
                 let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
+                let (u_period, v_period) = surface.periods();
+                let clamp = |value: T, start: T, end: T, period: Option<T>| match period {
+                    Some(_) => value,
+                    None => value.max(start).min(end),
+                };
                 Point2D::new(
-                    uv.x().max(u_start).min(u_end),
-                    uv.y().max(v_start).min(v_end),
+                    clamp(uv.x(), u_start, u_end, u_period),
+                    clamp(uv.y(), v_start, v_end, v_period),
                 )
             }
             SurfaceRef::Extrusion(surface) => match surface.curve() {
