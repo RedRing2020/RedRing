@@ -78,11 +78,14 @@ fn fit_with<T: Scalar>(mapper: &Mapper<'_, T>, range: (T, T)) -> Option<(Paramet
     // 辺の上の点も同じく、辺に沿う向きの値を、すぐ隣の点の値にする
     let first = mapper.uv(range.0, None)?;
     let start = curve.point_at_parameter(range.0);
-    let next = range.0 + (breaks[1] - breaks[0]) / T::from_f64(3.0);
+    // すぐ隣の点のパラメータ（区間の長さが 0 なら、ない）
+    let next = breaks
+        .get(1)
+        .map(|&second| range.0 + (second - breaks[0]) / T::from_f64(3.0));
     let first = if surface.singular_v(start, tolerance).is_some() {
-        Point2D::new(mapper.uv(next, None)?.x(), first.y())
+        Point2D::new(mapper.uv(next?, None)?.x(), first.y())
     } else if let Some(side) = mapper.collapsed_side(start, first) {
-        side.with_free_value_of(mapper.uv(next, None)?)
+        side.with_free_value_of(mapper.uv(next?, None)?)
     } else {
         first
     };

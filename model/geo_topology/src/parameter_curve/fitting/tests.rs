@@ -342,3 +342,17 @@ fn a_curve_from_or_to_a_collapsed_side_follows_the_surface() {
         }
     }
 }
+
+#[test]
+fn an_empty_range_from_a_collapsed_side_is_not_fitted() {
+    // 当てはめの許容誤差（稜線の許容誤差の程度）
+    const TOLERANCE: f64 = 1.0e-3;
+    let nurbs = surface_with_a_collapsed_side();
+    let apex = nurbs.point_at_uv(0.0, 0.0).unwrap();
+    let end = nurbs.point_at_uv(1.0, 0.5).unwrap();
+    let surface = SurfaceRef::Nurbs(nurbs);
+    let line = CurveRef::Nurbs(
+        TopoNurbsCurve3D::new(1, vec![0.0, 0.0, 1.0, 1.0], &[apex, end], None).unwrap(),
+    );
+    assert!(fit(&surface, &line, (0.0, 0.0), TOLERANCE).is_none());
+}
