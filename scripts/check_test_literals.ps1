@@ -14,7 +14,8 @@
     - 指数で書いた数値（1e-9・1.0e-12 など。許容誤差の値はほぼこの形で書く）
 
     検出しないもの:
-    - 定数の定義の行（const NAME: f64 = 1.0e-9;。複数行にわたる定義は、const の行から、行末が ; の行まで）
+    - 定数の定義の行（const NAME: f64 = 1.0e-9;。複数行にわたる定義は、const の行から、行末が ; の行まで。
+      既にある定義の途中に足した行も含む）
     - コメントだけの行
     - 行末に「test-literal-check: allow」を付けた行（数値のまま書く理由を、同じ行か前の行のコメントに書く）
 .EXAMPLE
@@ -42,32 +43,10 @@ try {
     # 文の終わり（行末の ;。[f64; 2] のような型の中の ; と区別する）
     $statementEndRegex = ';\s*(//.*)?$'
 
-    $violations = [System.Collections.Generic.List[object]]::new()
-    # 複数行にわたる定数の定義の中か（const の行から、行末が ; の行まで。続いて足した行の間だけ追う）
-    $script:inConst = $false
-    $checkLine = {
-        param($path, $lineNumber, $text)
-        if ($path -notmatch $testFileRegex) {
-            return
-        }
-        $inConstBefore = $script:inConst
-        if ($inConstBefore) {
-            $script:inConst = $text -notmatch $statementEndRegex
-        }
-        elseif ($text -match $constRegex) {
-            $script:inConst = $text -notmatch $statementEndRegex
-        }
-        $ignored = $inConstBefore -or ($text -match $constRegex) -or ($text -match $commentRegex) -or ($text -match $allowMarkerRegex)
-        if (-not $ignored -and $text -match $literalRegex) {
-            $violations.Add([PSCustomObject]@{
-                    Path = $path
-                    Line = $lineNumber
-                    Text = $text.Trim()
-                })
-        }
-    }
+    # 試験のファイルごとの、調べる行の番号（作業ツリーのファイルの行番号）。$null はすべての行
+    $addedLines = [ordered]@{}
 
-    # 分かれた所から作業ツリーまでの差分（まだコミットしていない変更を含む）。足した行だけを、行番号とともに取る。
+    # 分かれた所から作業ツリーまでの差分（まだコミットしていない変更を含む）。足した行の番号だけを取る。
     # 近いまとまりの間の行を出さない（--inter-hunk-context=0。Git の設定で出すと、行番号がずれる）。変換しない元のコードを
     # 調べる（--no-textconv）。
     # 日本語などを含むパスを、エスケープせずに出す（core.quotepath=false）
@@ -94,16 +73,21 @@ try {
                 $header = $Matches[1] -replace '\\(["\\])', '$1'
             }
             $path = $header -replace '^b/', ''
+            if ($path -notmatch $testFileRegex) {
+                $path = $null
+            }
             continue
         }
         if ($line -match '^@@ -\d+(,\d+)? \+(\d+)(,\d+)? @@') {
             $inFileHeader = $false
             $lineNumber = [int]$Matches[2]
-            $script:inConst = $false
             continue
         }
         if (-not $inFileHeader -and $path -and $line.StartsWith("+")) {
-            & $checkLine $path $lineNumber $line.Substring(1)
+            if (-not $addedLines.Contains($path)) {
+                $addedLines[$path] = [System.Collections.Generic.HashSet[int]]::new()
+            }
+            [void]$addedLines[$path].Add($lineNumber)
             $lineNumber++
         }
     }
@@ -114,14 +98,35 @@ try {
         throw "git ls-files failed"
     }
     foreach ($path in ($untracked -split "`0" | Where-Object { $_ })) {
-        if ($path -notmatch $testFileRegex) {
-            continue
+        if ($path -match $testFileRegex) {
+            $addedLines[$path] = $null
         }
-        $lineNumber = 1
-        $script:inConst = $false
+    }
+
+    # ファイルを先頭から読み、各行が複数行の定数の定義の中かを追いながら、調べる行だけを調べる。
+    # 既にある定義の途中に足した行も、定義の中と分かる
+    $violations = [System.Collections.Generic.List[object]]::new()
+    foreach ($path in $addedLines.Keys) {
+        $targets = $addedLines[$path]
+        $lineNumber = 0
+        $inConst = $false
         foreach ($text in (Get-Content -LiteralPath $path -Encoding utf8)) {
-            & $checkLine $path $lineNumber $text
             $lineNumber++
+            $inConstBefore = $inConst
+            if ($inConstBefore -or $text -match $constRegex) {
+                $inConst = $text -notmatch $statementEndRegex
+            }
+            if ($null -ne $targets -and -not $targets.Contains($lineNumber)) {
+                continue
+            }
+            $ignored = $inConstBefore -or ($text -match $constRegex) -or ($text -match $commentRegex) -or ($text -match $allowMarkerRegex)
+            if (-not $ignored -and $text -match $literalRegex) {
+                $violations.Add([PSCustomObject]@{
+                        Path = $path
+                        Line = $lineNumber
+                        Text = $text.Trim()
+                    })
+            }
         }
     }
 }
