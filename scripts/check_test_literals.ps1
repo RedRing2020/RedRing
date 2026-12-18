@@ -14,7 +14,7 @@
     - 指数で書いた数値（1e-9・1.0e-12 など。許容誤差の値はほぼこの形で書く）
 
     検出しないもの:
-    - 定数の定義の行（const NAME: f64 = 1.0e-9;）
+    - 定数の定義の行（const NAME: f64 = 1.0e-9;。複数行にわたる定義は、const の行から、行末が ; の行まで）
     - コメントだけの行
     - 行末に「test-literal-check: allow」を付けた行（数値のまま書く理由を、同じ行か前の行のコメントに書く）
 .EXAMPLE
@@ -34,19 +34,30 @@ try {
         exit 0
     }
 
-    $testFileRegex = '(^|/)(tests\.rs|[A-Za-z0-9_]+_tests\.rs|test_fixtures\.rs)$|(^|/)tests/'
+    $testFileRegex = '(^|/)(tests\.rs|[^/]+_tests\.rs|test_fixtures\.rs)$|(^|/)tests/'
     $literalRegex = '(?<![A-Za-z0-9_.])\d[\d_]*(\.[\d_]+)?[eE]-\d+'
     $constRegex = '^\s*(pub(\([a-z]+\))?\s+)?const\s+[A-Z0-9_]+\s*:'
     $commentRegex = '^\s*//'
     $allowMarkerRegex = 'test-literal-check: allow\s*$'
+    # 文の終わり（行末の ;。[f64; 2] のような型の中の ; と区別する）
+    $statementEndRegex = ';\s*(//.*)?$'
 
     $violations = [System.Collections.Generic.List[object]]::new()
+    # 複数行にわたる定数の定義の中か（const の行から、行末が ; の行まで。続いて足した行の間だけ追う）
+    $script:inConst = $false
     $checkLine = {
         param($path, $lineNumber, $text)
         if ($path -notmatch $testFileRegex) {
             return
         }
-        $ignored = ($text -match $constRegex) -or ($text -match $commentRegex) -or ($text -match $allowMarkerRegex)
+        $inConstBefore = $script:inConst
+        if ($inConstBefore) {
+            $script:inConst = $text -notmatch $statementEndRegex
+        }
+        elseif ($text -match $constRegex) {
+            $script:inConst = $text -notmatch $statementEndRegex
+        }
+        $ignored = $inConstBefore -or ($text -match $constRegex) -or ($text -match $commentRegex) -or ($text -match $allowMarkerRegex)
         if (-not $ignored -and $text -match $literalRegex) {
             $violations.Add([PSCustomObject]@{
                     Path = $path
@@ -67,8 +78,16 @@ try {
 
     $path = $null
     $lineNumber = 0
+    # ファイルの見出し（diff --git から最初の @@ まで）の中か。まとまりの中の「+++ 」で始まる行（試験のコードの
+    # 「++ 」で始まる行を足したもの）を、ファイルの境目と取り違えない
+    $inFileHeader = $false
     foreach ($line in $diff) {
-        if ($line -match '^\+\+\+ (.*)$') {
+        if ($line.StartsWith("diff --git ")) {
+            $inFileHeader = $true
+            $path = $null
+            continue
+        }
+        if ($inFileHeader -and $line -match '^\+\+\+ (.*)$') {
             # 空白を含むパスは後ろにタブが付き、引用符や \ を含むパスは、引用符で囲まれてエスケープされる
             $header = $Matches[1].TrimEnd("`t")
             if ($header -match '^"(.*)"$') {
@@ -78,10 +97,12 @@ try {
             continue
         }
         if ($line -match '^@@ -\d+(,\d+)? \+(\d+)(,\d+)? @@') {
+            $inFileHeader = $false
             $lineNumber = [int]$Matches[2]
+            $script:inConst = $false
             continue
         }
-        if ($path -and $line.StartsWith("+")) {
+        if (-not $inFileHeader -and $path -and $line.StartsWith("+")) {
             & $checkLine $path $lineNumber $line.Substring(1)
             $lineNumber++
         }
@@ -97,6 +118,7 @@ try {
             continue
         }
         $lineNumber = 1
+        $script:inConst = $false
         foreach ($text in (Get-Content -LiteralPath $path -Encoding utf8)) {
             & $checkLine $path $lineNumber $text
             $lineNumber++
