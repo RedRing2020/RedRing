@@ -34,26 +34,55 @@ const DEGREE: usize = 3;
 /// ずれは、小区間ごとに測った点での、曲面の上で評価した点と母曲線の点の距離の最大（測った点の間では、
 /// わずかに超えることがある）。分ける深さの上限まで分けても `tolerance` に収まらない小区間は、そのまま使う
 /// （ずれは `tolerance` を超える）。曲面の点を求められない、またはずれが有限の値でなければ `None`。
+///
+/// NURBS 曲面に 1 点につぶれた辺があり、ずれが `tolerance` を超えるときは、つぶれた辺の上の点の扱いを変えて
+/// 当てはめ直し、ずれの小さい方にする（つぶれた辺の上の点の (u, v) は、辺に沿う向きの値が決まらないため）。
 pub(super) fn fit<T: Scalar>(
     surface: &SurfaceRef<T>,
     curve: &CurveRef<T>,
     range: (T, T),
     tolerance: T,
 ) -> Option<(ParameterCurve<T>, T)> {
-    let mapper = Mapper {
+    let mut mapper = Mapper {
         surface,
         curve,
         tolerance,
+        collapsed: Vec::new(),
     };
-    let breaks = initial_breaks(curve, range);
-    // 初めの点が極なら、u は極の線の上のどこでもよいので、すぐ隣の点の u にする
-    let first = mapper.uv(range.0, None)?;
-    let first = if surface
-        .singular_v(curve.point_at_parameter(range.0), tolerance)
-        .is_some()
+    let fitted = fit_with(&mapper, range);
+    if fitted
+        .as_ref()
+        .is_some_and(|(_, deviation)| *deviation <= tolerance)
     {
-        let next = mapper.uv(range.0 + (breaks[1] - breaks[0]) / T::from_f64(3.0), None)?;
-        Point2D::new(next.x(), first.y())
+        return fitted;
+    }
+    let SurfaceRef::Nurbs(nurbs) = surface else {
+        return fitted;
+    };
+    mapper.collapsed = collapsed_sides(nurbs);
+    if mapper.collapsed.is_empty() {
+        return fitted;
+    }
+    match (fitted, fit_with(&mapper, range)) {
+        (Some(fitted), Some(refitted)) if refitted.1 < fitted.1 => Some(refitted),
+        (Some(fitted), _) => Some(fitted),
+        (None, refitted) => refitted,
+    }
+}
+
+/// `mapper` で点を曲面に写して当てはめた、区間 `range` のパラメータ曲線と、ずれの最大（`fit` を見る）
+fn fit_with<T: Scalar>(mapper: &Mapper<'_, T>, range: (T, T)) -> Option<(ParameterCurve<T>, T)> {
+    let (surface, curve, tolerance) = (mapper.surface, mapper.curve, mapper.tolerance);
+    let breaks = initial_breaks(curve, range);
+    // 初めの点が極なら、u は極の線の上のどこでもよいので、すぐ隣の点の u にする。NURBS 曲面の 1 点につぶれた
+    // 辺の上の点も同じく、辺に沿う向きの値を、すぐ隣の点の値にする
+    let first = mapper.uv(range.0, None)?;
+    let start = curve.point_at_parameter(range.0);
+    let next = range.0 + (breaks[1] - breaks[0]) / T::from_f64(3.0);
+    let first = if surface.singular_v(start, tolerance).is_some() {
+        Point2D::new(mapper.uv(next, None)?.x(), first.y())
+    } else if let Some(side) = mapper.collapsed_side(start, first) {
+        side.with_free_value_of(mapper.uv(next, None)?)
     } else {
         first
     };
@@ -130,6 +159,8 @@ struct Mapper<'a, T: Scalar> {
     surface: &'a SurfaceRef<T>,
     curve: &'a CurveRef<T>,
     tolerance: T,
+    /// NURBS 曲面の、1 点につぶれた辺と、その点（空なら、つぶれた辺の上の点を、ほかの点と同じく扱う）
+    collapsed: Vec<(Side<T>, crate::Point3D<T>)>,
 }
 
 impl<T: Scalar> Mapper<'_, T> {
@@ -148,6 +179,12 @@ impl<T: Scalar> Mapper<'_, T> {
                     None => nearest_grid_point(surface, point)?,
                 };
                 let (u, v) = surface.parameter_for_point_from(point, start, self.tolerance)?;
+                // 1 点につぶれた辺の上の点では、辺に沿う向きの値が決まらないので、前の点の値にする
+                if let Some(previous) = previous
+                    && let Some(side) = self.collapsed_side(point, Point2D::new(u, v))
+                {
+                    return Some(side.with_free_value_of(previous));
+                }
                 return Some(Point2D::new(u, v));
             }
             SurfaceRef::Extrusion(surface) => {
@@ -177,6 +214,19 @@ impl<T: Scalar> Mapper<'_, T> {
             unwrap(u, previous.x(), u_period)
         };
         Some(Point2D::new(u, unwrap(v, previous.y(), v_period)))
+    }
+
+    /// 点 `point`（写した (u, v) は `uv`）が、NURBS 曲面の 1 点につぶれた辺の上にあれば、その辺
+    ///
+    /// 辺のつぶれた点との距離が、当てはめの許容誤差ではなく既定の距離の許容誤差の中にあるか、写した (u, v) が
+    /// ちょうど辺の上にあるときだけ、辺の上とみなす（当てはめの許容誤差が大きいと、つぶれた点から離れた点の
+    /// (u, v) まで変えてしまうため）
+    fn collapsed_side(&self, point: crate::Point3D<T>, uv: Point2D<T>) -> Option<Side<T>> {
+        let near = geo_contracts::default_distance_tolerance::<T>();
+        self.collapsed
+            .iter()
+            .find(|(side, at)| at.distance_to(point) <= near || side.contains(uv))
+            .map(|&(side, _)| side)
     }
 
     /// NURBS 曲面では、(u, v) を定義域に収めた値（Bezier は制御点の凸包の中にあるので、中の制御点を収めれば、
@@ -299,6 +349,80 @@ fn nearest_grid_point<T: Scalar>(
         }
     }
     best.map(|(_, uv)| uv)
+}
+
+/// 曲面の定義域の辺（u・v の一方が端の値の線）
+#[derive(Clone, Copy)]
+enum Side<T> {
+    /// u がこの値の辺（辺に沿って v が動く）
+    U(T),
+    /// v がこの値の辺（辺に沿って u が動く）
+    V(T),
+}
+
+impl<T: Scalar> Side<T> {
+    /// (u, v) `uv` が、ちょうどこの辺の上にあるか
+    fn contains(self, uv: Point2D<T>) -> bool {
+        match self {
+            Self::U(u) => uv.x() == u,
+            Self::V(v) => uv.y() == v,
+        }
+    }
+
+    /// この辺の上の (u, v) のうち、辺に沿う向きの値を `other` の値にしたもの
+    fn with_free_value_of(self, other: Point2D<T>) -> Point2D<T> {
+        match self {
+            Self::U(u) => Point2D::new(u, other.y()),
+            Self::V(v) => Point2D::new(other.x(), v),
+        }
+    }
+}
+
+/// 曲面の、1 点につぶれた辺（辺の上の格子の点が、どれも辺の初めの点から既定の距離の許容誤差の中にある辺）と、
+/// その点
+fn collapsed_sides<T: Scalar>(
+    surface: &TopoNurbsSurface3D<T>,
+) -> Vec<(Side<T>, crate::Point3D<T>)> {
+    let tolerance = geo_contracts::default_distance_tolerance::<T>();
+    let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
+    let (u_segments, v_segments) = (
+        grid_segments(surface.u_count()),
+        grid_segments(surface.v_count()),
+    );
+    let at = |start: T, end: T, index: usize, segments: usize| {
+        start + (end - start) * T::from_f64(index as f64 / segments as f64)
+    };
+    // 辺の上の格子の点（`uv` は、何番目の点の (u, v) か）が 1 点に集まっていれば、その点
+    let collapsed = |uv: &dyn Fn(usize) -> (T, T), segments: usize| {
+        let (u, v) = uv(0);
+        let first = surface.point_at_uv(u, v)?;
+        (1..=segments)
+            .all(|index| {
+                let (u, v) = uv(index);
+                surface
+                    .point_at_uv(u, v)
+                    .is_some_and(|on_side| on_side.distance_to(first) <= tolerance)
+            })
+            .then_some(first)
+    };
+    let mut sides = Vec::new();
+    for u in [u_start, u_end] {
+        if let Some(point) = collapsed(
+            &|index| (u, at(v_start, v_end, index, v_segments)),
+            v_segments,
+        ) {
+            sides.push((Side::U(u), point));
+        }
+    }
+    for v in [v_start, v_end] {
+        if let Some(point) = collapsed(
+            &|index| (at(u_start, u_end, index, u_segments), v),
+            u_segments,
+        ) {
+            sides.push((Side::V(v), point));
+        }
+    }
+    sides
 }
 
 /// 制御点 `count` 個の向きの、初めの点を探す格子の分け方

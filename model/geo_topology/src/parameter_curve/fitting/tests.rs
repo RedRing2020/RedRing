@@ -295,3 +295,50 @@ fn a_nurbs_extrusion_fits_its_boundary_with_unbounded_v() {
     assert!((deviation - 0.25).abs() < tolerance);
     assert!(ParameterCurve::new(&surface, &off_surface, range, tolerance).is_none());
 }
+
+/// 円錐の一部を表す 3 次の NURBS 曲面（u = 0 の辺が頂点の 1 点につぶれ、u = 1 で半径 20 の 4 分の 1 の円に近い線。
+/// u の向きの線はまっすぐ）を、原点から離れた所に置いたもの
+fn surface_with_a_collapsed_side() -> TopoNurbsSurface3D<f64> {
+    let apex = Point3D::new(1164.0, 1122.0, -460.0);
+    // 4 分の 1 の円を 3 次のベジエ曲線で近似する制御点の、中の 2 点の位置
+    let handle = 20.0 * 0.552_284_749_8;
+    let arc = [(20.0, 0.0), (20.0, handle), (handle, 20.0), (0.0, 20.0)];
+    let control_points: Vec<Vec<Point3D<f64>>> = (0..4)
+        .map(|i| {
+            let ratio = i as f64 / 3.0;
+            arc.iter()
+                .map(|&(x, y)| apex + Vector3D::new(ratio * x, ratio * y, ratio * 10.0))
+                .collect()
+        })
+        .collect();
+    <TopoNurbsSurface3D<f64> as NurbsSurface3DConstructor<f64>>::new(
+        3,
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &control_points,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_curve_from_or_to_a_collapsed_side_follows_the_surface() {
+    // 当てはめの許容誤差（稜線の許容誤差の程度と、それより十分細かい値）
+    const TOLERANCES: [f64; 2] = [1.0e-3, 1.0e-6];
+    let nurbs = surface_with_a_collapsed_side();
+    let apex = nurbs.point_at_uv(0.0, 0.0).unwrap();
+    let surface = SurfaceRef::Nurbs(nurbs.clone());
+    for v in [0.3, 0.7] {
+        // u の向きのまっすぐな線（頂点から u = 1 の線まで、と逆向き）
+        let end = nurbs.point_at_uv(1.0, v).unwrap();
+        for (from, to) in [(apex, end), (end, apex)] {
+            let line = CurveRef::Nurbs(
+                TopoNurbsCurve3D::new(1, vec![0.0, 0.0, 1.0, 1.0], &[from, to], None).unwrap(),
+            );
+            for tolerance in TOLERANCES {
+                assert_fitted_within(&surface, &line, (0.0, 1.0), tolerance);
+            }
+        }
+    }
+}
