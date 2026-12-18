@@ -57,9 +57,10 @@ try {
     }
 
     # 分かれた所から作業ツリーまでの差分（まだコミットしていない変更を含む）。足した行だけを、行番号とともに取る。
-    # 近いまとまりの間の行を出さない（--inter-hunk-context=0。Git の設定で出すと、行番号がずれる）。
+    # 近いまとまりの間の行を出さない（--inter-hunk-context=0。Git の設定で出すと、行番号がずれる）。変換しない元のコードを
+    # 調べる（--no-textconv）。
     # 日本語などを含むパスを、エスケープせずに出す（core.quotepath=false）
-    $diff = git -c core.quotepath=false diff --no-color --no-ext-diff --unified=0 --inter-hunk-context=0 $base -- "*.rs"
+    $diff = git -c core.quotepath=false diff --no-color --no-ext-diff --no-textconv --unified=0 --inter-hunk-context=0 $base -- "*.rs"
     if ($LASTEXITCODE -ne 0) {
         throw "git diff failed"
     }
