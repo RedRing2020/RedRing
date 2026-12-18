@@ -7,7 +7,7 @@
     （dev/architecture/GEOMETRIC_TOLERANCE_USAGE_RULES.md「運用ルール」）の違反を検出して失敗します。
 
     今ある試験には数値の直書きが多く残っているため、develop から分かれた後に足した行（まだコミットしていない
-    変更を含む）だけを調べます。
+    変更を含む）と、まだ追跡していないファイルの行だけを調べます。
 
     対象:
     - 試験のファイル（tests.rs・*_tests.rs・test_fixtures.rs・tests/ の下）の *.rs
@@ -22,6 +22,8 @@
 #>
 
 $ErrorActionPreference = "Stop"
+# git の出力（日本語などを含むパス）を UTF-8 として受け取る
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
@@ -32,43 +34,70 @@ try {
         exit 0
     }
 
-    # 分かれた所から作業ツリーまでの差分（まだコミットしていない変更を含む）。足した行だけを、行番号とともに取る
-    $diff = git diff --no-color --unified=0 $base -- "*.rs"
-    if ($LASTEXITCODE -ne 0) {
-        throw "git diff failed"
-    }
-
     $testFileRegex = '(^|/)(tests\.rs|[A-Za-z0-9_]+_tests\.rs|test_fixtures\.rs)$|(^|/)tests/'
     $literalRegex = '(?<![A-Za-z0-9_.])\d[\d_]*(\.[\d_]+)?[eE]-\d+'
     $constRegex = '^\s*(pub(\([a-z]+\))?\s+)?const\s+[A-Z0-9_]+\s*:'
     $commentRegex = '^\s*//'
     $allowMarkerRegex = 'test-literal-check: allow\s*$'
 
-    $violations = @()
+    $violations = [System.Collections.Generic.List[object]]::new()
+    $checkLine = {
+        param($path, $lineNumber, $text)
+        if ($path -notmatch $testFileRegex) {
+            return
+        }
+        $ignored = ($text -match $constRegex) -or ($text -match $commentRegex) -or ($text -match $allowMarkerRegex)
+        if (-not $ignored -and $text -match $literalRegex) {
+            $violations.Add([PSCustomObject]@{
+                    Path = $path
+                    Line = $lineNumber
+                    Text = $text.Trim()
+                })
+        }
+    }
+
+    # 分かれた所から作業ツリーまでの差分（まだコミットしていない変更を含む）。足した行だけを、行番号とともに取る。
+    # 近いまとまりの間の行を出さない（--inter-hunk-context=0。Git の設定で出すと、行番号がずれる）。
+    # 日本語などを含むパスを、エスケープせずに出す（core.quotepath=false）
+    $diff = git -c core.quotepath=false diff --no-color --no-ext-diff --unified=0 --inter-hunk-context=0 $base -- "*.rs"
+    if ($LASTEXITCODE -ne 0) {
+        throw "git diff failed"
+    }
+
     $path = $null
     $lineNumber = 0
     foreach ($line in $diff) {
-        if ($line -match '^\+\+\+ (b/)?(.*)$') {
-            $path = $Matches[2]
+        if ($line -match '^\+\+\+ (.*)$') {
+            # 空白を含むパスは後ろにタブが付き、引用符や \ を含むパスは、引用符で囲まれてエスケープされる
+            $header = $Matches[1].TrimEnd("`t")
+            if ($header -match '^"(.*)"$') {
+                $header = $Matches[1] -replace '\\(["\\])', '$1'
+            }
+            $path = $header -replace '^b/', ''
             continue
         }
         if ($line -match '^@@ -\d+(,\d+)? \+(\d+)(,\d+)? @@') {
             $lineNumber = [int]$Matches[2]
             continue
         }
-        if (-not $path -or $path -notmatch $testFileRegex) {
+        if ($path -and $line.StartsWith("+")) {
+            & $checkLine $path $lineNumber $line.Substring(1)
+            $lineNumber++
+        }
+    }
+
+    # まだ追跡していないファイルは差分に出ないため、すべての行を足した行として調べる
+    $untracked = git ls-files --others --exclude-standard -z -- "*.rs"
+    if ($LASTEXITCODE -ne 0) {
+        throw "git ls-files failed"
+    }
+    foreach ($path in ($untracked -split "`0" | Where-Object { $_ })) {
+        if ($path -notmatch $testFileRegex) {
             continue
         }
-        if ($line.StartsWith("+")) {
-            $text = $line.Substring(1)
-            $ignored = ($text -match $constRegex) -or ($text -match $commentRegex) -or ($text -match $allowMarkerRegex)
-            if (-not $ignored -and $text -match $literalRegex) {
-                $violations += [PSCustomObject]@{
-                    Path = $path
-                    Line = $lineNumber
-                    Text = $text.Trim()
-                }
-            }
+        $lineNumber = 1
+        foreach ($text in (Get-Content -LiteralPath $path -Encoding utf8)) {
+            & $checkLine $path $lineNumber $text
             $lineNumber++
         }
     }
