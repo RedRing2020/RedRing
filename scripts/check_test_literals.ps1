@@ -49,8 +49,9 @@ try {
     # 分かれた所から作業ツリーまでの差分（まだコミットしていない変更を含む）。足した行の番号だけを取る。
     # 近いまとまりの間の行を出さない（--inter-hunk-context=0。Git の設定で出すと、行番号がずれる）。変換しない元のコードを
     # 調べる（--no-textconv）。
+    # パスの頭を a/・b/ に固める（--src-prefix・--dst-prefix。Git の設定で w/ などになると、読むファイルを取り違える）。
     # 日本語などを含むパスを、エスケープせずに出す（core.quotepath=false）
-    $diff = git -c core.quotepath=false diff --no-color --no-ext-diff --no-textconv --unified=0 --inter-hunk-context=0 $base -- "*.rs"
+    $diff = git -c core.quotepath=false diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --unified=0 --inter-hunk-context=0 $base -- "*.rs"
     if ($LASTEXITCODE -ne 0) {
         throw "git diff failed"
     }
@@ -113,7 +114,8 @@ try {
         foreach ($text in (Get-Content -LiteralPath $path -Encoding utf8)) {
             $lineNumber++
             $inConstBefore = $inConst
-            if ($inConstBefore -or $text -match $constRegex) {
+            # コメントだけの行は、行末の ; でも定義の終わりとみなさない
+            if (($inConstBefore -and $text -notmatch $commentRegex) -or $text -match $constRegex) {
                 $inConst = $text -notmatch $statementEndRegex
             }
             if ($null -ne $targets -and -not $targets.Contains($lineNumber)) {
