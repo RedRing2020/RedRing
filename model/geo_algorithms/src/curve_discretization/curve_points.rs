@@ -2,7 +2,8 @@
 //!
 //! 弦（隣り合う点を結ぶ線分）と曲線の離れが許容弦誤差以下になり、隣り合う弦のなす角が角度の上限以下になる
 //! ように、区間の両端を含めた点を、パラメータの増える順に返す（曲線そのものが折れる点（ノットで折れる NURBS 曲線）
-//! では、そこで隣り合う弦のなす角は上限を超えうる）。
+//! では、そこで隣り合う弦のなす角は上限を超えうる。NURBS 曲線では、隣り合う 2 つの弦の長さの和が、設定の
+//! 短い所の長さ（`short_span`）以下の所でも超えうる）。
 //!
 //! - 直線: 分けない（両端だけ）
 //! - 円: 角の刻み `θ(r) = 2 acos(max(1 − ε / r, cos(θmax / 2)))` で等しく分ける
@@ -10,7 +11,9 @@
 //!   等しく分ける（長軸の端では、隣り合う弦のなす角が刻みの 長半径 / 短半径 倍になるため）
 //! - NURBS 曲線: 区間の中のノット（区間の端にごく近いノットを除く）で分けた後、弦と曲線の離れ（区間を 8 つに分けた 7 点で測る）が許容弦誤差を超えるか、
 //!   区間の前半と後半の弦のなす角が上限の半分を超える区間を 2 つに分ける（接線はノットで折れることがあるため、弦で
-//!   測る）。その後、隣り合う弦のなす角をつなぎ目で確かめ、超えれば両隣の弦を分ける。弦と曲線の離れは 7 点で測る
+//!   測る）。その後、隣り合う弦のなす角をつなぎ目で確かめ、超えれば両隣の弦を分ける。角度は、2 つの弦の長さの和が
+//!   短い所の長さを超える所だけで確かめる（曲線のとがる所では、どこまで分けても弦のなす角が小さくならず、同じ所に
+//!   重なる点を作り続けるため、形を見分けなくてよい長さより短い所では確かめない）。弦と曲線の離れは 7 点で測る
 //!   目安なので、点と点の間では許容弦誤差をわずかに超えることがある（円・楕円は式で決めるので超えない）
 
 use geo_contracts::{
@@ -32,6 +35,9 @@ pub struct CurveDiscretizationSettings {
     pub max_angle: Angle<f64>,
     /// 1 つの区間から作る点の数の上限
     pub max_points: usize,
+    /// 角度の上限で分けない短い所の長さ（隣り合う 2 つの弦の長さの和の上限。0 以上の有限の値。0 なら、どこでも
+    /// 角度の上限で分ける。NURBS 曲線だけに使う）
+    pub short_span: f64,
 }
 
 /// 曲線の上の点（曲線のパラメータと点）
@@ -211,6 +217,7 @@ impl DiscretizableCurve for NurbsCurve3D<f64> {
             for (index, triple) in points.windows(3).enumerate() {
                 let (a, b, c) = (triple[0], triple[1], triple[2]);
                 if !corners.contains(&b.parameter)
+                    && !is_short(a.point, b.point, c.point, settings)
                     && chord_angle(a.point, b.point, c.point) > settings.max_angle.to_radians()
                 {
                     inserted.push(index);
@@ -254,7 +261,8 @@ const CHORD_SAMPLES: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 /// パラメータと点）を返す
 ///
 /// 弦との離れは、区間を 8 つに分けた 7 点で測る。角度は、前半と後半の弦のなす角を上限の半分と比べる（区間の中で曲線が
-/// 向きを変える量の目安。半分と比べると、隣の区間の弦とのなす角も、ほぼ上限に収まる）。
+/// 向きを変える量の目安。半分と比べると、隣の区間の弦とのなす角も、ほぼ上限に収まる）。前半と後半の弦の長さの和が
+/// 設定の短い所の長さ以下なら、角度で分けない。
 fn split_point(
     a: f64,
     pa: Point3D<f64>,
@@ -279,7 +287,10 @@ fn split_point(
         Some(pm) => pm,
         None => point(middle)?,
     };
-    if exceeds || chord_angle(pa, pm, pb) > settings.max_angle.to_radians() / 2.0 {
+    if exceeds
+        || (!is_short(pa, pm, pb, settings)
+            && chord_angle(pa, pm, pb) > settings.max_angle.to_radians() / 2.0)
+    {
         return Ok(Some((middle, pm)));
     }
     Ok(None)
@@ -299,6 +310,16 @@ fn is_corner(
         point(knot)?,
         point((knot + offset).min(range.1))?,
     ) > settings.max_angle.to_radians())
+}
+
+/// 点 `a` から `b`、`b` から `c` の 2 つの弦の長さの和が、設定の短い所の長さ以下か（角度の上限で分けない所か）
+fn is_short(
+    a: Point3D<f64>,
+    b: Point3D<f64>,
+    c: Point3D<f64>,
+    settings: &CurveDiscretizationSettings,
+) -> bool {
+    a.distance_to(b) + b.distance_to(c) <= settings.short_span
 }
 
 /// 折れを確かめる短い弦の、区間の幅に対する割合
@@ -370,6 +391,7 @@ fn check(
     if !(settings.chord_tolerance > 0.0 && settings.chord_tolerance.is_finite())
         || !(max_angle > 0.0 && max_angle < std::f64::consts::PI)
         || settings.max_points < 2
+        || !(settings.short_span >= 0.0 && settings.short_span.is_finite())
     {
         return Err(CurveDiscretizationError::InvalidSettings);
     }
