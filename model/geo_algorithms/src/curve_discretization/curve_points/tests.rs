@@ -14,11 +14,12 @@ fn settings(chord_tolerance: f64) -> CurveDiscretizationSettings {
         chord_tolerance,
         max_angle: Angle::from_degrees(MAX_CHORD_ANGLE_DEGREES),
         max_points: 100_000,
+        short_span: 0.0,
     }
 }
 
 /// 点 `points` の弦と曲線 `curve` の離れが許容弦誤差以下、隣り合う弦のなす角が上限以下（曲線そのものが折れる
-/// パラメータ `corners` の点は除く）であることを確かめる
+/// パラメータ `corners` の点と、2 つの弦の長さの和が設定の短い所の長さ以下の点は除く）であることを確かめる
 fn assert_within_except(
     points: &[CurvePoint],
     settings: &CurveDiscretizationSettings,
@@ -40,7 +41,9 @@ fn assert_within_except(
         }
     }
     for triple in points.windows(3) {
-        if corners.contains(&triple[1].parameter) {
+        if corners.contains(&triple[1].parameter)
+            || is_short(triple[0].point, triple[1].point, triple[2].point, settings)
+        {
             continue;
         }
         let first = Vector3D::from_points(triple[0].point, triple[1].point);
@@ -252,6 +255,7 @@ fn a_corner_just_inside_the_end_of_the_range_but_away_from_it_is_split() {
     .unwrap();
     let settings = CurveDiscretizationSettings {
         max_points: 3,
+        short_span: 0.0,
         ..settings(0.001)
     };
     let points = curve.discretize((start, 1.0), &settings).unwrap();
@@ -285,6 +289,7 @@ fn a_corner_just_inside_the_ends_of_the_curve_is_checked_within_the_range() {
                 .unwrap();
         let settings = CurveDiscretizationSettings {
             max_points: 3,
+            short_span: 0.0,
             ..settings(0.001)
         };
         let points = curve.discretize((0.0, 1000.0), &settings).unwrap();
@@ -319,6 +324,14 @@ fn wrong_settings_and_ranges_are_refused() {
             max_points: 1,
             ..settings(0.1)
         },
+        CurveDiscretizationSettings {
+            short_span: -1.0,
+            ..settings(0.1)
+        },
+        CurveDiscretizationSettings {
+            short_span: f64::INFINITY,
+            ..settings(0.1)
+        },
     ] {
         assert_eq!(
             circle.discretize((0.0, 1.0), &wrong).unwrap_err(),
@@ -349,6 +362,7 @@ fn too_many_points_are_refused() {
     .unwrap();
     let settings = CurveDiscretizationSettings {
         max_points: 1000,
+        short_span: 0.0,
         ..settings(1.0e-9)
     };
     assert_eq!(
@@ -361,10 +375,76 @@ fn too_many_points_are_refused() {
                 (0.0, 1.0),
                 &CurveDiscretizationSettings {
                     max_points: 3,
+                    short_span: 0.0,
                     ..settings
                 }
             )
             .unwrap_err(),
         CurveDiscretizationError::TooManyPoints
     );
+}
+
+#[test]
+fn a_cusp_of_a_nurbs_curve_is_not_divided_endlessly() {
+    // 許容弦誤差と、角度の上限で分けない短い所の長さ（とがりの近くを、角度の上限で分け続けないことを確かめる）
+    const CHORD_TOLERANCE: f64 = 0.01;
+    const SHORT_SPAN: f64 = 0.02;
+    // 1 つのノットの区間の中ほど（t = 0.5）でとがる 3 次の曲線
+    let cusp = <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &[
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 1.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+        ],
+        None,
+    )
+    .unwrap();
+    let settings = CurveDiscretizationSettings {
+        short_span: SHORT_SPAN,
+        ..settings(CHORD_TOLERANCE)
+    };
+    let points = cusp.discretize((0.0, 1.0), &settings).unwrap();
+    assert_within(&points, &settings, |t| cusp.point_at_parameter(t).unwrap());
+    // とがりの近くで、長さが短い所の長さよりずっと短い弦が続かない
+    let tiny = points
+        .windows(2)
+        .filter(|pair| pair[0].point.distance_to(pair[1].point) < SHORT_SPAN / 100.0)
+        .count();
+    assert!(tiny <= 2, "{tiny} tiny chords of {} points", points.len());
+}
+
+#[test]
+fn halves_made_at_a_joint_keep_the_chord_tolerance() {
+    // 許容弦誤差と、角度の上限で分けない短い所の長さ（短い所の区間が、つなぎ目の角度で 2 つに分けられる）
+    const CHORD_TOLERANCE: f64 = 0.35;
+    const SHORT_SPAN: f64 = 1.1;
+    // 初めのノットの区間で大きく曲がり、次の区間でまっすぐになる 4 次の曲線
+    let curve = <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+        4,
+        vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0,
+        ],
+        &[
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.8, -1.2, 0.0),
+            Point3D::new(-0.5, 1.0, 0.0),
+            Point3D::new(0.1, 0.3, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(3.25, -1.25, 0.0),
+            Point3D::new(5.5, -2.5, 0.0),
+            Point3D::new(7.75, -3.75, 0.0),
+            Point3D::new(10.0, -5.0, 0.0),
+        ],
+        None,
+    )
+    .unwrap();
+    let settings = CurveDiscretizationSettings {
+        short_span: SHORT_SPAN,
+        ..settings(CHORD_TOLERANCE)
+    };
+    let points = curve.discretize((0.0, 2.0), &settings).unwrap();
+    assert_within(&points, &settings, |t| curve.point_at_parameter(t).unwrap());
 }

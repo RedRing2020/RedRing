@@ -34,6 +34,13 @@ use geo_topology::{Brep, EdgeIndex, FaceIndex, VertexIndex};
 const MAX_CHORD_ANGLE_DEGREES: f64 = 20.0;
 /// 1 本の稜線から作る点の数の上限
 const MAX_EDGE_POINTS: usize = 100_000;
+/// 稜線を点に分けるとき、角度の上限で分けない短い所の長さ（隣り合う 2 つの弦の長さの和）の、稜線の許容誤差に対する
+/// 倍率
+///
+/// 稜線の形は、その許容誤差の中では決まらない（ファイルの精度の中の、ごく小さなとがりなど）。とがる所では、どこまで
+/// 分けても弦のなす角が小さくならず、同じ所に重なる点を作り、(u, v) の多角形が行って戻って交わる。許容弦誤差は、
+/// 短い所でも守る。
+const SHORT_SPAN_EDGE_TOLERANCES: f64 = 2.0;
 /// 1 つの面の頂点の数の上限（内側に点を足す間に届いた面は、そこまでの三角形で終える）
 const MAX_FACE_POINTS: usize = 2_000_000;
 /// 面の内側に点を足す繰り返しの回数の上限（届いた面は、そこまでの三角形で終える）
@@ -266,6 +273,7 @@ impl EdgePoints {
             chord_tolerance: settings.chord_tolerance / divisor,
             max_angle: settings.max_angle,
             max_points: MAX_EDGE_POINTS,
+            short_span: SHORT_SPAN_EDGE_TOLERANCES * edge.tolerance(),
         };
         let range = edge.parameter_range();
         let discretized = match edge.curve() {
