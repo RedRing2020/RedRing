@@ -415,3 +415,36 @@ fn a_cusp_of_a_nurbs_curve_is_not_divided_endlessly() {
         .count();
     assert!(tiny <= 2, "{tiny} tiny chords of {} points", points.len());
 }
+
+#[test]
+fn halves_made_at_a_joint_keep_the_chord_tolerance() {
+    // 許容弦誤差と、角度の上限で分けない短い所の長さ（短い所の区間が、つなぎ目の角度で 2 つに分けられる）
+    const CHORD_TOLERANCE: f64 = 0.35;
+    const SHORT_SPAN: f64 = 1.1;
+    // 初めのノットの区間で大きく曲がり、次の区間でまっすぐになる 4 次の曲線
+    let curve = <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+        4,
+        vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0,
+        ],
+        &[
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.8, -1.2, 0.0),
+            Point3D::new(-0.5, 1.0, 0.0),
+            Point3D::new(0.1, 0.3, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(3.25, -1.25, 0.0),
+            Point3D::new(5.5, -2.5, 0.0),
+            Point3D::new(7.75, -3.75, 0.0),
+            Point3D::new(10.0, -5.0, 0.0),
+        ],
+        None,
+    )
+    .unwrap();
+    let settings = CurveDiscretizationSettings {
+        short_span: SHORT_SPAN,
+        ..settings(CHORD_TOLERANCE)
+    };
+    let points = curve.discretize((0.0, 2.0), &settings).unwrap();
+    assert_within(&points, &settings, |t| curve.point_at_parameter(t).unwrap());
+}
