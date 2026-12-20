@@ -676,6 +676,9 @@ const COLLAPSE_TOLERANCE: f64 = 1.0e-6;
 /// 重みに掛ける、とても小さい数（重みどうしを掛けると、f64 で 0 になる大きさ）
 const TINY_WEIGHT_SCALE: f64 = 1.0e-200;
 
+/// とても大きい重み（`TINY_WEIGHT_SCALE` で割ると、f64 で無限大になる大きさ）
+const LARGE_WEIGHT: f64 = 1.0e110;
+
 #[test]
 fn collapsed_sides_are_found_from_the_control_points() {
     let apex = Point3D::new(0.0, 0.0, 1.0);
@@ -786,6 +789,17 @@ fn a_rational_surface_is_a_curve_only_when_its_weights_are_a_product() {
             .map(|row| row.map(|w| w * TINY_WEIGHT_SCALE)),
     );
     assert!(!tiny.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みの大きさが離れて、重みどうしの比が f64 で無限大になっても、積でなければ曲線としない
+    let (small, large) = (TINY_WEIGHT_SCALE, LARGE_WEIGHT);
+    let far_apart = with_weights([[1.0; 3], [small, large, small], [1.0; 3]]);
+    assert!(!far_apart.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 大きさが離れていても、積の重みなら曲線とする
+    let far_product = with_weights([
+        [1.0, large, 1.0],
+        [small, small * large, small],
+        [1.0, large, 1.0],
+    ]);
+    assert!(far_product.collapses_to_curve(COLLAPSE_TOLERANCE));
     let (u, v) = (0.25, 0.5);
     let along_v = mixed
         .point_at_uv(u, 0.0)

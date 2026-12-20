@@ -58,20 +58,23 @@ impl<T: Scalar> NurbsSurface3D<T> {
             }))
     }
 
-    /// 重みが、u だけの値と v だけの値の積か（どの `w[i][j] / w[i][0]` も、丸めの範囲で `w[0][j] / w[0][0]`）
+    /// 重みが、u だけの値と v だけの値の積か（どの `ln w[i][j] - ln w[i][0]` も、丸めの範囲で
+    /// `ln w[0][j] - ln w[0][0]`）
     ///
-    /// 重みどうしを掛けると、とても小さい重みや大きい重みでは値が 0 や無限大になるので、比で比べる（重みは正）。
+    /// 重みどうしの積や比は、重みの大きさが離れていると 0 や無限大になるので、対数の差で比べる（重みは正なので、
+    /// 対数はどれも有限）。
     fn weights_are_a_product(&self) -> bool {
         if self.weights.as_slice().is_none() {
             return true;
         }
-        let weight = |u: usize, v: usize| self.weights.weight(u * self.v_count + v);
+        let log = |u: usize, v: usize| self.weights.weight(u * self.v_count + v).ln();
         let rounding = T::EPSILON * T::from_f64(ROUNDING_EPSILON_FACTOR);
-        let corner = weight(0, 0);
+        let corner = log(0, 0);
         (0..self.u_count).all(|u| {
             (0..self.v_count).all(|v| {
-                let (row, first_row) = (weight(u, v) / weight(u, 0), weight(0, v) / corner);
-                (row - first_row).abs() <= rounding * row.max(first_row)
+                let logs = [log(u, v), log(u, 0), log(0, v), corner];
+                let scale = logs.iter().fold(T::ONE, |sum, value| sum + value.abs());
+                ((logs[0] - logs[1]) - (logs[2] - logs[3])).abs() <= rounding * scale
             })
         })
     }
