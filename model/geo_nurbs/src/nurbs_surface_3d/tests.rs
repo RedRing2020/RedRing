@@ -673,6 +673,9 @@ fn three_by_three(rows: [[Point3D<f64>; 3]; 3]) -> NurbsSurface3D<f64> {
 /// 1 点につぶれた辺の判定に渡す距離の許容誤差
 const COLLAPSE_TOLERANCE: f64 = 1.0e-6;
 
+/// 重みに掛ける、とても小さい数（重みどうしを掛けると、f64 で 0 になる大きさ）
+const TINY_WEIGHT_SCALE: f64 = 1.0e-200;
+
 #[test]
 fn collapsed_sides_are_found_from_the_control_points() {
     let apex = Point3D::new(0.0, 0.0, 1.0);
@@ -777,6 +780,12 @@ fn a_rational_surface_is_a_curve_only_when_its_weights_are_a_product() {
     // 重みが積でなければ、列ごとの点を v で変わる割合で混ぜるので、面積がある
     let mixed = with_weights([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]]);
     assert!(!mixed.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みをすべて同じ数倍しても曲面は変わらないので、とても小さい重みでも、曲線としない
+    let tiny = with_weights(
+        [[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]]
+            .map(|row| row.map(|w| w * TINY_WEIGHT_SCALE)),
+    );
+    assert!(!tiny.collapses_to_curve(COLLAPSE_TOLERANCE));
     let (u, v) = (0.25, 0.5);
     let along_v = mixed
         .point_at_uv(u, 0.0)

@@ -58,7 +58,9 @@ impl<T: Scalar> NurbsSurface3D<T> {
             }))
     }
 
-    /// 重みが、u だけの値と v だけの値の積か（どの `w[i][j] * w[0][0]` も、丸めの範囲で `w[i][0] * w[0][j]`）
+    /// 重みが、u だけの値と v だけの値の積か（どの `w[i][j] / w[i][0]` も、丸めの範囲で `w[0][j] / w[0][0]`）
+    ///
+    /// 重みどうしを掛けると、とても小さい重みや大きい重みでは値が 0 や無限大になるので、比で比べる（重みは正）。
     fn weights_are_a_product(&self) -> bool {
         if self.weights.as_slice().is_none() {
             return true;
@@ -68,8 +70,8 @@ impl<T: Scalar> NurbsSurface3D<T> {
         let corner = weight(0, 0);
         (0..self.u_count).all(|u| {
             (0..self.v_count).all(|v| {
-                let (product, separate) = (weight(u, v) * corner, weight(u, 0) * weight(0, v));
-                (product - separate).abs() <= rounding * product.max(separate)
+                let (row, first_row) = (weight(u, v) / weight(u, 0), weight(0, v) / corner);
+                (row - first_row).abs() <= rounding * row.max(first_row)
             })
         })
     }
