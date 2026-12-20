@@ -750,3 +750,37 @@ fn a_surface_whose_lines_all_collapse_is_a_curve() {
     ]);
     assert!(!lemon.collapses_to_curve(COLLAPSE_TOLERANCE));
 }
+
+#[test]
+fn a_rational_surface_is_a_curve_only_when_its_weights_are_a_product() {
+    // 制御点は、u を決めた列ごとに 1 点に集まる（重みがすべて 1 なら、曲面は曲線になる）
+    let rows = [
+        [Point3D::new(0.0, 0.0, 0.0); 3],
+        [Point3D::new(1.0, 0.0, 0.0); 3],
+        [Point3D::new(0.0, 1.0, 0.0); 3],
+    ];
+    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|row| row.to_vec()).collect();
+    let with_weights = |weights: [[f64; 3]; 3]| {
+        NurbsSurface3D::new(
+            2,
+            2,
+            clamped_knot_vector(2, 3),
+            clamped_knot_vector(2, 3),
+            &control_points,
+            Some(weights.iter().map(|row| row.to_vec()).collect()),
+        )
+        .unwrap()
+    };
+    // 重みが積なら、u を決めた線は、どれも 1 点につぶれる
+    let product = with_weights([[1.0, 2.0, 0.5], [3.0, 6.0, 1.5], [1.0, 2.0, 0.5]]);
+    assert!(product.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みが積でなければ、列ごとの点を v で変わる割合で混ぜるので、面積がある
+    let mixed = with_weights([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]]);
+    assert!(!mixed.collapses_to_curve(COLLAPSE_TOLERANCE));
+    let (u, v) = (0.25, 0.5);
+    let along_v = mixed
+        .point_at_uv(u, 0.0)
+        .unwrap()
+        .distance_to(mixed.point_at_uv(u, v).unwrap());
+    assert!(along_v > COLLAPSE_TOLERANCE);
+}

@@ -1,6 +1,7 @@
 //! `NurbsSurface3D` の、1 点につぶれた辺（縮退パッチ）
 
 use crate::NurbsSurface3D;
+use analysis::consts::numerical::ROUNDING_EPSILON_FACTOR;
 use geo_contracts::{NurbsSurface3DProperties, Scalar};
 use geo_core::Point3D;
 
@@ -42,16 +43,34 @@ impl<T: Scalar> NurbsSurface3D<T> {
 
     /// 1 つの向きの線（u を決めた線か、v を決めた線）が、どれも 1 点につぶれるか（曲面が曲線になり、面積がない）
     ///
-    /// u を決めた制御点の列が、どの u でも `distance_tolerance` の中に集まれば、u を決めた線は、どれも 1 点に
-    /// つぶれる（v も同じ）。
+    /// u を決めた制御点の列が、どの u でも `distance_tolerance` の中に集まり、重みが u だけの値と v だけの値の
+    /// 積（`w[i][j] = a[i] * b[j]`）なら、u を決めた線は、どれも 1 点につぶれる（v も同じ）。重みが積でなければ、
+    /// u を決めた線の上の点は、列ごとの点を v で変わる割合で混ぜた点になり、1 点につぶれない。
     #[must_use]
     pub fn collapses_to_curve(&self, distance_tolerance: T) -> bool {
-        (0..self.u_count).all(|index| {
-            self.collapsed_row(true, index, distance_tolerance)
-                .is_some()
-        }) || (0..self.v_count).all(|index| {
-            self.collapsed_row(false, index, distance_tolerance)
-                .is_some()
+        self.weights_are_a_product()
+            && ((0..self.u_count).all(|index| {
+                self.collapsed_row(true, index, distance_tolerance)
+                    .is_some()
+            }) || (0..self.v_count).all(|index| {
+                self.collapsed_row(false, index, distance_tolerance)
+                    .is_some()
+            }))
+    }
+
+    /// 重みが、u だけの値と v だけの値の積か（どの `w[i][j] * w[0][0]` も、丸めの範囲で `w[i][0] * w[0][j]`）
+    fn weights_are_a_product(&self) -> bool {
+        if self.weights.as_slice().is_none() {
+            return true;
+        }
+        let weight = |u: usize, v: usize| self.weights.weight(u * self.v_count + v);
+        let rounding = T::EPSILON * T::from_f64(ROUNDING_EPSILON_FACTOR);
+        let corner = weight(0, 0);
+        (0..self.u_count).all(|u| {
+            (0..self.v_count).all(|v| {
+                let (product, separate) = (weight(u, v) * corner, weight(u, 0) * weight(0, v));
+                (product - separate).abs() <= rounding * product.max(separate)
+            })
         })
     }
 

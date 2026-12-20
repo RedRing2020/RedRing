@@ -1133,7 +1133,11 @@ fn an_ellipse_extrusion_is_read_but_its_offset_is_unsupported() {
 }
 
 /// 3×3 の制御点（`rows[u][v]`）の、2 次・2 次の B-spline 曲面の記録
-fn three_by_three_surface(builder: &mut Builder, rows: [[[f64; 3]; 3]; 3]) -> u64 {
+fn three_by_three_surface(
+    builder: &mut Builder,
+    rows: [[[f64; 3]; 3]; 3],
+    weights: Option<[[f64; 3]; 3]>,
+) -> u64 {
     let control_points = rows
         .iter()
         .map(|row| {
@@ -1152,7 +1156,7 @@ fn three_by_three_surface(builder: &mut Builder, rows: [[[f64; 3]; 3]; 3]) -> u6
         v_multiplicities: vec![3, 3],
         u_knots: vec![0.0, 1.0],
         v_knots: vec![0.0, 1.0],
-        weights: None,
+        weights: weights.map(|weights| weights.iter().map(|row| row.to_vec()).collect()),
     }))
 }
 
@@ -1163,8 +1167,8 @@ fn b_spline_surfaces_with_collapsed_sides_are_kept_or_skipped_by_their_form() {
     let lower = [[1.0, 0.0, -1.0], [1.0, 1.0, -1.0], [0.0, 1.0, -1.0]];
     let mut builder = Builder::new();
     // つぶれた辺が 1 つの曲面と、向かい合う 2 辺の曲面は受け付ける
-    let one_side = three_by_three_surface(&mut builder, [[apex; 3], middle, lower]);
-    let opposite = three_by_three_surface(&mut builder, [[apex; 3], middle, [bottom; 3]]);
+    let one_side = three_by_three_surface(&mut builder, [[apex; 3], middle, lower], None);
+    let opposite = three_by_three_surface(&mut builder, [[apex; 3], middle, [bottom; 3]], None);
     // 隣り合う 2 辺（三角形の曲面）は扱わない
     let adjacent = three_by_three_surface(
         &mut builder,
@@ -1173,18 +1177,23 @@ fn b_spline_surfaces_with_collapsed_sides_are_kept_or_skipped_by_their_form() {
             [corner, [1.0, 0.5, 0.0], [1.0, 1.0, 0.0]],
             [corner, [2.0, 1.0, 0.0], [2.0, 2.0, 0.0]],
         ],
+        None,
     );
     // どの u の線も 1 点につぶれる（曲面が曲線になる）
-    let curve = three_by_three_surface(
+    let columns = [
+        [[0.0, 0.0, 0.0]; 3],
+        [[1.0, 0.0, 0.0]; 3],
+        [[0.0, 1.0, 0.0]; 3],
+    ];
+    let curve = three_by_three_surface(&mut builder, columns, None);
+    // 制御点は同じでも、重みが u だけの値と v だけの値の積でなければ、面積があるので受け付ける
+    let rational = three_by_three_surface(
         &mut builder,
-        [
-            [[0.0, 0.0, 0.0]; 3],
-            [[1.0, 0.0, 0.0]; 3],
-            [[2.0, 0.0, 0.0]; 3],
-        ],
+        columns,
+        Some([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]]),
     );
     let geometries = builder.convert();
-    for id in [one_side, opposite] {
+    for id in [one_side, opposite, rational] {
         let SurfaceRef::Nurbs(nurbs) = &geometries.surfaces[&id].surface else {
             panic!("a NURBS surface: {:?}", geometries.skipped);
         };
