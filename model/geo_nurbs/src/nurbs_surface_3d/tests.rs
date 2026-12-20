@@ -655,3 +655,98 @@ fn a_point_past_the_seam_is_found_without_wrapping_the_parameter() {
         .unwrap();
     assert_eq!(u, 1.0);
 }
+
+/// 3×3 の制御点（`rows[u][v]`）の、2 次・2 次の曲面
+fn three_by_three(rows: [[Point3D<f64>; 3]; 3]) -> NurbsSurface3D<f64> {
+    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|row| row.to_vec()).collect();
+    NurbsSurface3D::new(
+        2,
+        2,
+        clamped_knot_vector(2, 3),
+        clamped_knot_vector(2, 3),
+        &control_points,
+        None,
+    )
+    .unwrap()
+}
+
+/// 1 点につぶれた辺の判定に渡す距離の許容誤差
+const COLLAPSE_TOLERANCE: f64 = 1.0e-6;
+
+#[test]
+fn collapsed_sides_are_found_from_the_control_points() {
+    let apex = Point3D::new(0.0, 0.0, 1.0);
+    let bottom = Point3D::new(0.0, 0.0, -1.0);
+    let ring = |v: u8| {
+        let angle = std::f64::consts::FRAC_PI_2 * f64::from(v);
+        Point3D::new(angle.cos(), angle.sin(), 0.0)
+    };
+    let middle = [ring(0), ring(1), ring(2)];
+    // u の初めの辺だけがつぶれる（円錐のような曲面）
+    let cone = three_by_three([
+        [apex; 3],
+        middle,
+        [ring(0), ring(1), ring(2)].map(|p| p + Vector3D::new(0.0, 0.0, -1.0)),
+    ]);
+    assert_eq!(
+        cone.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UStart, apex)]
+    );
+    assert!(!cone.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 向かい合う 2 辺がつぶれる（球のような曲面）
+    let lemon = three_by_three([[apex; 3], middle, [bottom; 3]]);
+    assert_eq!(
+        lemon.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UStart, apex), (SurfaceSide::UEnd, bottom)]
+    );
+    // 隣り合う 2 辺は、共通の角の点につぶれる（三角形の曲面）
+    let corner = Point3D::new(0.0, 0.0, 0.0);
+    let triangle = three_by_three([
+        [corner; 3],
+        [
+            corner,
+            Point3D::new(1.0, 0.5, 0.0),
+            Point3D::new(1.0, 1.0, 0.0),
+        ],
+        [
+            corner,
+            Point3D::new(2.0, 1.0, 0.0),
+            Point3D::new(2.0, 2.0, 0.0),
+        ],
+    ]);
+    assert_eq!(
+        triangle.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UStart, corner), (SurfaceSide::VStart, corner)]
+    );
+    // 辺の両端の制御点が重なっても、中の制御点が離れていれば、辺は 1 点につぶれない（点と点の間で外へ出る）
+    let bulge = three_by_three([
+        [apex, Point3D::new(0.0, 0.5, 1.0), apex],
+        middle,
+        [bottom; 3],
+    ]);
+    assert_eq!(
+        bulge.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UEnd, bottom)]
+    );
+}
+
+#[test]
+fn a_surface_whose_lines_all_collapse_is_a_curve() {
+    // u を決めた制御点の列が、どれも 1 点に集まる（曲面は、u の向きの曲線になる）
+    let point = |x: f64| [Point3D::new(x, 0.0, 0.0); 3];
+    let curve = three_by_three([point(0.0), point(1.0), point(2.0)]);
+    assert!(curve.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 向かい合う 2 辺だけがつぶれる曲面は、曲線ではない
+    let apex = Point3D::new(0.0, 0.0, 1.0);
+    let bottom = Point3D::new(0.0, 0.0, -1.0);
+    let lemon = three_by_three([
+        [apex; 3],
+        [
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(1.0, 1.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        ],
+        [bottom; 3],
+    ]);
+    assert!(!lemon.collapses_to_curve(COLLAPSE_TOLERANCE));
+}

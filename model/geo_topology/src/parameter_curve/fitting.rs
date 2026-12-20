@@ -17,6 +17,7 @@ use geo_contracts::{
     NurbsCurve2DConstructor, NurbsCurve3DProperties, NurbsSurface3DEvaluation,
     NurbsSurface3DProperties, Scalar,
 };
+use geo_nurbs::SurfaceSide;
 use geo_shapes::{CurveRef, SurfaceRef};
 
 /// 小区間を 2 つに分ける深さの上限（初めの小区間 1 つが、最大で 2 の この数 乗の小区間に分かれる）
@@ -381,51 +382,24 @@ impl<T: Scalar> Side<T> {
     }
 }
 
-/// 曲面の、1 点につぶれた辺（辺の上の格子の点が、どれも辺の初めの点から既定の距離の許容誤差の中にある辺）と、
-/// その点
+/// 曲面の、1 点につぶれた辺（辺の制御点が、どれも既定の距離の許容誤差の中に集まる辺）と、その点
 fn collapsed_sides<T: Scalar>(
     surface: &TopoNurbsSurface3D<T>,
 ) -> Vec<(Side<T>, crate::Point3D<T>)> {
-    let tolerance = geo_contracts::default_distance_tolerance::<T>();
     let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
-    let (u_segments, v_segments) = (
-        grid_segments(surface.u_count()),
-        grid_segments(surface.v_count()),
-    );
-    let at = |start: T, end: T, index: usize, segments: usize| {
-        start + (end - start) * T::from_f64(index as f64 / segments as f64)
-    };
-    // 辺の上の格子の点（`uv` は、何番目の点の (u, v) か）が 1 点に集まっていれば、その点
-    let collapsed = |uv: &dyn Fn(usize) -> (T, T), segments: usize| {
-        let (u, v) = uv(0);
-        let first = surface.point_at_uv(u, v)?;
-        (1..=segments)
-            .all(|index| {
-                let (u, v) = uv(index);
-                surface
-                    .point_at_uv(u, v)
-                    .is_some_and(|on_side| on_side.distance_to(first) <= tolerance)
-            })
-            .then_some(first)
-    };
-    let mut sides = Vec::new();
-    for u in [u_start, u_end] {
-        if let Some(point) = collapsed(
-            &|index| (u, at(v_start, v_end, index, v_segments)),
-            v_segments,
-        ) {
-            sides.push((Side::U(u), point));
-        }
-    }
-    for v in [v_start, v_end] {
-        if let Some(point) = collapsed(
-            &|index| (at(u_start, u_end, index, u_segments), v),
-            u_segments,
-        ) {
-            sides.push((Side::V(v), point));
-        }
-    }
-    sides
+    surface
+        .collapsed_sides(geo_contracts::default_distance_tolerance::<T>())
+        .into_iter()
+        .map(|(side, point)| {
+            let side = match side {
+                SurfaceSide::UStart => Side::U(u_start),
+                SurfaceSide::UEnd => Side::U(u_end),
+                SurfaceSide::VStart => Side::V(v_start),
+                SurfaceSide::VEnd => Side::V(v_end),
+            };
+            (side, point)
+        })
+        .collect()
 }
 
 /// 制御点 `count` 個の向きの、初めの点を探す格子の分け方
