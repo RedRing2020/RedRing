@@ -655,3 +655,291 @@ fn a_point_past_the_seam_is_found_without_wrapping_the_parameter() {
         .unwrap();
     assert_eq!(u, 1.0);
 }
+
+/// 3×3 の制御点（`rows[u][v]`）の、2 次・2 次の曲面
+fn three_by_three(rows: [[Point3D<f64>; 3]; 3]) -> NurbsSurface3D<f64> {
+    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|row| row.to_vec()).collect();
+    NurbsSurface3D::new(
+        2,
+        2,
+        clamped_knot_vector(2, 3),
+        clamped_knot_vector(2, 3),
+        &control_points,
+        None,
+    )
+    .unwrap()
+}
+
+/// 1 点につぶれた辺の判定に渡す距離の許容誤差
+const COLLAPSE_TOLERANCE: f64 = 1.0e-6;
+
+/// 重みに掛ける、とても小さい数（重みどうしを掛けると、f64 で 0 になる大きさ）
+const TINY_WEIGHT_SCALE: f64 = 1.0e-200;
+
+/// とても大きい重み（`TINY_WEIGHT_SCALE` で割ると、f64 で無限大になる大きさ）
+const LARGE_WEIGHT: f64 = 1.0e110;
+
+#[test]
+fn collapsed_sides_are_found_from_the_control_points() {
+    let apex = Point3D::new(0.0, 0.0, 1.0);
+    let bottom = Point3D::new(0.0, 0.0, -1.0);
+    let ring = |v: u8| {
+        let angle = std::f64::consts::FRAC_PI_2 * f64::from(v);
+        Point3D::new(angle.cos(), angle.sin(), 0.0)
+    };
+    let middle = [ring(0), ring(1), ring(2)];
+    // u の初めの辺だけがつぶれる（円錐のような曲面）
+    let cone = three_by_three([
+        [apex; 3],
+        middle,
+        [ring(0), ring(1), ring(2)].map(|p| p + Vector3D::new(0.0, 0.0, -1.0)),
+    ]);
+    assert_eq!(
+        cone.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UStart, apex)]
+    );
+    assert!(!cone.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 向かい合う 2 辺がつぶれる（球のような曲面）
+    let lemon = three_by_three([[apex; 3], middle, [bottom; 3]]);
+    assert_eq!(
+        lemon.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UStart, apex), (SurfaceSide::UEnd, bottom)]
+    );
+    // 隣り合う 2 辺は、共通の角の点につぶれる（三角形の曲面）
+    let corner = Point3D::new(0.0, 0.0, 0.0);
+    let triangle = three_by_three([
+        [corner; 3],
+        [
+            corner,
+            Point3D::new(1.0, 0.5, 0.0),
+            Point3D::new(1.0, 1.0, 0.0),
+        ],
+        [
+            corner,
+            Point3D::new(2.0, 1.0, 0.0),
+            Point3D::new(2.0, 2.0, 0.0),
+        ],
+    ]);
+    assert_eq!(
+        triangle.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UStart, corner), (SurfaceSide::VStart, corner)]
+    );
+    // 辺の両端の制御点が重なっても、中の制御点が離れていれば、辺は 1 点につぶれない（点と点の間で外へ出る）
+    let bulge = three_by_three([
+        [apex, Point3D::new(0.0, 0.5, 1.0), apex],
+        middle,
+        [bottom; 3],
+    ]);
+    assert_eq!(
+        bulge.collapsed_sides(COLLAPSE_TOLERANCE),
+        vec![(SurfaceSide::UEnd, bottom)]
+    );
+}
+
+#[test]
+fn a_surface_whose_lines_all_collapse_is_a_curve() {
+    // u を決めた制御点の列が、どれも 1 点に集まる（曲面は、u の向きの曲線になる）
+    let point = |x: f64| [Point3D::new(x, 0.0, 0.0); 3];
+    let curve = three_by_three([point(0.0), point(1.0), point(2.0)]);
+    assert!(curve.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 向かい合う 2 辺だけがつぶれる曲面は、曲線ではない
+    let apex = Point3D::new(0.0, 0.0, 1.0);
+    let bottom = Point3D::new(0.0, 0.0, -1.0);
+    let lemon = three_by_three([
+        [apex; 3],
+        [
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(1.0, 1.0, 0.0),
+            Point3D::new(0.0, 1.0, 0.0),
+        ],
+        [bottom; 3],
+    ]);
+    assert!(!lemon.collapses_to_curve(COLLAPSE_TOLERANCE));
+}
+
+#[test]
+fn a_rational_surface_is_a_curve_only_when_its_weights_are_a_product() {
+    // 制御点は、u を決めた列ごとに 1 点に集まる（重みがすべて 1 なら、曲面は曲線になる）
+    let rows = [
+        [Point3D::new(0.0, 0.0, 0.0); 3],
+        [Point3D::new(1.0, 0.0, 0.0); 3],
+        [Point3D::new(0.0, 1.0, 0.0); 3],
+    ];
+    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|row| row.to_vec()).collect();
+    let with_weights = |weights: [[f64; 3]; 3]| {
+        NurbsSurface3D::new(
+            2,
+            2,
+            clamped_knot_vector(2, 3),
+            clamped_knot_vector(2, 3),
+            &control_points,
+            Some(weights.iter().map(|row| row.to_vec()).collect()),
+        )
+        .unwrap()
+    };
+    // 重みが積なら、u を決めた線は、どれも 1 点につぶれる
+    let product = with_weights([[1.0, 2.0, 0.5], [3.0, 6.0, 1.5], [1.0, 2.0, 0.5]]);
+    assert!(product.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みが積でなければ、列ごとの点を v で変わる割合で混ぜるので、面積がある
+    let mixed = with_weights([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]]);
+    assert!(!mixed.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みをすべて同じ数倍しても曲面は変わらないので、とても小さい重みでも、曲線としない
+    let tiny = with_weights(
+        [[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]]
+            .map(|row| row.map(|w| w * TINY_WEIGHT_SCALE)),
+    );
+    assert!(!tiny.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みの大きさが離れて、重みどうしの比が f64 で無限大になっても、積でなければ曲線としない
+    let (small, large) = (TINY_WEIGHT_SCALE, LARGE_WEIGHT);
+    let far_apart = with_weights([[1.0; 3], [small, large, small], [1.0; 3]]);
+    assert!(!far_apart.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 大きさが離れていても、積の重みなら曲線とする
+    let far_product = with_weights([
+        [1.0, large, 1.0],
+        [small, small * large, small],
+        [1.0, large, 1.0],
+    ]);
+    assert!(far_product.collapses_to_curve(COLLAPSE_TOLERANCE));
+    let (u, v) = (0.25, 0.5);
+    let along_v = mixed
+        .point_at_uv(u, 0.0)
+        .unwrap()
+        .distance_to(mixed.point_at_uv(u, v).unwrap());
+    assert!(along_v > COLLAPSE_TOLERANCE);
+}
+
+/// 3×3 の制御点（`rows[u]` の 3 点は同じ点）と重みの、2 次・2 次の曲面
+fn collapsed_rows_with_weights(
+    rows: [Point3D<f64>; 3],
+    weights: [[f64; 3]; 3],
+) -> NurbsSurface3D<f64> {
+    weighted_three_by_three(rows.map(|point| [point; 3]), weights)
+}
+
+/// 3×3 の制御点（`rows[u][v]`）と重みの、2 次・2 次の曲面
+fn weighted_three_by_three(
+    rows: [[Point3D<f64>; 3]; 3],
+    weights: [[f64; 3]; 3],
+) -> NurbsSurface3D<f64> {
+    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|row| row.to_vec()).collect();
+    NurbsSurface3D::new(
+        2,
+        2,
+        clamped_knot_vector(2, 3),
+        clamped_knot_vector(2, 3),
+        &control_points,
+        Some(weights.iter().map(|row| row.to_vec()).collect()),
+    )
+    .unwrap()
+}
+
+/// 遠く離れた制御点の座標（重みの積からのわずかなずれでも、線の上の点が大きく動く大きさ）
+const FAR_COORDINATE: f64 = 1.0e8;
+
+/// 重みの積からの、わずかなずれ（`FAR_COORDINATE` の離れ方では、線の上の点が距離の許容誤差より大きく動く）
+const SLIGHT_WEIGHT_OFFSET: f64 = 2.0e-12;
+
+/// 重みに掛ける 2 の負のべきの指数（対数が大きな値になり、そのまま対数を取ると差の丸めが大きくなる大きさ）
+const EXTREME_SCALE_EXPONENT: i32 = 800;
+
+#[test]
+fn a_curve_is_judged_from_how_far_the_lines_move() {
+    let mixed = [[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]];
+    // 制御点が 1 本の直線の上にあれば、重みによらず曲線とする
+    let on_a_line = collapsed_rows_with_weights(
+        [
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(2.0, 0.0, 0.0),
+        ],
+        mixed,
+    );
+    assert!(on_a_line.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 制御点がすべて同じ点でも、重みによらず曲線とする
+    let one_point = collapsed_rows_with_weights([Point3D::new(0.0, 0.0, 0.0); 3], mixed);
+    assert!(one_point.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みの積からのずれがわずかでも、列ごとの点が遠く離れていれば、線の上の点は大きく動くので、曲線としない。
+    // 重みをすべて同じ数倍しても、同じ
+    let far = [
+        Point3D::new(0.0, 0.0, 0.0),
+        Point3D::new(FAR_COORDINATE, 0.0, 0.0),
+        Point3D::new(0.0, FAR_COORDINATE, 0.0),
+    ];
+    let slight = [
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0 + SLIGHT_WEIGHT_OFFSET, 1.0],
+        [1.0, 1.0, 1.0],
+    ];
+    assert!(!collapsed_rows_with_weights(far, slight).collapses_to_curve(COLLAPSE_TOLERANCE));
+    let scaled = slight.map(|row| row.map(|w| w * TINY_WEIGHT_SCALE));
+    assert!(!collapsed_rows_with_weights(far, scaled).collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みが積なら、重みをすべてとても小さい数倍しても、曲線とする
+    let product = [[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]];
+    assert!(collapsed_rows_with_weights(far, product).collapses_to_curve(COLLAPSE_TOLERANCE));
+    let tiny_scale = 0.5_f64.powi(EXTREME_SCALE_EXPONENT);
+    let tiny_product = product.map(|row| row.map(|w| w * tiny_scale));
+    assert!(collapsed_rows_with_weights(far, tiny_product).collapses_to_curve(COLLAPSE_TOLERANCE));
+}
+
+/// 列の中の制御点の、列の初めの制御点からの離れ方の、距離の許容誤差に対する割合（許容誤差の中に収まる大きさ）
+const NEAR_TOLERANCE_RATIO: f64 = 0.999;
+
+/// 重みの積からの小さいずれ（列ごとの点を混ぜて動く幅だけなら、距離の許容誤差の中に収まる大きさ）
+const SMALL_WEIGHT_OFFSET: f64 = 1.0e-7;
+
+/// 制御点どうしの距離が f64 で無限大になる座標
+const OVERFLOWING_COORDINATE: f64 = 1.0e155;
+
+#[test]
+fn a_curve_is_judged_from_both_the_rows_and_the_mixing() {
+    let deviation =
+        Vector3D::new(2.0, -1.0, 0.0).normalize() * (NEAR_TOLERANCE_RATIO * COLLAPSE_TOLERANCE);
+    let row = |point: Point3D<f64>| [point, point - deviation, point + deviation];
+    let rows = [
+        row(Point3D::new(0.0, 0.0, 0.0)),
+        row(Point3D::new(1.0, 0.0, 0.0)),
+        row(Point3D::new(0.0, 1.0, 0.0)),
+    ];
+    // 列の中の離れ方だけなら、許容誤差の中に収まる
+    assert!(weighted_three_by_three(rows, [[1.0; 3]; 3]).collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 列の中の離れ方と、列ごとの点を混ぜて動く幅を合わせると、許容誤差を超えるので、曲線としない
+    let offset = [
+        [1.0; 3],
+        [1.0, 1.0 - SMALL_WEIGHT_OFFSET, 1.0 + SMALL_WEIGHT_OFFSET],
+        [1.0; 3],
+    ];
+    assert!(!weighted_three_by_three(rows, offset).collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 列の中の離れ方がなければ、混ぜて動く幅だけで、許容誤差の中に収まる
+    let collapsed = rows.map(|row| [row[0]; 3]);
+    assert!(weighted_three_by_three(collapsed, offset).collapses_to_curve(COLLAPSE_TOLERANCE));
+}
+
+#[test]
+fn a_surface_too_far_to_measure_is_not_a_curve() {
+    let point = |x: f64, y: f64, z: f64| {
+        Point3D::new(
+            x * OVERFLOWING_COORDINATE,
+            y * OVERFLOWING_COORDINATE,
+            z * OVERFLOWING_COORDINATE,
+        )
+    };
+    // 制御点どうしの距離が無限大でも、面積のある曲面を、直線の近くとしない
+    let surface = three_by_three([
+        [
+            point(0.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+        ],
+        [
+            point(0.0, 1.0, 0.0),
+            point(1.0, 1.0, 1.0),
+            point(2.0, 1.0, 0.0),
+        ],
+        [
+            point(0.0, 2.0, 0.0),
+            point(1.0, 2.0, 0.0),
+            point(2.0, 2.0, 0.0),
+        ],
+    ]);
+    assert!(!surface.collapses_to_curve(COLLAPSE_TOLERANCE));
+}

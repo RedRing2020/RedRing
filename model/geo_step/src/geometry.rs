@@ -24,6 +24,7 @@ use geo_contracts::{
     SphericalSurface3DConstructor, ToleranceSettings, TorusSurface3DConstructor,
 };
 use geo_core::{Direction3D, Point3D, Vector3D};
+use geo_nurbs::SurfaceSide;
 use geo_shapes::{CurveRef, ExtrusionSurface3D, SurfaceRef};
 use geo_topology::{
     TopoCircle3D, TopoConicalSurface3D, TopoCylindricalSurface3D, TopoEllipse3D,
@@ -89,9 +90,11 @@ pub enum GeometryError {
     InvalidShape,
     /// B-spline のノット・重複・重みが、制御点の数と次数に合わない
     InvalidBSpline,
-    /// 設計書 7 章の範囲の外の押し出し・回転・オフセットの面
+    /// 設計書 7 章の範囲の外の押し出し・回転・オフセットの面と、隣り合う 2 辺か 3 辺以上が 1 点につぶれた NURBS
+    /// 曲面（設計書 5.5.2）
     Unsupported,
-    /// 押し出しの面で、押し出しのベクトルが元の曲線の接線と平行になる点がある（法線が決まらない）
+    /// 押し出しの面で、押し出しのベクトルが元の曲線の接線と平行になる点がある（法線が決まらない）。NURBS 曲面
+    /// では、1 つの向きの線がどれも 1 点につぶれる（曲面が曲線になる）
     DegenerateSurface,
     /// 曲面の上の曲線・オフセットの面が、たどると自分を指している
     CyclicReference,
@@ -475,18 +478,33 @@ impl<'a> Converter<'a> {
                 }
             }
             // 1 つの向きにだけ折れずに閉じた曲面は、その向きに周期（定義域の幅）を持たせる。両方の向きに閉じた
-            // 曲面と、折れて閉じた曲面は、周期のない曲面のまま（BREP_AND_STEP_IMPORT_DESIGN.md 5.5.1）
+            // 曲面と、折れて閉じた曲面は、周期のない曲面のまま（BREP_AND_STEP_IMPORT_DESIGN.md 5.5.1）。辺が
+            // 1 点につぶれた曲面は、つぶれた辺が 1 つか、向かい合う 2 辺のものだけを受け付け、周期を持たせない
+            // （5.5.2）
             Record::BSplineSurface(record) => {
                 let surface =
                     bspline::surface(record, |id| self.raw_point(id)).map_err(bspline_error)?;
-                let closed = surface.closed_without_crease(
-                    self.tolerances.distance_tolerance,
-                    Angle::from_radians(self.tolerances.angle_tolerance),
-                );
-                let surface = match closed {
-                    (true, false) => surface.with_periods(true, false),
-                    (false, true) => surface.with_periods(false, true),
-                    _ => surface,
+                if surface.collapses_to_curve(self.tolerances.distance_tolerance) {
+                    return Err(GeometryError::DegenerateSurface);
+                }
+                let sides: Vec<SurfaceSide> = surface
+                    .collapsed_sides(self.tolerances.distance_tolerance)
+                    .into_iter()
+                    .map(|(side, _)| side)
+                    .collect();
+                let surface = match sides.as_slice() {
+                    [] => match surface.closed_without_crease(
+                        self.tolerances.distance_tolerance,
+                        Angle::from_radians(self.tolerances.angle_tolerance),
+                    ) {
+                        (true, false) => surface.with_periods(true, false),
+                        (false, true) => surface.with_periods(false, true),
+                        _ => surface,
+                    },
+                    [_]
+                    | [SurfaceSide::UStart, SurfaceSide::UEnd]
+                    | [SurfaceSide::VStart, SurfaceSide::VEnd] => surface,
+                    _ => return Err(GeometryError::Unsupported),
                 };
                 same(SurfaceRef::Nurbs(surface))
             }

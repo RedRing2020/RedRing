@@ -4,11 +4,14 @@
 //! 制御点の2次元グリッド、重み、2方向のノットベクトルを使用して自由形状曲面を表現します。
 
 mod bounds;
+mod collapse;
 mod extensions;
 mod period;
 #[cfg(test)]
 mod tests;
 mod transform;
+
+pub use collapse::SurfaceSide;
 
 use crate::basis::basis_derivatives;
 use crate::curve_evaluation::clamp_to_domain;
