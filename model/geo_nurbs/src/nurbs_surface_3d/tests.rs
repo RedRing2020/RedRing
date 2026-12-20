@@ -831,6 +831,9 @@ const FAR_COORDINATE: f64 = 1.0e8;
 /// 重みの積からの、わずかなずれ（`FAR_COORDINATE` の離れ方では、線の上の点が距離の許容誤差より大きく動く）
 const SLIGHT_WEIGHT_OFFSET: f64 = 2.0e-12;
 
+/// 重みに掛ける 2 の負のべきの指数（対数が大きな値になり、そのまま対数を取ると差の丸めが大きくなる大きさ）
+const EXTREME_SCALE_EXPONENT: i32 = 800;
+
 #[test]
 fn a_curve_is_judged_from_how_far_the_lines_move() {
     let mixed = [[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]];
@@ -862,4 +865,10 @@ fn a_curve_is_judged_from_how_far_the_lines_move() {
     assert!(!collapsed_rows_with_weights(far, slight).collapses_to_curve(COLLAPSE_TOLERANCE));
     let scaled = slight.map(|row| row.map(|w| w * TINY_WEIGHT_SCALE));
     assert!(!collapsed_rows_with_weights(far, scaled).collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みが積なら、重みをすべてとても小さい数倍しても、曲線とする
+    let product = [[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]];
+    assert!(collapsed_rows_with_weights(far, product).collapses_to_curve(COLLAPSE_TOLERANCE));
+    let tiny_scale = 0.5_f64.powi(EXTREME_SCALE_EXPONENT);
+    let tiny_product = product.map(|row| row.map(|w| w * tiny_scale));
+    assert!(collapsed_rows_with_weights(far, tiny_product).collapses_to_curve(COLLAPSE_TOLERANCE));
 }

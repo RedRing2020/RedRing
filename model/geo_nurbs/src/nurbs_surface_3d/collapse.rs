@@ -102,17 +102,29 @@ impl<T: Scalar> NurbsSurface3D<T> {
     }
 
     /// 重みの、u だけの値と v だけの値の積からのずれ（`(ln w[i][j] - ln w[i][0]) - (ln w[0][j] - ln w[0][0])` の
-    /// 絶対値の最大。重みは正なので、対数はどれも有限。非有理なら 0）
+    /// 絶対値の最大。非有理なら 0）
+    ///
+    /// 重みをすべて同じ数倍しても曲面は変わらないので、重みを初めの重み `w[0][0]` で割ってから対数を取る（そのまま
+    /// 対数を取ると、とても小さい重みや大きい重みでは対数の値が大きく、差の丸めが大きくなる）。割った値が 0 や
+    /// 無限大になるほど重みの大きさが離れていれば、ずれを無限大とする（曲線としない）。
     fn weight_spread(&self) -> T {
         if self.weights.as_slice().is_none() {
             return T::ZERO;
         }
-        let log = |u: usize, v: usize| self.weights.weight(u * self.v_count + v).ln();
-        let corner = log(0, 0);
+        let corner = self.weights.weight(0);
+        let mut logs = Vec::with_capacity(self.u_count * self.v_count);
+        for index in 0..self.u_count * self.v_count {
+            let ratio = self.weights.weight(index) / corner;
+            if !(ratio.is_finite() && ratio > T::ZERO) {
+                return T::INFINITY;
+            }
+            logs.push(ratio.ln());
+        }
+        let log = |u: usize, v: usize| logs[u * self.v_count + v];
         (0..self.u_count)
             .flat_map(|u| (0..self.v_count).map(move |v| (u, v)))
             .fold(T::ZERO, |spread, (u, v)| {
-                spread.max(((log(u, v) - log(u, 0)) - (log(0, v) - corner)).abs())
+                spread.max(((log(u, v) - log(u, 0)) - log(0, v)).abs())
             })
     }
 
