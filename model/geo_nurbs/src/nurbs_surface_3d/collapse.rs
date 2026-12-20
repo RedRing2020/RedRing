@@ -1,7 +1,6 @@
 //! `NurbsSurface3D` の、1 点につぶれた辺（縮退パッチ）
 
 use crate::NurbsSurface3D;
-use analysis::consts::numerical::ROUNDING_EPSILON_FACTOR;
 use geo_contracts::{NurbsSurface3DProperties, Scalar};
 use geo_core::Point3D;
 
@@ -41,42 +40,80 @@ impl<T: Scalar> NurbsSurface3D<T> {
         .collect()
     }
 
-    /// 1 つの向きの線（u を決めた線か、v を決めた線）が、どれも 1 点につぶれるか（曲面が曲線になり、面積がない）
+    /// 曲面が曲線になり、面積がないか
     ///
-    /// u を決めた制御点の列が、どの u でも `distance_tolerance` の中に集まり、重みが u だけの値と v だけの値の
-    /// 積（`w[i][j] = a[i] * b[j]`）なら、u を決めた線は、どれも 1 点につぶれる（v も同じ）。重みが積でなければ、
-    /// u を決めた線の上の点は、列ごとの点を v で変わる割合で混ぜた点になり、1 点につぶれない。
+    /// 次のどちらかなら、曲線とする。
+    /// - 制御点が、どれも 1 本の直線から `distance_tolerance` の中にある（曲面は制御点の凸包の中にあるので、
+    ///   重みによらず、直線の近くに収まる）
+    /// - 1 つの向きの線（u を決めた線か、v を決めた線）が、どれも `distance_tolerance` の中に収まる。u を
+    ///   決めた制御点の列が、どの u でも 1 点に集まっても、重みが u だけの値と v だけの値の積でなければ、u を
+    ///   決めた線の上の点は、列ごとの点を v で変わる割合で混ぜた点になり、動く。動く幅を、重みの積からのずれと
+    ///   列ごとの点の離れ方から見積もる（v も同じ）
     #[must_use]
     pub fn collapses_to_curve(&self, distance_tolerance: T) -> bool {
-        self.weights_are_a_product()
-            && ((0..self.u_count).all(|index| {
-                self.collapsed_row(true, index, distance_tolerance)
-                    .is_some()
-            }) || (0..self.v_count).all(|index| {
-                self.collapsed_row(false, index, distance_tolerance)
-                    .is_some()
-            }))
+        self.lies_near_a_line(distance_tolerance)
+            || self.lines_collapse(true, distance_tolerance)
+            || self.lines_collapse(false, distance_tolerance)
     }
 
-    /// 重みが、u だけの値と v だけの値の積か（どの `ln w[i][j] - ln w[i][0]` も、丸めの範囲で
-    /// `ln w[0][j] - ln w[0][0]`）
-    ///
-    /// 重みどうしの積や比は、重みの大きさが離れていると 0 や無限大になるので、対数の差で比べる（重みは正なので、
-    /// 対数はどれも有限）。
-    fn weights_are_a_product(&self) -> bool {
-        if self.weights.as_slice().is_none() {
+    /// 制御点が、どれも 1 本の直線（初めの制御点と、そこからいちばん遠い制御点を通る直線）から
+    /// `distance_tolerance` の中にあるか
+    fn lies_near_a_line(&self, distance_tolerance: T) -> bool {
+        let points: Vec<Point3D<T>> = (0..self.u_count)
+            .flat_map(|u| (0..self.v_count).filter_map(move |v| self.control_point(u, v)))
+            .collect();
+        let first = points[0];
+        let farthest = points.iter().copied().fold(first, |far, point| {
+            if point.distance_to(first) > far.distance_to(first) {
+                point
+            } else {
+                far
+            }
+        });
+        let length = farthest.distance_to(first);
+        if length <= distance_tolerance {
             return true;
         }
+        let along = farthest - first;
+        points
+            .iter()
+            .all(|&point| (point - first).cross(along).length() <= distance_tolerance * length)
+    }
+
+    /// u を決めた線（`fixed_u` が偽なら、v を決めた線）が、どれも `distance_tolerance` の中に収まるか
+    ///
+    /// 列ごとの点を `P[i]`、重みの積からのずれ（対数の差）の最大を `R` とすると、線の上の点の、列ごとの点を
+    /// 混ぜる割合は、重みが積のときの割合から、合わせて `exp(2R) - 1` までしか変わらないので、線の上の点は、
+    /// 重みが積のときの点から `(exp(2R) - 1) * max |P[i] - P[0]|` の中にあり、線の上の 2 点の間は、その 2 倍まで。
+    fn lines_collapse(&self, fixed_u: bool, distance_tolerance: T) -> bool {
+        let count = if fixed_u { self.u_count } else { self.v_count };
+        let Some(points) = (0..count)
+            .map(|index| self.collapsed_row(fixed_u, index, distance_tolerance))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let reach = points.iter().fold(T::ZERO, |reach, point| {
+            reach.max(point.distance_to(points[0]))
+        });
+        let spread = self.weight_spread();
+        let mixing = (spread + spread).exp() - T::ONE;
+        (mixing + mixing) * reach <= distance_tolerance
+    }
+
+    /// 重みの、u だけの値と v だけの値の積からのずれ（`(ln w[i][j] - ln w[i][0]) - (ln w[0][j] - ln w[0][0])` の
+    /// 絶対値の最大。重みは正なので、対数はどれも有限。非有理なら 0）
+    fn weight_spread(&self) -> T {
+        if self.weights.as_slice().is_none() {
+            return T::ZERO;
+        }
         let log = |u: usize, v: usize| self.weights.weight(u * self.v_count + v).ln();
-        let rounding = T::EPSILON * T::from_f64(ROUNDING_EPSILON_FACTOR);
         let corner = log(0, 0);
-        (0..self.u_count).all(|u| {
-            (0..self.v_count).all(|v| {
-                let logs = [log(u, v), log(u, 0), log(0, v), corner];
-                let scale = logs.iter().fold(T::ONE, |sum, value| sum + value.abs());
-                ((logs[0] - logs[1]) - (logs[2] - logs[3])).abs() <= rounding * scale
+        (0..self.u_count)
+            .flat_map(|u| (0..self.v_count).map(move |v| (u, v)))
+            .fold(T::ZERO, |spread, (u, v)| {
+                spread.max(((log(u, v) - log(u, 0)) - (log(0, v) - corner)).abs())
             })
-        })
     }
 
     /// u の番号 `index` の制御点の列（`fixed_u` が偽なら、v の番号 `index` の列）が、列の初めの制御点から

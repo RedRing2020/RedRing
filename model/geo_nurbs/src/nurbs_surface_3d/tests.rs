@@ -807,3 +807,59 @@ fn a_rational_surface_is_a_curve_only_when_its_weights_are_a_product() {
         .distance_to(mixed.point_at_uv(u, v).unwrap());
     assert!(along_v > COLLAPSE_TOLERANCE);
 }
+
+/// 3×3 の制御点（`rows[u]` の 3 点は同じ点）と重みの、2 次・2 次の曲面
+fn collapsed_rows_with_weights(
+    rows: [Point3D<f64>; 3],
+    weights: [[f64; 3]; 3],
+) -> NurbsSurface3D<f64> {
+    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|&point| vec![point; 3]).collect();
+    NurbsSurface3D::new(
+        2,
+        2,
+        clamped_knot_vector(2, 3),
+        clamped_knot_vector(2, 3),
+        &control_points,
+        Some(weights.iter().map(|row| row.to_vec()).collect()),
+    )
+    .unwrap()
+}
+
+/// 遠く離れた制御点の座標（重みの積からのわずかなずれでも、線の上の点が大きく動く大きさ）
+const FAR_COORDINATE: f64 = 1.0e8;
+
+/// 重みの積からの、わずかなずれ（`FAR_COORDINATE` の離れ方では、線の上の点が距離の許容誤差より大きく動く）
+const SLIGHT_WEIGHT_OFFSET: f64 = 2.0e-12;
+
+#[test]
+fn a_curve_is_judged_from_how_far_the_lines_move() {
+    let mixed = [[1.0, 1.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]];
+    // 制御点が 1 本の直線の上にあれば、重みによらず曲線とする
+    let on_a_line = collapsed_rows_with_weights(
+        [
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(1.0, 0.0, 0.0),
+            Point3D::new(2.0, 0.0, 0.0),
+        ],
+        mixed,
+    );
+    assert!(on_a_line.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 制御点がすべて同じ点でも、重みによらず曲線とする
+    let one_point = collapsed_rows_with_weights([Point3D::new(0.0, 0.0, 0.0); 3], mixed);
+    assert!(one_point.collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 重みの積からのずれがわずかでも、列ごとの点が遠く離れていれば、線の上の点は大きく動くので、曲線としない。
+    // 重みをすべて同じ数倍しても、同じ
+    let far = [
+        Point3D::new(0.0, 0.0, 0.0),
+        Point3D::new(FAR_COORDINATE, 0.0, 0.0),
+        Point3D::new(0.0, FAR_COORDINATE, 0.0),
+    ];
+    let slight = [
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0 + SLIGHT_WEIGHT_OFFSET, 1.0],
+        [1.0, 1.0, 1.0],
+    ];
+    assert!(!collapsed_rows_with_weights(far, slight).collapses_to_curve(COLLAPSE_TOLERANCE));
+    let scaled = slight.map(|row| row.map(|w| w * TINY_WEIGHT_SCALE));
+    assert!(!collapsed_rows_with_weights(far, scaled).collapses_to_curve(COLLAPSE_TOLERANCE));
+}
