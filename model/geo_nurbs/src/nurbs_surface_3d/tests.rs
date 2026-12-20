@@ -813,7 +813,15 @@ fn collapsed_rows_with_weights(
     rows: [Point3D<f64>; 3],
     weights: [[f64; 3]; 3],
 ) -> NurbsSurface3D<f64> {
-    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|&point| vec![point; 3]).collect();
+    weighted_three_by_three(rows.map(|point| [point; 3]), weights)
+}
+
+/// 3×3 の制御点（`rows[u][v]`）と重みの、2 次・2 次の曲面
+fn weighted_three_by_three(
+    rows: [[Point3D<f64>; 3]; 3],
+    weights: [[f64; 3]; 3],
+) -> NurbsSurface3D<f64> {
+    let control_points: Vec<Vec<Point3D<f64>>> = rows.iter().map(|row| row.to_vec()).collect();
     NurbsSurface3D::new(
         2,
         2,
@@ -871,4 +879,67 @@ fn a_curve_is_judged_from_how_far_the_lines_move() {
     let tiny_scale = 0.5_f64.powi(EXTREME_SCALE_EXPONENT);
     let tiny_product = product.map(|row| row.map(|w| w * tiny_scale));
     assert!(collapsed_rows_with_weights(far, tiny_product).collapses_to_curve(COLLAPSE_TOLERANCE));
+}
+
+/// 列の中の制御点の、列の初めの制御点からの離れ方の、距離の許容誤差に対する割合（許容誤差の中に収まる大きさ）
+const NEAR_TOLERANCE_RATIO: f64 = 0.999;
+
+/// 重みの積からの小さいずれ（列ごとの点を混ぜて動く幅だけなら、距離の許容誤差の中に収まる大きさ）
+const SMALL_WEIGHT_OFFSET: f64 = 1.0e-7;
+
+/// 制御点どうしの距離が f64 で無限大になる座標
+const OVERFLOWING_COORDINATE: f64 = 1.0e155;
+
+#[test]
+fn a_curve_is_judged_from_both_the_rows_and_the_mixing() {
+    let deviation =
+        Vector3D::new(2.0, -1.0, 0.0).normalize() * (NEAR_TOLERANCE_RATIO * COLLAPSE_TOLERANCE);
+    let row = |point: Point3D<f64>| [point, point - deviation, point + deviation];
+    let rows = [
+        row(Point3D::new(0.0, 0.0, 0.0)),
+        row(Point3D::new(1.0, 0.0, 0.0)),
+        row(Point3D::new(0.0, 1.0, 0.0)),
+    ];
+    // 列の中の離れ方だけなら、許容誤差の中に収まる
+    assert!(weighted_three_by_three(rows, [[1.0; 3]; 3]).collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 列の中の離れ方と、列ごとの点を混ぜて動く幅を合わせると、許容誤差を超えるので、曲線としない
+    let offset = [
+        [1.0; 3],
+        [1.0, 1.0 - SMALL_WEIGHT_OFFSET, 1.0 + SMALL_WEIGHT_OFFSET],
+        [1.0; 3],
+    ];
+    assert!(!weighted_three_by_three(rows, offset).collapses_to_curve(COLLAPSE_TOLERANCE));
+    // 列の中の離れ方がなければ、混ぜて動く幅だけで、許容誤差の中に収まる
+    let collapsed = rows.map(|row| [row[0]; 3]);
+    assert!(weighted_three_by_three(collapsed, offset).collapses_to_curve(COLLAPSE_TOLERANCE));
+}
+
+#[test]
+fn a_surface_too_far_to_measure_is_not_a_curve() {
+    let point = |x: f64, y: f64, z: f64| {
+        Point3D::new(
+            x * OVERFLOWING_COORDINATE,
+            y * OVERFLOWING_COORDINATE,
+            z * OVERFLOWING_COORDINATE,
+        )
+    };
+    // 制御点どうしの距離が無限大でも、面積のある曲面を、直線の近くとしない
+    let surface = three_by_three([
+        [
+            point(0.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+        ],
+        [
+            point(0.0, 1.0, 0.0),
+            point(1.0, 1.0, 1.0),
+            point(2.0, 1.0, 0.0),
+        ],
+        [
+            point(0.0, 2.0, 0.0),
+            point(1.0, 2.0, 0.0),
+            point(2.0, 2.0, 0.0),
+        ],
+    ]);
+    assert!(!surface.collapses_to_curve(COLLAPSE_TOLERANCE));
 }

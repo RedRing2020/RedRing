@@ -71,6 +71,10 @@ impl<T: Scalar> NurbsSurface3D<T> {
             }
         });
         let length = farthest.distance_to(first);
+        // 座標が大きく、距離が無限大になれば、直線からの距離を比べられないので、直線の近くとしない
+        if !length.is_finite() {
+            return false;
+        }
         if length <= distance_tolerance {
             return true;
         }
@@ -82,23 +86,28 @@ impl<T: Scalar> NurbsSurface3D<T> {
 
     /// u を決めた線（`fixed_u` が偽なら、v を決めた線）が、どれも `distance_tolerance` の中に収まるか
     ///
-    /// 列ごとの点を `P[i]`、重みの積からのずれ（対数の差）の最大を `R` とすると、線の上の点の、列ごとの点を
-    /// 混ぜる割合は、重みが積のときの割合から、合わせて `exp(2R) - 1` までしか変わらないので、線の上の点は、
-    /// 重みが積のときの点から `(exp(2R) - 1) * max |P[i] - P[0]|` の中にあり、線の上の 2 点の間は、その 2 倍まで。
+    /// 列ごとの初めの制御点を `P[i]`、列の中の制御点の `P[i]` からの離れ方の最大を `d`、重みの積からのずれ
+    /// （対数の差）の最大を `R` とする。線の上の点は、列ごとに `P[i]` を混ぜた点から `d` の中にある。混ぜる
+    /// 割合は、重みが積のときの割合（線の上で変わらない）から、合わせて `exp(2R) - 1` までしか変わらないので、
+    /// 線の上の点は、重みが積のときの割合で `P[i]` を混ぜた 1 点から `(exp(2R) - 1) * max |P[i] - P[0]| + d` の
+    /// 中にある。これが `distance_tolerance` 以下なら、線は 1 点に収まるとする。
     fn lines_collapse(&self, fixed_u: bool, distance_tolerance: T) -> bool {
         let count = if fixed_u { self.u_count } else { self.v_count };
-        let Some(points) = (0..count)
-            .map(|index| self.collapsed_row(fixed_u, index, distance_tolerance))
+        let Some(rows) = (0..count)
+            .map(|index| self.row_reach(fixed_u, index))
             .collect::<Option<Vec<_>>>()
         else {
             return false;
         };
-        let reach = points.iter().fold(T::ZERO, |reach, point| {
-            reach.max(point.distance_to(points[0]))
+        let deviation = rows
+            .iter()
+            .fold(T::ZERO, |deviation, &(_, reach)| deviation.max(reach));
+        let reach = rows.iter().fold(T::ZERO, |reach, &(point, _)| {
+            reach.max(point.distance_to(rows[0].0))
         });
         let spread = self.weight_spread();
         let mixing = (spread + spread).exp() - T::ONE;
-        (mixing + mixing) * reach <= distance_tolerance
+        mixing * reach + deviation <= distance_tolerance
     }
 
     /// 重みの、u だけの値と v だけの値の積からのずれ（`(ln w[i][j] - ln w[i][0]) - (ln w[0][j] - ln w[0][0])` の
@@ -136,6 +145,13 @@ impl<T: Scalar> NurbsSurface3D<T> {
         index: usize,
         distance_tolerance: T,
     ) -> Option<Point3D<T>> {
+        let (first, reach) = self.row_reach(fixed_u, index)?;
+        (reach <= distance_tolerance).then_some(first)
+    }
+
+    /// u の番号 `index` の制御点の列（`fixed_u` が偽なら、v の番号 `index` の列）の初めの制御点と、列の中の
+    /// 制御点の、そこからの距離の最大
+    fn row_reach(&self, fixed_u: bool, index: usize) -> Option<(Point3D<T>, T)> {
         let point = |other: usize| {
             if fixed_u {
                 self.control_point(index, other)
@@ -145,8 +161,8 @@ impl<T: Scalar> NurbsSurface3D<T> {
         };
         let count = if fixed_u { self.v_count } else { self.u_count };
         let first = point(0)?;
-        (1..count)
-            .all(|other| point(other).is_some_and(|at| at.distance_to(first) <= distance_tolerance))
-            .then_some(first)
+        (1..count).try_fold((first, T::ZERO), |(first, reach), other| {
+            point(other).map(|at| (first, reach.max(at.distance_to(first))))
+        })
     }
 }
