@@ -4,9 +4,12 @@
 //! 母曲線の点と許容誤差の中で合う）。周期的な曲面の上では、周期で折り返さず、つながった値で持つ。正確な形に
 //! ならない組と、NURBS 曲面・押し出しの面の上では、NURBS 曲線を当てはめる（設計: BREP_AND_STEP_IMPORT_DESIGN.md 5.5）。
 
+mod collapsed_loops;
 mod fitting;
 #[cfg(test)]
 mod tests;
+
+pub use collapsed_loops::{LoopUse, LoopVertex};
 
 use crate::{Point2D, TopoNurbsCurve2D, TopoNurbsCurve3D, TopoPlane3D, Vector2D};
 use geo_contracts::{
@@ -85,6 +88,47 @@ impl<T: Scalar> ParameterCurve<T> {
             Some((candidate, deviation)) if deviation <= tolerance => Some((candidate, deviation)),
             _ => fitting::fit(surface, curve, range, tolerance),
         }
+    }
+
+    /// 1 点につぶれた辺のある NURBS 曲面 `surface` の上で、母曲線 `curve` の区間 `range` の初めの点の (u, v) の
+    /// 候補（初めの点が曲面の上で `tolerance` の中にある点の (u, v) を、離れた点ごとに 1 つずつ。つぶれた辺の
+    /// ない曲面では空）
+    pub(crate) fn start_options(
+        surface: &SurfaceRef<T>,
+        curve: &CurveRef<T>,
+        range: (T, T),
+        tolerance: T,
+    ) -> Vec<Point2D<T>> {
+        fitting::start_options(surface, curve, range, tolerance)
+    }
+
+    /// 初めの点の (u, v) を `first` にして、`tolerance` を目安に当てはめたパラメータ曲線と、ずれの最大
+    /// （`with_deviation` と同じく、ずれは `tolerance` を超えることがある）
+    pub(crate) fn fitted_from(
+        surface: &SurfaceRef<T>,
+        curve: &CurveRef<T>,
+        range: (T, T),
+        tolerance: T,
+        first: Point2D<T>,
+    ) -> Option<(Self, T)> {
+        fitting::fit_from(surface, curve, range, tolerance, first)
+    }
+
+    /// 1 点につぶれた辺のある NURBS 曲面 `surface` の上の、面の向き `same_sense` の面のループ `loops` の、使用
+    /// ごとのパラメータ曲線とずれ（ループ単位で決める。設計: BREP_AND_STEP_IMPORT_DESIGN.md 5.5.2）
+    ///
+    /// 稜線の使用ごとに、稜線ごとの当てはめと、初めの点の (u, v) の候補ごとの当てはめで、使用の両端が着く頂点の
+    /// 候補を求め、ループのつなぎ目がすべてつながる組み合わせを集める。組み合わせは、(u, v) のループが自分とも
+    /// ほかのループとも交わらないこと、ループの符号付きの面積の和の符号が面の向きに合うこと、ずれが目安（稜線の
+    /// 許容誤差の半分）に収まること、ずれの目安に対する割合の最大が小さいことの順で選ぶ。ずれは目安を超えることが
+    /// ある（稜線の許容誤差を広げる処理が使う）。ほかの曲面と、空のループか、つなぎ目のつながる組み合わせのない
+    /// ループがあれば `None`。
+    pub fn collapsed_loop_curves(
+        surface: &SurfaceRef<T>,
+        same_sense: bool,
+        loops: &[Vec<LoopUse<'_, T>>],
+    ) -> Option<Vec<Vec<(Self, T)>>> {
+        collapsed_loops::collapsed_loop_curves(surface, same_sense, loops)
     }
 
     /// 曲面 `surface` の上で、母曲線 `curve` の区間 `range` を正確に表すパラメータ曲線

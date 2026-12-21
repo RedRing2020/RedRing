@@ -4,6 +4,7 @@
 //! 2 つの面は 1 本の稜線を共有し、ループは稜線の使用（どの稜線を、どちら向きに使うか）の並びで持つ。
 //! 継ぎ目の稜線は、1 つの面で 2 回使う（設計: BREP_AND_STEP_IMPORT_DESIGN.md 5 章）。
 
+mod collapsed;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -422,7 +423,6 @@ impl<T: Scalar> Brep<T> {
         loops: Vec<Vec<EdgeUse>>,
         known: impl Fn(EdgeIndex, &BrepEdge<T>) -> Option<(ParameterCurve<T>, T)>,
     ) -> Result<FaceIndex, BrepError> {
-        let mut loop_curves = Vec::with_capacity(loops.len());
         for uses in &loops {
             if uses.is_empty() {
                 return Err(BrepError::EmptyLoop);
@@ -433,8 +433,15 @@ impl<T: Scalar> Brep<T> {
             {
                 return Err(BrepError::UnknownEdge);
             }
-            loop_curves.push(self.loop_parameter_curves(&surface, same_sense, uses, &known)?);
         }
+        // 縮退パッチでは、ループ単位で決めた写し方を使う（使えなければ、ループごとに作る）
+        let loop_curves = match self.collapsed_patch_curves(&surface, same_sense, &loops) {
+            Some(loop_curves) => loop_curves,
+            None => loops
+                .iter()
+                .map(|uses| self.loop_parameter_curves(&surface, same_sense, uses, &known))
+                .collect::<Result<Vec<_>, _>>()?,
+        };
         let face = FaceIndex(self.faces.len());
         let mut loop_indices = Vec::with_capacity(loops.len());
         for (uses, parameter_curves) in loops.into_iter().zip(loop_curves) {
@@ -601,7 +608,9 @@ impl<T: Scalar> Brep<T> {
 
     /// 面 `index` を裏返す（面の外向きの法線を逆にする。ループの向きは、そのまま）
     ///
-    /// 極を通るループのパラメータ曲線は、面の向きで極の線に沿って進む向きが決まるため、作り直す。
+    /// 極を通るループのパラメータ曲線は、面の向きで極の線に沿って進む向きが決まるため、作り直す。縮退パッチ
+    /// （周期のない、1 点につぶれた辺のある NURBS 曲面）では、作り直さない（極の線がなく、写し方は面の向きによらない。
+    /// ループ単位で決め直すと、ループの回る向きと面の向きが合わなくなるので、別の写し方を選んでしまう）。
     ///
     /// # Errors
     ///
@@ -609,6 +618,10 @@ impl<T: Scalar> Brep<T> {
     pub fn reverse_face(&mut self, index: FaceIndex) -> Result<(), BrepError> {
         let face = self.faces.get(index.0).ok_or(BrepError::UnknownFace)?;
         let same_sense = !face.same_sense;
+        if collapsed::is_collapsed_patch(&face.surface) {
+            self.faces[index.0].same_sense = same_sense;
+            return Ok(());
+        }
         let curves = face
             .loops
             .iter()
@@ -630,6 +643,8 @@ impl<T: Scalar> Brep<T> {
 
     /// ループ `index` を逆にする（稜線の使用を逆の順・逆の向きにする）
     ///
+    /// 縮退パッチでは、パラメータ曲線を作り直さず、逆の順に並べる（`reverse_face` を見る）。
+    ///
     /// # Errors
     ///
     /// パラメータ曲線を作り直せないとき（ループは変えない）。
@@ -645,8 +660,11 @@ impl<T: Scalar> Brep<T> {
                 forward: !edge_use.forward,
             })
             .collect();
-        let parameter_curves =
-            self.loop_parameter_curves(&face.surface, face.same_sense, &uses, &|_, _| None)?;
+        let parameter_curves = if collapsed::is_collapsed_patch(&face.surface) {
+            face_loop.parameter_curves.iter().rev().cloned().collect()
+        } else {
+            self.loop_parameter_curves(&face.surface, face.same_sense, &uses, &|_, _| None)?
+        };
         // 稜線の使用の位置を、逆にした並びの位置にする
         // （継ぎ目の稜線は、同じループに 2 回あるため、稜線ごとに 1 回だけ直す）
         let last = uses.len() - 1;

@@ -20,7 +20,7 @@ pub use brep::{
 };
 pub use composite_curve::{CompositeCurve3D, CurveSegment3D};
 pub use geo_core::{Point2D, Point3D, Vector2D, Vector3D};
-pub use parameter_curve::ParameterCurve;
+pub use parameter_curve::{LoopUse, LoopVertex, ParameterCurve};
 pub use tolerance::TopologyToleranceSettings;
 pub use topology_validator::BrepValidationReport;
 

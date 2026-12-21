@@ -29,6 +29,8 @@ const MAX_GRID_SEGMENTS: usize = 32;
 const GRID_SEGMENTS_PER_CONTROL_POINT: usize = 2;
 /// 当てはめる曲線の次数
 const DEGREE: usize = 3;
+/// 2 つの (u, v) の候補が同じ点かを確かめる、候補を結ぶ線分の分け方
+const CANDIDATE_SEGMENTS: usize = 8;
 
 /// 曲面 `surface` の上に当てはめた、母曲線 `curve` の区間 `range` のパラメータ曲線と、ずれの最大
 ///
@@ -37,58 +39,87 @@ const DEGREE: usize = 3;
 /// （ずれは `tolerance` を超える）。曲面の点を求められない、またはずれが有限の値でなければ `None`。
 ///
 /// NURBS 曲面に 1 点につぶれた辺があり、ずれが `tolerance` を超えるときは、つぶれた辺の上の点の扱いを変えて
-/// 当てはめ直し、ずれの小さい方にする（つぶれた辺の上の点の (u, v) は、辺に沿う向きの値が決まらないため）。
+/// 当てはめ直し（つぶれた辺の上の点の (u, v) は、辺に沿う向きの値が決まらないため、前の点の値にする）、さらに
+/// 初めの点の (u, v) の候補（[`start_options`]）ごとに写し始めて当てはめ直し（つぶれた点の近くでは、辺の両側の
+/// 縁がほとんど重なり、初めの点が両側のどちらにも写るため）、ずれの最も小さいものにする。初めから扱いを変えない
+/// のは、今は収まっている稜線の写し方を変えないため。
 pub(super) fn fit<T: Scalar>(
     surface: &SurfaceRef<T>,
     curve: &CurveRef<T>,
     range: (T, T),
     tolerance: T,
 ) -> Option<(ParameterCurve<T>, T)> {
-    let mut mapper = Mapper {
-        surface,
-        curve,
-        tolerance,
+    let mapper = Mapper::new(surface, curve, tolerance);
+    let plain = Mapper {
         collapsed: Vec::new(),
+        ..Mapper::new(surface, curve, tolerance)
     };
-    let fitted = fit_with(&mapper, range);
-    if fitted
-        .as_ref()
-        .is_some_and(|(_, deviation)| *deviation <= tolerance)
+    let fitted = fit_with(&plain, range, None);
+    if mapper.collapsed.is_empty()
+        || fitted
+            .as_ref()
+            .is_some_and(|(_, deviation)| *deviation <= tolerance)
     {
         return fitted;
     }
-    let SurfaceRef::Nurbs(nurbs) = surface else {
-        return fitted;
-    };
-    mapper.collapsed = collapsed_sides(nurbs);
-    if mapper.collapsed.is_empty() {
-        return fitted;
-    }
-    match (fitted, fit_with(&mapper, range)) {
-        (Some(fitted), Some(refitted)) if refitted.1 < fitted.1 => Some(refitted),
-        (Some(fitted), _) => Some(fitted),
-        (None, refitted) => refitted,
-    }
+    let refits = std::iter::once(fit_with(&mapper, range, None));
+    fitted
+        .into_iter()
+        .chain(refits.flatten())
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// 初めの点の (u, v) を `first` にして当てはめた、区間 `range` のパラメータ曲線と、ずれの最大（`fit` を見る）
+pub(super) fn fit_from<T: Scalar>(
+    surface: &SurfaceRef<T>,
+    curve: &CurveRef<T>,
+    range: (T, T),
+    tolerance: T,
+    first: Point2D<T>,
+) -> Option<(ParameterCurve<T>, T)> {
+    fit_with(&Mapper::new(surface, curve, tolerance), range, Some(first))
+}
+
+/// NURBS 曲面の 1 点につぶれた辺のある曲面の上で、母曲線 `curve` の区間 `range` の初めの点の (u, v) の候補
+/// （つぶれた辺のない曲面では空）
+///
+/// 初めの点が曲面の上で `tolerance` の中にある点の (u, v) を、離れた点ごとに 1 つずつ（[`candidates`]）。初めの
+/// 点がつぶれた点の上にあれば、辺に沿う向きの値を、すぐ隣の点の候補ごとの値にした、辺の上の点にする。
+pub(super) fn start_options<T: Scalar>(
+    surface: &SurfaceRef<T>,
+    curve: &CurveRef<T>,
+    range: (T, T),
+    tolerance: T,
+) -> Vec<Point2D<T>> {
+    Mapper::new(surface, curve, tolerance).start_options(range)
 }
 
 /// `mapper` で点を曲面に写して当てはめた、区間 `range` のパラメータ曲線と、ずれの最大（`fit` を見る）
-fn fit_with<T: Scalar>(mapper: &Mapper<'_, T>, range: (T, T)) -> Option<(ParameterCurve<T>, T)> {
+///
+/// 初めの点の (u, v) は、`first` があればそれにし、なければ写して求める。
+fn fit_with<T: Scalar>(
+    mapper: &Mapper<'_, T>,
+    range: (T, T),
+    first: Option<Point2D<T>>,
+) -> Option<(ParameterCurve<T>, T)> {
     let (surface, curve, tolerance) = (mapper.surface, mapper.curve, mapper.tolerance);
     let breaks = initial_breaks(curve, range);
-    // 初めの点が極なら、u は極の線の上のどこでもよいので、すぐ隣の点の u にする。NURBS 曲面の 1 点につぶれた
-    // 辺の上の点も同じく、辺に沿う向きの値を、すぐ隣の点の値にする
-    let first = mapper.uv(range.0, None)?;
-    let start = curve.point_at_parameter(range.0);
-    // すぐ隣の点のパラメータ（区間の長さが 0 なら、ない）
-    let next = breaks
-        .get(1)
-        .map(|&second| range.0 + (second - breaks[0]) / T::from_f64(3.0));
-    let first = if surface.singular_v(start, tolerance).is_some() {
-        Point2D::new(mapper.uv(next?, None)?.x(), first.y())
-    } else if let Some(side) = mapper.collapsed_side(start, first) {
-        side.with_free_value_of(mapper.uv(next?, None)?)
-    } else {
-        first
+    let first = match first {
+        Some(first) => first,
+        None => {
+            // 初めの点が極なら、u は極の線の上のどこでもよいので、すぐ隣の点の u にする。NURBS 曲面の 1 点に
+            // つぶれた辺の上の点も同じく、辺に沿う向きの値を、すぐ隣の点の値にする
+            let first = mapper.uv(range.0, None)?;
+            let start = curve.point_at_parameter(range.0);
+            let next = next_parameter(&breaks, range);
+            if surface.singular_v(start, tolerance).is_some() {
+                Point2D::new(mapper.uv(next?, None)?.x(), first.y())
+            } else if let Some(side) = mapper.collapsed_side(start, first) {
+                side.with_free_value_of(mapper.uv(next?, None)?)
+            } else {
+                first
+            }
+        }
     };
 
     let mut knots = vec![range.0; DEGREE + 1];
@@ -123,6 +154,14 @@ fn fit_with<T: Scalar>(mapper: &Mapper<'_, T>, range: (T, T)) -> Option<(Paramet
         <TopoNurbsCurve2D<T> as NurbsCurve2DConstructor<T>>::new(DEGREE, knots, &points, None)
             .ok()?;
     Some((ParameterCurve::Nurbs(curve), deviation))
+}
+
+/// 区間 `range` の初めの点のすぐ隣の点のパラメータ（初めの小区間の境 `breaks` の、初めの小区間の 1/3 の点。
+/// 区間の長さが 0 なら、ない）
+fn next_parameter<T: Scalar>(breaks: &[T], range: (T, T)) -> Option<T> {
+    breaks
+        .get(1)
+        .map(|&second| range.0 + (second - breaks[0]) / T::from_f64(3.0))
 }
 
 /// 中の 3 点のずれがこれを超える小区間を 2 つに分ける値（写した点のずれ `residual` が `tolerance` 以下なら
@@ -163,11 +202,53 @@ struct Mapper<'a, T: Scalar> {
     surface: &'a SurfaceRef<T>,
     curve: &'a CurveRef<T>,
     tolerance: T,
-    /// NURBS 曲面の、1 点につぶれた辺と、その点（空なら、つぶれた辺の上の点を、ほかの点と同じく扱う）
+    /// NURBS 曲面の、1 点につぶれた辺と、その点（ほかの曲面では空）
     collapsed: Vec<(Side<T>, crate::Point3D<T>)>,
 }
 
-impl<T: Scalar> Mapper<'_, T> {
+impl<'a, T: Scalar> Mapper<'a, T> {
+    /// 曲面 `surface` の上に、母曲線 `curve` の点を、`tolerance` を目安に写す
+    fn new(surface: &'a SurfaceRef<T>, curve: &'a CurveRef<T>, tolerance: T) -> Self {
+        let collapsed = match surface {
+            SurfaceRef::Nurbs(nurbs) => collapsed_sides(nurbs),
+            _ => Vec::new(),
+        };
+        Self {
+            surface,
+            curve,
+            tolerance,
+            collapsed,
+        }
+    }
+
+    /// 区間 `range` の初めの点の (u, v) の候補（`start_options` を見る）
+    fn start_options(&self, range: (T, T)) -> Vec<Point2D<T>> {
+        let SurfaceRef::Nurbs(nurbs) = self.surface else {
+            return Vec::new();
+        };
+        if self.collapsed.is_empty() {
+            return Vec::new();
+        }
+        let start = self.curve.point_at_parameter(range.0);
+        let near = geo_contracts::default_distance_tolerance::<T>();
+        match self
+            .collapsed
+            .iter()
+            .find(|(_, at)| at.distance_to(start) <= near)
+        {
+            Some(&(side, _)) => {
+                let Some(next) = next_parameter(&initial_breaks(self.curve, range), range) else {
+                    return Vec::new();
+                };
+                candidates(nurbs, self.curve.point_at_parameter(next), self.tolerance)
+                    .into_iter()
+                    .map(|candidate| side.with_free_value_of(candidate))
+                    .collect()
+            }
+            None => candidates(nurbs, start, self.tolerance),
+        }
+    }
+
     /// 母曲線のパラメータ `t` の点の (u, v)（`previous` は、母曲線に沿って前の点の (u, v)）
     ///
     /// 閉じた式で (u, v) の求まる曲面では、点の (u, v) を、周期の分だけ動かして前の点に近づける。極の点の u
@@ -329,6 +410,102 @@ fn bezier<T: Scalar>(control: &[Point2D<T>; 4], fraction: f64) -> Point2D<T> {
             (x + point.x() * weight, y + point.y() * weight)
         });
     Point2D::new(x, y)
+}
+
+/// 曲面 `surface` の上で、点 `point` から `tolerance` の中にある点の (u, v) を、離れた点ごとに 1 つずつ（近い順）
+///
+/// 曲面の上の格子の点のうち、隣の格子の点より `point` に遠くない点から詰め、`tolerance` の中に入ったものを候補に
+/// する。2 つの候補を結ぶ (u, v) の線分の上で、曲面が `point` から両端より離れなければ（[`same_place`]）、
+/// 同じ点として、近い方だけを残す（つぶれた辺の上の点は 1 つにまとまり、つぶれた点の近くでほとんど重なる辺の
+/// 両側の縁は、縁の間の曲面が `tolerance` の中に収まるほど細くても、別の候補になる）。
+pub(super) fn candidates<T: Scalar>(
+    surface: &TopoNurbsSurface3D<T>,
+    point: crate::Point3D<T>,
+    tolerance: T,
+) -> Vec<Point2D<T>> {
+    let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
+    let (u_segments, v_segments) = (
+        grid_segments(surface.u_count()),
+        grid_segments(surface.v_count()),
+    );
+    let grid_u = |i: usize| u_start + (u_end - u_start) * T::from_f64(i as f64 / u_segments as f64);
+    let grid_v = |j: usize| v_start + (v_end - v_start) * T::from_f64(j as f64 / v_segments as f64);
+    let mut distances = Vec::with_capacity((u_segments + 1) * (v_segments + 1));
+    for i in 0..=u_segments {
+        for j in 0..=v_segments {
+            distances.push(
+                surface
+                    .point_at_uv(grid_u(i), grid_v(j))
+                    .map_or(T::INFINITY, |at| at.distance_to(point)),
+            );
+        }
+    }
+    let distance = |i: usize, j: usize| distances[i * (v_segments + 1) + j];
+    // つぶれた辺の上の格子の点は、どれも同じ点に写るので、既定の距離の許容誤差より近い隣は、近いとみなさない
+    let closer = geo_contracts::default_distance_tolerance::<T>();
+    let mut found: Vec<(T, Point2D<T>)> = Vec::new();
+    for i in 0..=u_segments {
+        for j in 0..=v_segments {
+            let here = distance(i, j);
+            let neighbors = (i.saturating_sub(1)..=(i + 1).min(u_segments))
+                .flat_map(|a| (j.saturating_sub(1)..=(j + 1).min(v_segments)).map(move |b| (a, b)));
+            if !here.is_finite()
+                || neighbors
+                    .into_iter()
+                    .any(|(a, b)| distance(a, b) < here - closer)
+            {
+                continue;
+            }
+            let Some((u, v)) =
+                surface.parameter_for_point_from(point, (grid_u(i), grid_v(j)), tolerance)
+            else {
+                continue;
+            };
+            let Some(at) = surface.point_at_uv(u, v) else {
+                continue;
+            };
+            let gap = at.distance_to(point);
+            if gap <= tolerance {
+                found.push((gap, Point2D::new(u, v)));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut kept: Vec<Point2D<T>> = Vec::new();
+    for (_, uv) in found {
+        if !kept
+            .iter()
+            .any(|&other| same_place(surface, other, uv, point, tolerance))
+        {
+            kept.push(uv);
+        }
+    }
+    kept
+}
+
+/// (u, v) の `a` と `b` が、曲面 `surface` の上で点 `point` の同じ写りか（両端が `point` から `tolerance` の中に
+/// あり、両端を結ぶ (u, v) の線分を `CANDIDATE_SEGMENTS` に分けた点が、`point` から両端の遠い方より、既定の距離の
+/// 許容誤差を超えて離れない）
+pub(super) fn same_place<T: Scalar>(
+    surface: &TopoNurbsSurface3D<T>,
+    a: Point2D<T>,
+    b: Point2D<T>,
+    point: crate::Point3D<T>,
+    tolerance: T,
+) -> bool {
+    let gap = |uv: Point2D<T>| {
+        surface
+            .point_at_uv(uv.x(), uv.y())
+            .map_or(T::INFINITY, |at| at.distance_to(point))
+    };
+    let (gap_a, gap_b) = (gap(a), gap(b));
+    if !(gap_a <= tolerance && gap_b <= tolerance) {
+        return false;
+    }
+    let limit = gap_a.max(gap_b) + geo_contracts::default_distance_tolerance::<T>();
+    (1..CANDIDATE_SEGMENTS).all(|index| {
+        gap(a + (b - a) * T::from_f64(index as f64 / CANDIDATE_SEGMENTS as f64)) <= limit
+    })
 }
 
 /// 曲面の上の格子の点のうち、点 `point` に最も近いものの (u, v)
