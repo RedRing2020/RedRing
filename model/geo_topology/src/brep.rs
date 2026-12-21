@@ -4,6 +4,7 @@
 //! 2 つの面は 1 本の稜線を共有し、ループは稜線の使用（どの稜線を、どちら向きに使うか）の並びで持つ。
 //! 継ぎ目の稜線は、1 つの面で 2 回使う（設計: BREP_AND_STEP_IMPORT_DESIGN.md 5 章）。
 
+mod collapsed;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -422,7 +423,6 @@ impl<T: Scalar> Brep<T> {
         loops: Vec<Vec<EdgeUse>>,
         known: impl Fn(EdgeIndex, &BrepEdge<T>) -> Option<(ParameterCurve<T>, T)>,
     ) -> Result<FaceIndex, BrepError> {
-        let mut loop_curves = Vec::with_capacity(loops.len());
         for uses in &loops {
             if uses.is_empty() {
                 return Err(BrepError::EmptyLoop);
@@ -433,8 +433,24 @@ impl<T: Scalar> Brep<T> {
             {
                 return Err(BrepError::UnknownEdge);
             }
-            loop_curves.push(self.loop_parameter_curves(&surface, same_sense, uses, &known)?);
         }
+        // 縮退パッチでは、ループ単位で決めた写し方を、つなぎ目が (u, v) でつながるときだけ使う（使えなければ、
+        // ループごとに作る）
+        let collapsed = self
+            .collapsed_patch_curves(&surface, same_sense, &loops)
+            .filter(|loop_curves| {
+                loops.iter().zip(loop_curves).all(|(uses, curves)| {
+                    self.check_parameter_curve_joints(&surface, uses, curves)
+                        .is_ok()
+                })
+            });
+        let loop_curves = match collapsed {
+            Some(loop_curves) => loop_curves,
+            None => loops
+                .iter()
+                .map(|uses| self.loop_parameter_curves(&surface, same_sense, uses, &known))
+                .collect::<Result<Vec<_>, _>>()?,
+        };
         let face = FaceIndex(self.faces.len());
         let mut loop_indices = Vec::with_capacity(loops.len());
         for (uses, parameter_curves) in loops.into_iter().zip(loop_curves) {

@@ -1640,3 +1640,126 @@ fn building_stops_when_the_progress_closure_breaks() {
         assert_eq!(reports, stop_at);
     }
 }
+
+/// 縮退パッチの試験の、つぶれた点の近くの頂点の u（辺の両側の縁は 2 (1 - u)^2 しか離れない）
+const NEAR_TIP: f64 = 0.99;
+/// 縮退パッチの試験の稜線の許容誤差の上限（つぶれた点の近くの頂点と、v = 0 の縁の離れ 2 (1 - u)^2 = 2e-4 の
+/// 2 倍まで。反対の側に当てはめると、縁の間のふくらみ (1 - u)(1 + u) ≒ 0.02 のずれになる）
+const MAX_TIP_EDGE_TOLERANCE: f64 = 4.0e-4 + 1.0e-9;
+/// 縮退パッチの試験の、表現の文脈の許容誤差（稜線と頂点の初めの許容誤差。小さすぎると当てはめが細かくなり、
+/// 試験が遅くなる）
+const TIP_UNCERTAINTY: f64 = 1.0e-4;
+/// (u, v) が、辺の側（v が 0 か 1）にあるとみなす離れ
+const SIDE_TOLERANCE: f64 = 1.0e-2;
+
+/// 3 つの点の 2 次の Bezier 曲線の記録
+fn quadratic_curve(builder: &mut Builder, points: [[f64; 3]; 3]) -> u64 {
+    let control_points = points.iter().map(|&point| builder.point(point)).collect();
+    builder.geometry(Geometry::BSplineCurve(crate::record::BSplineCurve {
+        degree: 2,
+        control_points,
+        closed: Some(false),
+        multiplicities: vec![3, 3],
+        knots: vec![0.0, 1.0],
+        weights: None,
+    }))
+}
+
+/// u = 1 の辺が点 (2, 0, 0) につぶれ、つぶれた点の近くで v = 0 と v = 1 の縁 (2u, ∓(1 - u)^2, 0) が
+/// ほとんど重なる 2 次の曲面の面
+///
+/// ループは v = 0 の縁を下ってつぶれた点で折り返し、v = 1 の縁を上るので、v = 0 の縁の上にある、つぶれた点の
+/// 近くの頂点は 2 回出てくる。v = 1 の縁を上る稜線の曲線は、その頂点から始まり（縁から 2 (1 - u)^2 だけ
+/// 離れる）、曲線の初めの点だけからは、v = 0 の縁の側に写る。
+fn thin_tip_face() -> (Builder, u64) {
+    let mut builder = Builder::new();
+    let rows = [
+        [[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+        [[1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+        [[2.0, 0.0, 0.0]; 3],
+    ];
+    let control_points = rows
+        .iter()
+        .map(|row| row.iter().map(|&point| builder.point(point)).collect())
+        .collect();
+    let surface = builder.geometry(Geometry::BSplineSurface(crate::record::BSplineSurface {
+        u_degree: 2,
+        v_degree: 2,
+        control_points,
+        u_closed: Some(false),
+        v_closed: Some(false),
+        u_multiplicities: vec![3, 3],
+        v_multiplicities: vec![3, 3],
+        u_knots: vec![0.0, 1.0],
+        v_knots: vec![0.0, 1.0],
+        weights: None,
+    }));
+    let tip = [2.0, 0.0, 0.0];
+    let start_side = quadratic_curve(&mut builder, [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], tip]);
+    let end_side = quadratic_curve(&mut builder, [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], tip]);
+    // v = 1 の縁の、角からつぶれた点の近くまでの部分を、近くの頂点から角への向きにし、初めの点を頂点に移す
+    let near_point = [2.0 * NEAR_TIP, -(1.0 - NEAR_TIP).powi(2), 0.0];
+    let up_end_side = quadratic_curve(
+        &mut builder,
+        [near_point, [NEAR_TIP, 1.0 - NEAR_TIP, 0.0], [0.0, 1.0, 0.0]],
+    );
+    let far_side = quadratic_curve(
+        &mut builder,
+        [[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+    );
+    let start_corner = builder.vertex([0.0, -1.0, 0.0]);
+    let end_corner = builder.vertex([0.0, 1.0, 0.0]);
+    let near = builder.vertex(near_point);
+    let tip_vertex = builder.vertex(tip);
+    let along_start = builder.edge(start_corner, near, start_side, true);
+    let start_to_tip = builder.edge(near, tip_vertex, start_side, true);
+    let along_end = builder.edge(near, end_corner, up_end_side, true);
+    let end_to_tip = builder.edge(near, tip_vertex, end_side, true);
+    let across = builder.edge(start_corner, end_corner, far_side, true);
+    let bound = builder.bound(
+        &[
+            (along_start, true),
+            (start_to_tip, true),
+            (end_to_tip, false),
+            (along_end, true),
+            (across, false),
+        ],
+        true,
+    );
+    let face = builder.face(vec![bound], surface, true);
+    builder.open_shell(vec![face]);
+    set_uncertainty(&mut builder, TIP_UNCERTAINTY);
+    (builder, face)
+}
+
+#[test]
+fn a_vertex_near_the_tip_of_a_degenerate_patch_is_placed_on_each_side_of_its_loop() {
+    let (builder, face) = thin_tip_face();
+
+    let topologies = builder.build();
+    assert!(topologies.skipped.is_empty(), "{:?}", topologies.skipped);
+    let built = &topologies.items[0];
+    let brep = &built.brep;
+    let face_loop = brep.face_loop(brep.face(built.faces[&face]).loops()[0]);
+    let side_of = |position: usize, at_start: bool| {
+        let edge_use = face_loop.uses()[position];
+        let (t0, t1) = brep.edge(edge_use.edge).parameter_range();
+        let (start, end) = if edge_use.forward { (t0, t1) } else { (t1, t0) };
+        face_loop.parameter_curves()[position]
+            .point_at(if at_start { start } else { end })
+            .unwrap()
+            .y()
+    };
+    // v = 0 の縁から来て、つぶれた点へ向かう 1 回目は v = 0 の側
+    assert!(side_of(0, false).abs() < SIDE_TOLERANCE);
+    assert!(side_of(1, true).abs() < SIDE_TOLERANCE);
+    // つぶれた点から戻り、v = 1 の縁を上る 2 回目は v = 1 の側
+    assert!((side_of(2, false) - 1.0).abs() < SIDE_TOLERANCE);
+    assert!((side_of(3, true) - 1.0).abs() < SIDE_TOLERANCE);
+    // 稜線は、ループのつながりで決めた側のずれで広げる（反対の側に当てはめたずれでは広げない）
+    for edge_use in face_loop.uses() {
+        let tolerance = brep.edge(edge_use.edge).tolerance();
+        assert!(tolerance <= MAX_TIP_EDGE_TOLERANCE, "{tolerance}");
+    }
+    assert_within_half_tolerances(brep);
+}

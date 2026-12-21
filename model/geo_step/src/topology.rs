@@ -23,9 +23,9 @@ use geo_contracts::{
 use geo_core::{Direction3D, Point3D, Vector3D};
 use geo_shapes::{CurveRef, SurfaceRef};
 use geo_topology::{
-    Brep, BrepError, EdgeIndex, EdgeUse, FaceIndex, ParameterCurve, ShellIndex, SolidIndex,
-    TopoEllipse3D, TopoInfiniteLine3D, TopoNurbsCurve3D, TopoPlane3D, TopoSphericalSurface3D,
-    TopologyToleranceSettings, VertexIndex,
+    Brep, BrepError, EdgeIndex, EdgeUse, FaceIndex, LoopUse, LoopVertex, ParameterCurve,
+    ShellIndex, SolidIndex, TopoEllipse3D, TopoInfiniteLine3D, TopoNurbsCurve3D, TopoPlane3D,
+    TopoSphericalSurface3D, TopologyToleranceSettings, VertexIndex,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::TAU;
@@ -677,6 +677,9 @@ struct VertexGroup {
     index: Option<VertexIndex>,
 }
 
+/// 面のループごとの稜線の使用（ファイルの稜線と、稜線の形の向きに使うか）
+type LoopEdges = Vec<Vec<(u64, bool)>>;
+
 /// ファイルの稜線から、面のループが使う回数と、初めに使う面（ファイルの番号）
 type EdgeUses = BTreeMap<u64, (usize, u64)>;
 
@@ -1282,6 +1285,9 @@ impl<'a> ItemBuilder<'a> {
         let Some(surface) = &face.surface else {
             return;
         };
+        if self.fit_collapsed_patch_edges(face, surface) {
+            return;
+        }
         let mut widened = Vec::new();
         for &referenced in &face.edges {
             let edge = self
@@ -1336,6 +1342,194 @@ impl<'a> ItemBuilder<'a> {
                 shape.tolerance = shape.tolerance.max(tolerance);
             }
         }
+    }
+
+    /// 1 点につぶれた辺のある NURBS 曲面の面 `face` の稜線の許容誤差を、ループ単位で決めたパラメータ曲線のずれに
+    /// 合わせて広げる（設計 5.5.2。扱ったか。ほかの曲面の面と、ループを組めない面は扱わない）
+    ///
+    /// つぶれた点の近くでは、稜線の初めの点が辺の両側の縁のどちらにも写り、稜線ごとに当てはめたずれは、ループの
+    /// つながりで決まる側のずれと違うことがある。面を足す処理と同じく、ループのつながりで側を決め（
+    /// `ParameterCurve::collapsed_loop_curves`）、決めた写し方のずれが目安（稜線の許容誤差の半分）を超える稜線を、
+    /// ずれの倍率まで広げ、広げた許容誤差で決め直す（`MAX_REFITS` 回まで）。上限を超える稜線があれば、どの稜線も
+    /// 広げず、面を外す理由を残す。
+    fn fit_collapsed_patch_edges(
+        &mut self,
+        face: &PreparedFace,
+        surface: &SurfaceRef<f64>,
+    ) -> bool {
+        let SurfaceRef::Nurbs(nurbs) = surface else {
+            return false;
+        };
+        if nurbs
+            .collapsed_sides(geo_contracts::default_distance_tolerance::<f64>())
+            .is_empty()
+        {
+            return false;
+        }
+        let Some((loops, same_sense)) = self.face_loop_edges(face.id) else {
+            return false;
+        };
+        let mut tolerances: BTreeMap<u64, f64> = BTreeMap::new();
+        for &(edge, _) in loops.iter().flatten() {
+            let Some(Ok(shape)) = self.shapes.get(&edge) else {
+                return false;
+            };
+            tolerances.insert(edge, shape.tolerance);
+        }
+        let mut settled = None;
+        for refit in 0..=MAX_REFITS {
+            let loop_uses: Option<Vec<Vec<LoopUse<'_, f64>>>> = loops
+                .iter()
+                .map(|uses| {
+                    uses.iter()
+                        .map(|&(edge, forward)| {
+                            self.loop_use(edge, forward, *tolerances.get(&edge)?)
+                        })
+                        .collect()
+                })
+                .collect();
+            let Some(loop_uses) = loop_uses else {
+                return false;
+            };
+            let Some(chosen) =
+                ParameterCurve::collapsed_loop_curves(surface, same_sense, &loop_uses)
+            else {
+                return false;
+            };
+            let mut widened = false;
+            let mut exceeded = None;
+            for (&(edge, _), (_, deviation)) in loops.iter().flatten().zip(chosen.iter().flatten())
+            {
+                let Some(tolerance) = tolerances.get_mut(&edge) else {
+                    continue;
+                };
+                if *deviation > *tolerance / 2.0 {
+                    *tolerance = deviation * self.factor;
+                    widened = true;
+                    if *tolerance > self.limit {
+                        exceeded.get_or_insert((edge, *deviation));
+                    }
+                }
+            }
+            if let Some((edge, deviation)) = exceeded {
+                self.face_failures.insert(
+                    face.id,
+                    Failure::new(edge, TopologyError::ToleranceExceeded { deviation }),
+                );
+                return true;
+            }
+            if !widened {
+                settled = Some(chosen);
+                break;
+            }
+            if refit == MAX_REFITS {
+                break;
+            }
+        }
+        for (&edge, &tolerance) in &tolerances {
+            if let Some(Ok(shape)) = self.shapes.get_mut(&edge) {
+                shape.tolerance = shape.tolerance.max(tolerance);
+            }
+        }
+        // 決めた写し方を、面を足す処理に渡す（面を足す処理がループ単位の写し方を使えず、ループごとに作るときも、
+        // 広げた許容誤差に合う、ここで決めた写し方を使う。1 つの面で 2 回使う稜線は、使用ごとに写し方が違うので
+        // 渡さない）
+        if let Some(chosen) = settled {
+            let mut counts: BTreeMap<u64, usize> = BTreeMap::new();
+            for &(edge, _) in loops.iter().flatten() {
+                *counts.entry(edge).or_default() += 1;
+            }
+            for (&(edge, _), chosen) in loops.iter().flatten().zip(chosen.into_iter().flatten()) {
+                let (Some(1), Some(Ok(shape))) = (counts.get(&edge), self.shapes.get(&edge)) else {
+                    continue;
+                };
+                let key = curve_key(face.id, edge, shape.range, shape.tolerance / 2.0);
+                self.cache.curves.insert(key, Some(chosen));
+            }
+        }
+        true
+    }
+
+    /// 面 `face` のループの稜線の使用（まとめた稜線は、まとめ先の稜線。稜線の形の向きに使うか）と、面の向き
+    /// （面の記録の向きで、面を足すときと同じ決め方。頂点だけのループは除く。稜線のループでないループがあるか、
+    /// 面の型の曲面がなければ `None`）
+    fn face_loop_edges(&self, face: u64) -> Option<(LoopEdges, bool)> {
+        let Ok(Topology::Face {
+            bounds,
+            surface,
+            same_sense,
+        }) = self.topology(face)
+        else {
+            return None;
+        };
+        // シェルが面を逆に使っても、ループと面の向きがそろって逆になり、ループ単位で選ぶ写し方は変わらないので、
+        // 面の記録の向きで決める
+        let typed = self.geometries.surfaces.get(&(*surface)?)?;
+        let file_sense = same_sense.unwrap_or(true);
+        let same_sense = match typed.sense {
+            Sense::Same => file_sense,
+            Sense::Reversed => !file_sense,
+            Sense::PerFace { .. } => return None,
+        };
+        let mut loops = Vec::with_capacity(bounds.len());
+        for &bound in bounds {
+            let Ok(Topology::FaceBound { orientation, .. }) = self.topology(bound) else {
+                return None;
+            };
+            let edges = self.bound_edges(bound);
+            if edges.is_empty() {
+                if self.is_vertex_loop(bound) {
+                    continue;
+                }
+                return None;
+            }
+            let mut uses: Vec<(u64, bool)> = edges
+                .into_iter()
+                .map(|(edge, flag)| {
+                    let (into, along) = match self.merged_edges.get(&edge) {
+                        Some(&(into, along)) => (into, along),
+                        None => (edge, self.shapes.get(&edge)?.as_ref().ok()?.along),
+                    };
+                    Some((into, along != flag))
+                })
+                .collect::<Option<_>>()?;
+            if *orientation == Some(false) {
+                uses.reverse();
+                for edge_use in &mut uses {
+                    edge_use.1 = !edge_use.1;
+                }
+            }
+            loops.push(uses);
+        }
+        Some((loops, same_sense))
+    }
+
+    /// 稜線 `edge` の形を、向き `forward` に、許容誤差 `tolerance` で使うループの使用（形が作れなければ `None`）
+    fn loop_use(&self, edge: u64, forward: bool, tolerance: f64) -> Option<LoopUse<'_, f64>> {
+        let shape = self.shapes.get(&edge)?.as_ref().ok()?;
+        let vertex = |file_vertex: u64| {
+            let group = self.vertex_groups.get(&file_vertex)?;
+            let group_vertex = self.groups.get(*group)?;
+            Some(LoopVertex {
+                key: *group as u64,
+                point: group_vertex.point,
+                tolerance: group_vertex.tolerance,
+            })
+        };
+        let (first, last) = (vertex(shape.first)?, vertex(shape.last)?);
+        let (start, end) = if forward {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        Some(LoopUse {
+            curve: &shape.curve,
+            range: shape.range,
+            forward,
+            tolerance,
+            start,
+            end,
+        })
     }
 
     /// 表現の要素 `item` の B-rep と、外した要素・作れなかった面（面が 1 つもできなければ、B-rep はない）
