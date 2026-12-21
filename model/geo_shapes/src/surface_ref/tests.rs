@@ -88,3 +88,56 @@ fn the_poles_are_the_singular_lines() {
     assert_eq!(surfaces()[3].poles().len(), 2);
     assert_eq!(surfaces()[2].poles().len(), 1);
 }
+
+/// 縮退点の試験の、点が縮退点にあるとみなす距離
+const DEGENERATE_POINT_TOLERANCE: f64 = 1.0e-9;
+
+/// 2 次の NURBS 曲面 (u, u v, 0)（u・v の定義域は 0〜1。u = 0 の辺が原点の 1 点に縮退する）。`transposed` なら、
+/// u と v を入れ替えた曲面 (v, u v, 0)（v = 0 の辺が縮退する）
+fn fan_surface(transposed: bool) -> SurfaceRef<f64> {
+    use geo_contracts::NurbsSurface3DConstructor;
+    let control_points: Vec<Vec<_>> = (0..2)
+        .map(|row| {
+            (0..2)
+                .map(|column| {
+                    let (i, j) = if transposed {
+                        (column, row)
+                    } else {
+                        (row, column)
+                    };
+                    Point3D::new(i as f64, (i * j) as f64, 0.0)
+                })
+                .collect()
+        })
+        .collect();
+    let knots = vec![0.0, 0.0, 1.0, 1.0];
+    SurfaceRef::Nurbs(
+        NurbsSurface3D::new(1, 1, knots.clone(), knots, &control_points, None).unwrap(),
+    )
+}
+
+#[test]
+fn nurbs_sides_degenerating_to_points_are_poles_along_the_side() {
+    let origin = Point3D::new(0.0, 0.0, 0.0);
+    let off = Point3D::new(0.5, 0.25, 0.0);
+    // u = 0 の辺が縮退する（V 方向の縮退点）
+    let surface = fan_surface(false);
+    assert_eq!(surface.u_poles(), vec![0.0]);
+    assert!(surface.poles().is_empty());
+    assert_eq!(
+        surface.singular_u(origin, DEGENERATE_POINT_TOLERANCE),
+        Some(0.0)
+    );
+    assert_eq!(surface.singular_u(off, DEGENERATE_POINT_TOLERANCE), None);
+    assert_eq!(surface.singular_v(origin, DEGENERATE_POINT_TOLERANCE), None);
+    // v = 0 の辺が縮退する（U 方向の縮退点）
+    let surface = fan_surface(true);
+    assert_eq!(surface.poles(), vec![0.0]);
+    assert!(surface.u_poles().is_empty());
+    assert_eq!(
+        surface.singular_v(origin, DEGENERATE_POINT_TOLERANCE),
+        Some(0.0)
+    );
+    assert_eq!(surface.singular_v(off, DEGENERATE_POINT_TOLERANCE), None);
+    assert_eq!(surface.singular_u(origin, DEGENERATE_POINT_TOLERANCE), None);
+}

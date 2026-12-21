@@ -296,7 +296,7 @@ fn a_nurbs_extrusion_fits_its_boundary_with_unbounded_v() {
     assert!(ParameterCurve::new(&surface, &off_surface, range, tolerance).is_none());
 }
 
-/// 円錐の一部を表す 3 次の NURBS 曲面（u = 0 の辺が頂点の 1 点につぶれ、u = 1 で半径 20 の 4 分の 1 の円に近い線。
+/// 円錐の一部を表す 3 次の NURBS 曲面（u = 0 の辺が頂点の 1 点に縮退し、u = 1 で半径 20 の 4 分の 1 の円に近い線。
 /// u の向きの線はまっすぐ）を、原点から離れた所に置いたもの
 fn surface_with_a_collapsed_side() -> TopoNurbsSurface3D<f64> {
     let apex = Point3D::new(1164.0, 1122.0, -460.0);
@@ -355,4 +355,62 @@ fn an_empty_range_from_a_collapsed_side_is_not_fitted() {
         TopoNurbsCurve3D::new(1, vec![0.0, 0.0, 1.0, 1.0], &[apex, end], None).unwrap(),
     );
     assert!(fit(&surface, &line, (0.0, 0.0), TOLERANCE).is_none());
+}
+
+/// 縮退点のまわりに広く開いた NURBS 曲面（u の向きに 1 次、v の向きに 2 次。u = 0 の辺が `apex` の 1 点に縮退する
+/// V 方向の縮退点で、u の向きの線は `apex` から出るまっすぐな線。v = 0 と v = 1 の線の向きは 90° より大きく開く）
+fn wide_fan_surface(apex: Point3D<f64>) -> TopoNurbsSurface3D<f64> {
+    let rim = [(20.0, 0.0), (0.0, 40.0), (-20.0, 0.0)];
+    let control_points: Vec<Vec<Point3D<f64>>> = (0..2)
+        .map(|i| {
+            let ratio = i as f64;
+            rim.iter()
+                .map(|&(x, y)| apex + Vector3D::new(ratio * x, ratio * y, ratio * 10.0))
+                .collect()
+        })
+        .collect();
+    <TopoNurbsSurface3D<f64> as NurbsSurface3DConstructor<f64>>::new(
+        1,
+        2,
+        vec![0.0, 0.0, 1.0, 1.0],
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &control_points,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_curve_from_a_degenerate_point_is_fitted_from_any_value_along_the_side() {
+    // 当てはめの許容誤差（稜線の許容誤差の程度）
+    const TOLERANCE: f64 = 1.0e-3;
+    let apex = Point3D::new(1164.0, 1122.0, -460.0);
+    let nurbs = wide_fan_surface(apex);
+    let surface = SurfaceRef::Nurbs(nurbs.clone());
+    // 縮退点から v = 1 の線の向きへ出るまっすぐな線。初めの点を、縮退点の辺の上の、線から遠い向きの v（v = 0 の線は、
+    // v = 1 の線と 90° より大きく開く）にしても、辺の上に張り付かずに線をたどる（初めの小区間は、初めの点の v から
+    // 線の v へ移るので、そこだけ線から離れうる）
+    let end = nurbs.point_at_uv(1.0, 1.0).unwrap();
+    let line = CurveRef::Nurbs(
+        TopoNurbsCurve3D::new(1, vec![0.0, 0.0, 1.0, 1.0], &[apex, end], None).unwrap(),
+    );
+    for first_v in [0.0, 0.5, 1.0] {
+        let (fitted, _) = fit_from(
+            &surface,
+            &line,
+            (0.0, 1.0),
+            TOLERANCE,
+            Point2D::new(0.0, first_v),
+        )
+        .expect("the line should be fitted");
+        for t in [0.25, 0.5, 0.75, 1.0] {
+            let uv = fitted.point_at(t).unwrap();
+            let on_surface = nurbs.point_at_uv(uv.x(), uv.y()).unwrap();
+            let distance = on_surface.distance_to(line.point_at_parameter(t));
+            assert!(
+                distance <= TOLERANCE,
+                "t = {t} from v = {first_v}: {distance}"
+            );
+        }
+    }
 }

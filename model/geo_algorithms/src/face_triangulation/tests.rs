@@ -495,6 +495,73 @@ fn a_spherical_lune_through_both_poles_splits_the_pole_lines() {
     }
 }
 
+/// [`Sphere`] の u と v を入れ替えた曲面（u が緯度、v が経度。極は u が一定の線で、極の線としては渡さない。周期は
+/// 持たせない）
+struct TransposedSphere {
+    sphere: Sphere,
+}
+
+impl TriangulationSurface for TransposedSphere {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        self.sphere.point_at(v, u)
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        self.sphere.normal_at(v, u).map(|normal| -normal)
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        let (u, v) = self.sphere.steps(chord_tolerance, max_angle);
+        (v, u)
+    }
+}
+
+impl TestSurface for TransposedSphere {
+    fn distance(&self, point: Point3D<f64>) -> f64 {
+        self.sphere.distance(point)
+    }
+    fn normal(&self, point: Point3D<f64>) -> Vector3D<f64> {
+        -self.sphere.normal(point)
+    }
+}
+
+#[test]
+fn a_spherical_lune_through_poles_where_u_is_constant_is_triangulated_without_swapping() {
+    let sphere = TransposedSphere {
+        sphere: Sphere { radius: 10.0 },
+    };
+    let tolerance = 0.05;
+    let (south, north) = (0, 1);
+    // v = 0 の経線を上り、北極（u = π/2）で v = width へ移り、v = width の経線を下り、南極で v = 0 へ戻る。u が一定
+    // の極の線は、u と v を入れ替えず、両端が同じ頂点の境界の辺のまま分ける（その辺に接して 3 次元でつぶれる
+    // 三角形は除かれ、経線の境界の 2 点と極を結ぶ、曲面に垂直に立つ三角形も残さない）
+    for width in [2.0, 3.0, 4.0, 5.0] {
+        for divisions in [40, 60] {
+            let meridian = |v: f64, from: f64, to: f64| {
+                line((from, v), (to, v), divisions)
+                    .skip(1)
+                    .collect::<Vec<_>>()
+            };
+            let pole = |vertex: usize, u: f64, v: f64| LoopPoint {
+                vertex,
+                uv: Point2D::new(u, v),
+                point: unplaced(),
+            };
+            let mut loop_points = vec![pole(south, -FRAC_PI_2, 0.0)];
+            loop_points.extend(ring(10, meridian(0.0, -FRAC_PI_2, FRAC_PI_2)));
+            loop_points.push(pole(north, FRAC_PI_2, 0.0));
+            loop_points.push(pole(north, FRAC_PI_2, width));
+            loop_points.extend(ring(1000, meridian(width, FRAC_PI_2, -FRAC_PI_2)));
+            loop_points.push(pole(south, -FRAC_PI_2, width));
+            triangulate(&[loop_points], &sphere, tolerance);
+        }
+    }
+}
+
 #[test]
 fn a_whole_sphere_and_a_whole_torus_are_closed() {
     let sphere = Sphere { radius: 10.0 };

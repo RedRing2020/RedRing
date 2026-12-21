@@ -1166,7 +1166,7 @@ fn b_spline_surfaces_with_collapsed_sides_are_kept_or_skipped_by_their_form() {
     let middle = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
     let lower = [[1.0, 0.0, -1.0], [1.0, 1.0, -1.0], [0.0, 1.0, -1.0]];
     let mut builder = Builder::new();
-    // つぶれた辺が 1 つの曲面と、向かい合う 2 辺の曲面は受け付ける
+    // 縮退点の辺が 1 つの曲面と、向かい合う 2 辺の曲面は受け付ける
     let one_side = three_by_three_surface(&mut builder, [[apex; 3], middle, lower], None);
     let opposite = three_by_three_surface(&mut builder, [[apex; 3], middle, [bottom; 3]], None);
     // 隣り合う 2 辺（三角形の曲面）は扱わない
@@ -1179,7 +1179,7 @@ fn b_spline_surfaces_with_collapsed_sides_are_kept_or_skipped_by_their_form() {
         ],
         None,
     );
-    // どの u の線も 1 点につぶれる（曲面が曲線になる）
+    // どの u の線も 1 点に縮退する（曲面が曲線になる）
     let columns = [
         [[0.0, 0.0, 0.0]; 3],
         [[1.0, 0.0, 0.0]; 3],

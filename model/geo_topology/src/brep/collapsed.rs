@@ -8,7 +8,7 @@ use crate::{LoopUse, LoopVertex, ParameterCurve};
 use geo_contracts::Scalar;
 use geo_shapes::SurfaceRef;
 
-/// 曲面 `surface` が、縮退パッチ（周期のない、1 点につぶれた辺のある NURBS 曲面）か
+/// 曲面 `surface` が、縮退パッチ（周期のない、1 点に縮退する辺のある NURBS 曲面）か
 pub(super) fn is_collapsed_patch<T: Scalar>(surface: &SurfaceRef<T>) -> bool {
     let SurfaceRef::Nurbs(nurbs) = surface else {
         return false;
@@ -20,7 +20,7 @@ pub(super) fn is_collapsed_patch<T: Scalar>(surface: &SurfaceRef<T>) -> bool {
 }
 
 impl<T: Scalar> Brep<T> {
-    /// 1 点につぶれた辺のある NURBS 曲面の上のループ `loops` の、使用ごとのパラメータ曲線（ループ単位で決める）
+    /// 1 点に縮退する辺のある NURBS 曲面の上のループ `loops` の、使用ごとのパラメータ曲線（ループ単位で決める）
     ///
     /// ほかの曲面では `None`（ループごとに、今までどおり作る）。つなぎ目がすべてつながる組み合わせのないループが
     /// あるか、選んだ組み合わせのずれが目安（稜線の許容誤差の半分）を超えるか、つなぎ目が (u, v) でつながらない

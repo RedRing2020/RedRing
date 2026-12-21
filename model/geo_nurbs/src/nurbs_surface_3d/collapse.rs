@@ -1,4 +1,4 @@
-//! `NurbsSurface3D` の、1 点につぶれた辺（縮退パッチ）
+//! `NurbsSurface3D` の、1 点に縮退する辺（縮退パッチ）
 
 use crate::NurbsSurface3D;
 use geo_contracts::{NurbsSurface3DProperties, Scalar};
@@ -18,11 +18,11 @@ pub enum SurfaceSide {
 }
 
 impl<T: Scalar> NurbsSurface3D<T> {
-    /// 1 点につぶれた辺と、つぶれた点（u の初め・終わり、v の初め・終わりの順）
+    /// 1 点に縮退する辺と、縮退点（u の初め・終わり、v の初め・終わりの順）
     ///
     /// 辺の制御点（ノットベクトルの両端を固定しているので、辺の曲線の制御点は、制御点の端の行か端の列）が、
-    /// どれも辺の初めの制御点から `distance_tolerance` の中にある辺を、つぶれた辺とする。重みは正なので、辺の
-    /// 曲線は制御点の凸包の中にあり、点と点の間でも外へ出ない。つぶれた点は、辺の初めの制御点（曲面の角の点）。
+    /// どれも辺の初めの制御点から `distance_tolerance` の中にある辺を、1 点に縮退する辺とする。重みは正なので、辺の
+    /// 曲線は制御点の凸包の中にあり、点と点の間でも外へ出ない。縮退点は、辺の初めの制御点（曲面の角の点）。
     #[must_use]
     pub fn collapsed_sides(&self, distance_tolerance: T) -> Vec<(SurfaceSide, Point3D<T>)> {
         let (u_last, v_last) = (self.u_count - 1, self.v_count - 1);

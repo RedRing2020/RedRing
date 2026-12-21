@@ -1641,9 +1641,9 @@ fn building_stops_when_the_progress_closure_breaks() {
     }
 }
 
-/// 縮退パッチの試験の、つぶれた点の近くの頂点の u（辺の両側の縁は 2 (1 - u)^2 しか離れない）
+/// 縮退パッチの試験の、縮退点の近くの頂点の u（辺の両側の縁は 2 (1 - u)^2 しか離れない）
 const NEAR_TIP: f64 = 0.99;
-/// 縮退パッチの試験の稜線の許容誤差の上限（つぶれた点の近くの頂点と、v = 0 の縁の離れ 2 (1 - u)^2 = 2e-4 の
+/// 縮退パッチの試験の稜線の許容誤差の上限（縮退点の近くの頂点と、v = 0 の縁の離れ 2 (1 - u)^2 = 2e-4 の
 /// 2 倍まで。反対の側に当てはめると、縁の間のふくらみ (1 - u)(1 + u) ≒ 0.02 のずれになる）
 const MAX_TIP_EDGE_TOLERANCE: f64 = 4.0e-4 + 1.0e-9;
 /// 縮退パッチの試験の、表現の文脈の許容誤差（稜線と頂点の初めの許容誤差。小さすぎると当てはめが細かくなり、
@@ -1665,10 +1665,10 @@ fn quadratic_curve(builder: &mut Builder, points: [[f64; 3]; 3]) -> u64 {
     }))
 }
 
-/// u = 1 の辺が点 (2, 0, 0) につぶれ、つぶれた点の近くで v = 0 と v = 1 の縁 (2u, ∓(1 - u)^2, 0) が
+/// u = 1 の辺が点 (2, 0, 0) に縮退し、縮退点の近くで v = 0 と v = 1 の縁 (2u, ∓(1 - u)^2, 0) が
 /// ほとんど重なる 2 次の曲面の面
 ///
-/// ループは v = 0 の縁を下ってつぶれた点で折り返し、v = 1 の縁を上るので、v = 0 の縁の上にある、つぶれた点の
+/// ループは v = 0 の縁を下って縮退点で折り返し、v = 1 の縁を上るので、v = 0 の縁の上にある、縮退点の
 /// 近くの頂点は 2 回出てくる。v = 1 の縁を上る稜線の曲線は、その頂点から始まり（縁から 2 (1 - u)^2 だけ
 /// 離れる）、曲線の初めの点だけからは、v = 0 の縁の側に写る。
 fn thin_tip_face() -> (Builder, u64) {
@@ -1697,7 +1697,7 @@ fn thin_tip_face() -> (Builder, u64) {
     let tip = [2.0, 0.0, 0.0];
     let start_side = quadratic_curve(&mut builder, [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], tip]);
     let end_side = quadratic_curve(&mut builder, [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], tip]);
-    // v = 1 の縁の、角からつぶれた点の近くまでの部分を、近くの頂点から角への向きにし、初めの点を頂点に移す
+    // v = 1 の縁の、角から縮退点の近くまでの部分を、近くの頂点から角への向きにし、初めの点を頂点に移す
     let near_point = [2.0 * NEAR_TIP, -(1.0 - NEAR_TIP).powi(2), 0.0];
     let up_end_side = quadratic_curve(
         &mut builder,
@@ -1750,10 +1750,10 @@ fn a_vertex_near_the_tip_of_a_degenerate_patch_is_placed_on_each_side_of_its_loo
             .unwrap()
             .y()
     };
-    // v = 0 の縁から来て、つぶれた点へ向かう 1 回目は v = 0 の側
+    // v = 0 の縁から来て、縮退点へ向かう 1 回目は v = 0 の側
     assert!(side_of(0, false).abs() < SIDE_TOLERANCE);
     assert!(side_of(1, true).abs() < SIDE_TOLERANCE);
-    // つぶれた点から戻り、v = 1 の縁を上る 2 回目は v = 1 の側
+    // 縮退点から戻り、v = 1 の縁を上る 2 回目は v = 1 の側
     assert!((side_of(2, false) - 1.0).abs() < SIDE_TOLERANCE);
     assert!((side_of(3, true) - 1.0).abs() < SIDE_TOLERANCE);
     // 稜線は、ループのつながりで決めた側のずれで広げる（反対の側に当てはめたずれでは広げない）

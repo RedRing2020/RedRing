@@ -4,13 +4,13 @@
 
 use crate::{
     ConicalSurface3D, CylindricalSurface3D, ExtrusionSurface3D, NurbsSurface3D, Plane3D,
-    SphericalSurface3D, TorusSurface3D,
+    SphericalSurface3D, SurfaceSide, TorusSurface3D,
 };
 use geo_contracts::{
     ConicalSurface3DEvaluation, ConicalSurface3DProperties, CylindricalSurface3DEvaluation,
-    CylindricalSurface3DProperties, NurbsSurface3DEvaluation, Plane3DProperties, Scalar,
-    SphericalSurface3DEvaluation, SphericalSurface3DProperties, TorusSurface3DEvaluation,
-    TorusSurface3DProperties,
+    CylindricalSurface3DProperties, NurbsSurface3DEvaluation, NurbsSurface3DProperties,
+    Plane3DProperties, Scalar, SphericalSurface3DEvaluation, SphericalSurface3DProperties,
+    TorusSurface3DEvaluation, TorusSurface3DProperties,
 };
 use geo_core::{Point3D, Vector3D};
 
@@ -69,9 +69,16 @@ impl<T: Scalar> SurfaceRef<T> {
         }
     }
 
-    /// u によらず 1 点になる v（球の 2 つの極・円錐の頂点・管が軸と交わるトーラスの軸の上の 2 点。小さい順）
+    /// u によらず 1 点になる v（球の 2 つの極・円錐の頂点・管が軸と交わるトーラスの軸の上の 2 点・NURBS 曲面の
+    /// U 方向の縮退点（v が定義域の端の辺が 1 点に縮退し、u を動かしても点が動かない）。小さい順）
     pub fn poles(&self) -> Vec<T> {
         match self {
+            Self::Nurbs(surface) => {
+                let (_, (v_start, v_end)) = surface.parameter_domain();
+                nurbs_degenerate_points(surface, SurfaceSide::VStart, SurfaceSide::VEnd)
+                    .map(|(at_start, _)| if at_start { v_start } else { v_end })
+                    .collect()
+            }
             Self::Sphere(_) => vec![-T::PI / T::from_f64(2.0), T::PI / T::from_f64(2.0)],
             Self::Cone(surface) => {
                 vec![(surface.apex() - surface.center()).dot(surface.axis().as_vector())]
@@ -110,10 +117,16 @@ impl<T: Scalar> SurfaceRef<T> {
         Some(direction.as_vector())
     }
 
-    /// 点 `point` が、u によらず 1 点になる v の線（球の極・円錐の頂点・管が軸と交わるトーラスの軸の上の点）に
-    /// あれば、その v
+    /// 点 `point` が、u によらず 1 点になる v の線（球の極・円錐の頂点・管が軸と交わるトーラスの軸の上の点・
+    /// NURBS 曲面の U 方向の縮退点）にあれば、その v
     pub fn singular_v(&self, point: Point3D<T>, tolerance: T) -> Option<T> {
         match self {
+            Self::Nurbs(surface) => {
+                let (_, (v_start, v_end)) = surface.parameter_domain();
+                nurbs_degenerate_points(surface, SurfaceSide::VStart, SurfaceSide::VEnd)
+                    .find(|(_, degenerate)| point.distance_to(*degenerate) <= tolerance)
+                    .map(|(at_start, _)| if at_start { v_start } else { v_end })
+            }
             Self::Sphere(surface) => {
                 let pole = surface.axis().as_vector() * surface.radius();
                 if point.distance_to(surface.center() + pole) <= tolerance {
@@ -140,6 +153,33 @@ impl<T: Scalar> SurfaceRef<T> {
                 } else {
                     None
                 }
+            }
+            _ => None,
+        }
+    }
+
+    /// v によらず 1 点になる u（NURBS 曲面の V 方向の縮退点（u が定義域の端の辺が 1 点に縮退し、v を動かしても点が
+    /// 動かない）。小さい順）
+    pub fn u_poles(&self) -> Vec<T> {
+        match self {
+            Self::Nurbs(surface) => {
+                let ((u_start, u_end), _) = surface.parameter_domain();
+                nurbs_degenerate_points(surface, SurfaceSide::UStart, SurfaceSide::UEnd)
+                    .map(|(at_start, _)| if at_start { u_start } else { u_end })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// 点 `point` が、v によらず 1 点になる u の線（NURBS 曲面の V 方向の縮退点）にあれば、その u
+    pub fn singular_u(&self, point: Point3D<T>, tolerance: T) -> Option<T> {
+        match self {
+            Self::Nurbs(surface) => {
+                let ((u_start, u_end), _) = surface.parameter_domain();
+                nurbs_degenerate_points(surface, SurfaceSide::UStart, SurfaceSide::UEnd)
+                    .find(|(_, degenerate)| point.distance_to(*degenerate) <= tolerance)
+                    .map(|(at_start, _)| if at_start { u_start } else { u_end })
             }
             _ => None,
         }
@@ -213,6 +253,21 @@ impl<T: Scalar> SurfaceRef<T> {
             Self::Nurbs(_) | Self::Extrusion(_) => None,
         }
     }
+}
+
+/// NURBS 曲面の辺 `start`・`end`（向かい合う 2 辺）のうち、1 点に縮退する辺（`start` の辺か）と縮退点（`start` の
+/// 辺から）
+fn nurbs_degenerate_points<T: Scalar>(
+    surface: &NurbsSurface3D<T>,
+    start: SurfaceSide,
+    end: SurfaceSide,
+) -> impl Iterator<Item = (bool, Point3D<T>)> {
+    surface
+        .collapsed_sides(geo_contracts::default_distance_tolerance::<T>())
+        .into_iter()
+        .filter_map(move |(side, point)| {
+            (side == start || side == end).then_some((side == start, point))
+        })
 }
 
 /// 管が軸と交わるトーラス（大半径が小半径より小さい）の極の v（R + r cos v = 0 の正の v）。ほかは `None`

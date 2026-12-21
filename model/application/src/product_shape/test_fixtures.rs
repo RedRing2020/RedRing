@@ -573,6 +573,120 @@ pub(crate) fn bump_brep() -> Brep<f64> {
     solid.finish()
 }
 
+/// 縮退パッチの試験の B-rep の、3 次の NURBS 曲面（u・v のノットは 0 と 1 を 4 つずつ）。制御点 (i, j) の x は
+/// 10 i / 3、y は `y(i, j)`、z は内側の 4 点（i・j が 1 か 2）が `BUMP_HEIGHT`、ほかは 0（z は
+/// 9 h u (1 − u) v (1 − v)）。`transposed` なら、u と v を入れ替える（制御点 (i, j) を u の向きの j 番目・v の向きの
+/// i 番目に置く。曲面の法線は逆の向き）
+fn degenerate_bump_surface(
+    y: impl Fn(usize, usize) -> f64,
+    transposed: bool,
+) -> geo_shapes::SurfaceRef<f64> {
+    use geo_contracts::NurbsSurface3DConstructor;
+    let control_points: Vec<Vec<_>> = (0..4)
+        .map(|row| {
+            (0..4)
+                .map(|column| {
+                    let (i, j) = if transposed {
+                        (column, row)
+                    } else {
+                        (row, column)
+                    };
+                    let inner = (1..3).contains(&i) && (1..3).contains(&j);
+                    geo_topology::Point3D::new(
+                        10.0 * i as f64 / 3.0,
+                        y(i, j),
+                        if inner { BUMP_HEIGHT } else { 0.0 },
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    geo_shapes::SurfaceRef::Nurbs(
+        geo_topology::TopoNurbsSurface3D::new(3, 3, knots.clone(), knots, &control_points, None)
+            .unwrap(),
+    )
+}
+
+/// 試験の B-rep: 頂点 (0, 0, 0)・(10, 0, 0)・(10, 10, 0) の三角形（z = 0）を底にし、上を、u = 0 の辺が (0, 0, 0)
+/// の 1 点に縮退する（V 方向の縮退点）3 次の NURBS 曲面の山で閉じた立体。曲面は
+/// (10 u, 10 u v, 9 h u (1 − u) v (1 − v))（h は `BUMP_HEIGHT`）で、縁は z = 0 の直線になる（体積 12.5 h）。曲面の
+/// 面のループは、縮退点で v = 1 の辺から v = 0 の辺へ移る。`transposed` なら、曲面の u と v を入れ替える（v = 0 の辺が
+/// U 方向の縮退点になる）
+pub(crate) fn degenerate_fan_brep(transposed: bool) -> Brep<f64> {
+    let mut solid = Solid::new(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]]);
+    solid.plane_face(&[0, 2, 1], Vec::new());
+    // y = 10 u v は、u と v の 1 次の式の積なので、制御点の y は、u・v の向きの 1 次の式の制御点の積
+    let surface = degenerate_bump_surface(
+        |i, j| 10.0 * (i as f64 / 3.0) * (j as f64 / 3.0),
+        transposed,
+    );
+    let outer = vec![solid.line(0, 1), solid.line(1, 2), solid.line(2, 0)];
+    let face = solid
+        .brep
+        .add_face(surface, !transposed, vec![outer])
+        .unwrap();
+    solid.faces.push(face);
+    solid.finish()
+}
+
+/// 試験の B-rep: 上を、u = 0 と u = 1 の向かい合う 2 辺が (0, 0, 0) と (10, 0, 0) の 1 点に縮退する（V 方向の縮退点）
+/// 3 次の NURBS 曲面の山、下を z = 0 の平面で閉じた、レンズ形の立体。曲面は
+/// (10 u, 20 u (1 − u) (2 v − 1), 9 h u (1 − u) v (1 − v))（h は `BUMP_HEIGHT`）で、縁は z = 0 の 3 次の曲線の 2 本の
+/// 稜線（v = 0 と v = 1 の辺）になる（体積 20 h）。曲面の面のループは、2 つの縮退点で辺を移る。`transposed` なら、
+/// 曲面の u と v を入れ替える（v = 0 と v = 1 の辺が U 方向の縮退点になる）
+pub(crate) fn degenerate_lens_brep(transposed: bool) -> Brep<f64> {
+    use geo_contracts::NurbsCurve3DConstructor;
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let ends = [0.0, 10.0].map(|x| {
+        brep.add_vertex(geo_topology::Point3D::new(x, 0.0, 0.0), 0.0)
+            .unwrap()
+    });
+    // 20 u (1 − u) の 3 次の Bernstein の係数と、2 v − 1 の係数（制御点の y は、その積）
+    let width = [0.0, 20.0 / 3.0, 20.0 / 3.0, 0.0];
+    let side = [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0];
+    let surface = degenerate_bump_surface(|i, j| width[i] * side[j], transposed);
+    // v = 0（y が負の側）と v = 1（y が正の側）の辺の曲線。どちらも (0, 0, 0) から (10, 0, 0) へ
+    let [lower, upper] = [side[0], side[3]].map(|sign| {
+        let points: Vec<_> = (0..4)
+            .map(|i| geo_topology::Point3D::new(10.0 * i as f64 / 3.0, width[i] * sign, 0.0))
+            .collect();
+        let curve = geo_topology::TopoNurbsCurve3D::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            &points,
+            None,
+        )
+        .unwrap();
+        brep.add_edge(
+            ends[0],
+            ends[1],
+            geo_shapes::CurveRef::Nurbs(curve),
+            (0.0, 1.0),
+            0.0,
+        )
+        .unwrap()
+    });
+    let faces = vec![
+        brep.add_face(
+            surface,
+            !transposed,
+            vec![vec![edge_use(lower, true), edge_use(upper, false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            horizontal_plane(0.0, false),
+            true,
+            vec![vec![edge_use(upper, true), edge_use(lower, false)]],
+        )
+        .unwrap(),
+    ];
+    let shell = brep.add_shell(faces).unwrap();
+    brep.add_solid(vec![shell]).unwrap();
+    assert!(brep.is_shell_closed(shell));
+    brep
+}
+
 /// 試験の B-rep の押し出しの面の、押し出しのベクトル（斜めに押し出し、長さを 1 にしない）
 pub(crate) const EXTRUSION: [f64; 3] = [1.0, 0.0, 5.0];
 

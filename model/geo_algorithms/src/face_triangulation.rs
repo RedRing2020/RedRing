@@ -45,7 +45,8 @@ pub trait TriangulationSurface {
     /// u・v の周期（周期のない方向は `None`）
     fn periods(&self) -> (Option<f64>, Option<f64>);
 
-    /// u によらず 1 点になる v（球の極・円錐の頂点）。小さい側と大きい側（ない側は `None`）
+    /// u によらず 1 点になる v（球の極・円錐の頂点・NURBS 曲面の U 方向の縮退点）。小さい側と大きい側（ない側は
+    /// `None`）
     fn poles(&self) -> (Option<f64>, Option<f64>);
 
     /// 許容弦誤差 `chord_tolerance` と角度の上限 `max_angle` から決まる u・v の刻み（刻みで点を足さない方向は
