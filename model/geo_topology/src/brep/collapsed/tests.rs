@@ -1,4 +1,4 @@
-use super::super::{Brep, EdgeUse};
+use super::super::{Brep, EdgeUse, FaceIndex};
 use crate::{Point3D, TopoNurbsCurve3D, TopoNurbsSurface3D, TopologyToleranceSettings};
 use geo_contracts::{NurbsCurve3DConstructor, NurbsSurface3DConstructor};
 use geo_shapes::{CurveRef, SurfaceRef};
@@ -55,8 +55,20 @@ fn quadratic(points: [Point3D<f64>; 3]) -> CurveRef<f64> {
     )
 }
 
-#[test]
-fn a_vertex_near_the_tip_is_placed_on_the_side_its_loop_comes_from() {
+/// 面 `face` の初めのループの使用 `position` の、初めか終わりの点の v
+fn side_of(brep: &Brep<f64>, face: FaceIndex, position: usize, at_start: bool) -> f64 {
+    let face_loop = brep.face_loop(brep.face(face).loops()[0]);
+    let edge_use = face_loop.uses()[position];
+    let (t0, t1) = brep.edge(edge_use.edge).parameter_range();
+    let (start, end) = if edge_use.forward { (t0, t1) } else { (t1, t0) };
+    face_loop.parameter_curves()[position]
+        .point_at(if at_start { start } else { end })
+        .unwrap()
+        .y()
+}
+
+/// v = 0 の縁を下ってつぶれた点で折り返し、v = 1 の縁を上るループ（つぶれた点の近くの頂点が 2 回出てくる）の面
+fn thin_tip_face() -> (Brep<f64>, FaceIndex) {
     let surface = thin_tip_surface();
     let tip = Point3D::new(2.0, 0.0, 0.0);
     let start_side = quadratic([
@@ -114,24 +126,48 @@ fn a_vertex_near_the_tip_is_placed_on_the_side_its_loop_comes_from() {
             forward: false,
         },
     ];
-    // ループは、v = 0 の縁を下ってつぶれた点で折り返し、v = 1 の縁を上るので、近くの頂点は 2 回出てくる
     let face = brep
         .add_face(SurfaceRef::Nurbs(surface), true, vec![uses])
         .unwrap();
-    let face_loop = brep.face_loop(brep.face(face).loops()[0]);
-    let side_of = |position: usize, at_start: bool| {
-        let edge_use = face_loop.uses()[position];
-        let (t0, t1) = brep.edge(edge_use.edge).parameter_range();
-        let (start, end) = if edge_use.forward { (t0, t1) } else { (t1, t0) };
-        face_loop.parameter_curves()[position]
-            .point_at(if at_start { start } else { end })
-            .unwrap()
-            .y()
-    };
+    (brep, face)
+}
+
+/// 近くの頂点の 1 回目（使用 0 の終わりと使用 1 の初め）が v = 0 の側、2 回目（使用 2 の終わりと使用 3 の初め）が
+/// v = 1 の側にあることを確かめる
+fn assert_sides(brep: &Brep<f64>, face: FaceIndex) {
     // v = 0 の縁から来て、つぶれた点へ向かう 1 回目は v = 0 の側
-    assert!(side_of(0, false).abs() < SIDE_TOLERANCE);
-    assert!(side_of(1, true).abs() < SIDE_TOLERANCE);
+    assert!(side_of(brep, face, 0, false).abs() < SIDE_TOLERANCE);
+    assert!(side_of(brep, face, 1, true).abs() < SIDE_TOLERANCE);
     // つぶれた点から戻り、v = 1 の縁を上る 2 回目は v = 1 の側
-    assert!((side_of(2, false) - 1.0).abs() < SIDE_TOLERANCE);
-    assert!((side_of(3, true) - 1.0).abs() < SIDE_TOLERANCE);
+    assert!((side_of(brep, face, 2, false) - 1.0).abs() < SIDE_TOLERANCE);
+    assert!((side_of(brep, face, 3, true) - 1.0).abs() < SIDE_TOLERANCE);
+}
+
+#[test]
+fn a_vertex_near_the_tip_is_placed_on_the_side_its_loop_comes_from() {
+    let (brep, face) = thin_tip_face();
+    assert_sides(&brep, face);
+}
+
+#[test]
+fn reversing_the_face_keeps_each_use_of_the_vertex_near_the_tip_on_its_side() {
+    let (mut brep, face) = thin_tip_face();
+    brep.reverse_face(face).unwrap();
+    assert_sides(&brep, face);
+    brep.reverse_face(face).unwrap();
+    assert_sides(&brep, face);
+}
+
+#[test]
+fn reversing_the_loop_keeps_each_use_of_the_vertex_near_the_tip_on_its_side() {
+    let (mut brep, face) = thin_tip_face();
+    let face_loop = brep.face(face).loops()[0];
+    brep.reverse_loop(face_loop).unwrap();
+    // 逆にしたループでは、使用 4 の初めと使用 3 の終わりが 1 回目、使用 2 の初めと使用 1 の終わりが 2 回目
+    assert!(side_of(&brep, face, 4, true).abs() < SIDE_TOLERANCE);
+    assert!(side_of(&brep, face, 3, false).abs() < SIDE_TOLERANCE);
+    assert!((side_of(&brep, face, 2, true) - 1.0).abs() < SIDE_TOLERANCE);
+    assert!((side_of(&brep, face, 1, false) - 1.0).abs() < SIDE_TOLERANCE);
+    brep.reverse_loop(face_loop).unwrap();
+    assert_sides(&brep, face);
 }

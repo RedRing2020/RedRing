@@ -11,7 +11,7 @@ use super::fitting::{candidates, same_place};
 use crate::{Point2D, Point3D, TopoNurbsSurface3D};
 use geo_contracts::Scalar;
 use geo_shapes::{CurveRef, SurfaceRef};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 1 つのループで集める、つなぎ目のつながる組み合わせの数の上限
 const MAX_LOOP_CHOICES: usize = 64;
@@ -124,6 +124,7 @@ pub(super) fn collapsed_loop_curves<T: Scalar>(
     if nurbs
         .collapsed_sides(geo_contracts::default_distance_tolerance::<T>())
         .is_empty()
+        || loops.iter().any(Vec::is_empty)
     {
         return None;
     }
@@ -182,7 +183,10 @@ pub(super) fn collapsed_loop_curves<T: Scalar>(
         loop_choices.push(choices);
     }
     // 比べる数を上限に収める（ずれの小さい組み合わせを残す）
-    while loop_choices.iter().map(Vec::len).product::<usize>() > MAX_FACE_CHOICES {
+    while loop_choices.iter().fold(1_usize, |product, choices| {
+        product.saturating_mul(choices.len())
+    }) > MAX_FACE_CHOICES
+    {
         if let Some(longest) = loop_choices.iter_mut().max_by_key(|choices| choices.len()) {
             longest.truncate(longest.len().div_ceil(2));
         }
@@ -332,7 +336,15 @@ fn joined_choices<T: Scalar>(
     let mut choices = Vec::new();
     let mut chosen = Vec::with_capacity(uses.len());
     for closing in 0..first.uvs.len().max(1) {
-        extend_choices(options, closing, closing, &mut chosen, &mut choices);
+        let mut dead = HashSet::new();
+        extend_choices(
+            options,
+            closing,
+            closing,
+            &mut chosen,
+            &mut choices,
+            &mut dead,
+        );
     }
     choices
 }
@@ -383,30 +395,43 @@ fn choice_key<T: Scalar>(
 }
 
 /// 写し方の組み合わせを、使用 `chosen.len()` 番目から延ばす（使用の初めの頂点の候補が `current`。ループを閉じる
-/// 頂点の候補が `closing`）
+/// 頂点の候補が `closing`）。組み合わせが 1 つでもできたか、上限に達したら `true`
+///
+/// `dead` は、組み合わせのできなかった使用の番号と頂点の候補（`closing` ごと）。同じ行き止まりを探し直さない。
 fn extend_choices<T: Scalar>(
     options: &[Vec<UseOption<T>>],
     current: usize,
     closing: usize,
     chosen: &mut Vec<usize>,
     choices: &mut Vec<Vec<usize>>,
-) {
+    dead: &mut HashSet<(usize, usize)>,
+) -> bool {
     if choices.len() >= MAX_LOOP_CHOICES {
-        return;
+        return true;
     }
-    let Some(use_options) = options.get(chosen.len()) else {
+    let position = chosen.len();
+    let Some(use_options) = options.get(position) else {
         if current == closing {
             choices.push(chosen.clone());
+            return true;
         }
-        return;
+        return false;
     };
+    if dead.contains(&(position, current)) {
+        return false;
+    }
+    let mut joined = false;
     for (index, option) in use_options.iter().enumerate() {
         if option.start == current {
             chosen.push(index);
-            extend_choices(options, option.end, closing, chosen, choices);
+            joined |= extend_choices(options, option.end, closing, chosen, choices, dead);
             chosen.pop();
         }
     }
+    if !joined {
+        dead.insert((position, current));
+    }
+    joined
 }
 
 /// (u, v) `uv` が、頂点の候補 `vertex` のどれと同じ点か（候補のない頂点では 0）
