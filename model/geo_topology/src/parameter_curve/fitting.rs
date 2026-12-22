@@ -38,9 +38,9 @@ const CANDIDATE_SEGMENTS: usize = 8;
 /// わずかに超えることがある）。分ける深さの上限まで分けても `tolerance` に収まらない小区間は、そのまま使う
 /// （ずれは `tolerance` を超える）。曲面の点を求められない、またはずれが有限の値でなければ `None`。
 ///
-/// NURBS 曲面に 1 点につぶれた辺があり、ずれが `tolerance` を超えるときは、つぶれた辺の上の点の扱いを変えて
-/// 当てはめ直し（つぶれた辺の上の点の (u, v) は、辺に沿う向きの値が決まらないため、前の点の値にする）、さらに
-/// 初めの点の (u, v) の候補（[`start_options`]）ごとに写し始めて当てはめ直し（つぶれた点の近くでは、辺の両側の
+/// NURBS 曲面に 1 点に縮退する辺があり、ずれが `tolerance` を超えるときは、縮退点の辺の上の点の扱いを変えて
+/// 当てはめ直し（縮退点の辺の上の点の (u, v) は、辺に沿う向きの値が決まらないため、前の点の値にする）、さらに
+/// 初めの点の (u, v) の候補（[`start_options`]）ごとに写し始めて当てはめ直し（縮退点の近くでは、辺の両側の
 /// 縁がほとんど重なり、初めの点が両側のどちらにも写るため）、ずれの最も小さいものにする。初めから扱いを変えない
 /// のは、今は収まっている稜線の写し方を変えないため。
 pub(super) fn fit<T: Scalar>(
@@ -80,11 +80,11 @@ pub(super) fn fit_from<T: Scalar>(
     fit_with(&Mapper::new(surface, curve, tolerance), range, Some(first))
 }
 
-/// NURBS 曲面の 1 点につぶれた辺のある曲面の上で、母曲線 `curve` の区間 `range` の初めの点の (u, v) の候補
-/// （つぶれた辺のない曲面では空）
+/// NURBS 曲面の 1 点に縮退する辺のある曲面の上で、母曲線 `curve` の区間 `range` の初めの点の (u, v) の候補
+/// （縮退点の辺のない曲面では空）
 ///
 /// 初めの点が曲面の上で `tolerance` の中にある点の (u, v) を、離れた点ごとに 1 つずつ（[`candidates`]）。初めの
-/// 点がつぶれた点の上にあれば、辺に沿う向きの値を、すぐ隣の点の候補ごとの値にした、辺の上の点にする。
+/// 点が縮退点の上にあれば、辺に沿う向きの値を、すぐ隣の点の候補ごとの値にした、辺の上の点にする。
 pub(super) fn start_options<T: Scalar>(
     surface: &SurfaceRef<T>,
     curve: &CurveRef<T>,
@@ -108,11 +108,14 @@ fn fit_with<T: Scalar>(
         Some(first) => first,
         None => {
             // 初めの点が極なら、u は極の線の上のどこでもよいので、すぐ隣の点の u にする。NURBS 曲面の 1 点に
-            // つぶれた辺の上の点も同じく、辺に沿う向きの値を、すぐ隣の点の値にする
+            // 縮退する辺の上の点も同じく、辺に沿う向きの値を、すぐ隣の点の値にする（辺の上かは、当てはめの許容誤差
+            // ではなく `Mapper::collapsed_side` で見分ける）
             let first = mapper.uv(range.0, None)?;
             let start = curve.point_at_parameter(range.0);
             let next = next_parameter(&breaks, range);
-            if surface.singular_v(start, tolerance).is_some() {
+            if !matches!(surface, SurfaceRef::Nurbs(_))
+                && surface.singular_v(start, tolerance).is_some()
+            {
                 Point2D::new(mapper.uv(next?, None)?.x(), first.y())
             } else if let Some(side) = mapper.collapsed_side(start, first) {
                 side.with_free_value_of(mapper.uv(next?, None)?)
@@ -202,7 +205,7 @@ struct Mapper<'a, T: Scalar> {
     surface: &'a SurfaceRef<T>,
     curve: &'a CurveRef<T>,
     tolerance: T,
-    /// NURBS 曲面の、1 点につぶれた辺と、その点（ほかの曲面では空）
+    /// NURBS 曲面の、1 点に縮退する辺と、その点（ほかの曲面では空）
     collapsed: Vec<(Side<T>, crate::Point3D<T>)>,
 }
 
@@ -254,17 +257,44 @@ impl<'a, T: Scalar> Mapper<'a, T> {
     /// 閉じた式で (u, v) の求まる曲面では、点の (u, v) を、周期の分だけ動かして前の点に近づける。極の点の u
     /// は、前の点の u にする。NURBS 曲面・押し出しの面では、前の点（初めの点は、曲面の上の格子の点で最も近い
     /// もの）から詰める（周期のある向きも、前の点から詰めるので、つながった値になる）。
+    ///
+    /// NURBS 曲面の縮退点の (u, v)（1 点に縮退する辺の上）からは詰めない。縮退点では辺に沿う向きの偏導関数が 0 で、
+    /// そこから詰めると、辺に沿う向きの値が決まらず、辺の端の値に張り付いて点に着かないため。初めの点は、辺の上で
+    /// ない格子の点で最も近いものから詰める。前の点が縮退点なら、点の (u, v) の候補（[`candidates`]）のうち辺の上で
+    /// ないもので、辺に沿う向きの値が前の点に最も近いものから詰める（候補がなければ、初めの点と同じ）。
     fn uv(&self, t: T, previous: Option<Point2D<T>>) -> Option<Point2D<T>> {
         let point = self.curve.point_at_parameter(t);
         let start = previous.map(|previous| (previous.x(), previous.y()));
         match self.surface {
             SurfaceRef::Nurbs(surface) => {
-                let start = match start {
-                    Some(start) => start,
-                    None => nearest_grid_point(surface, point)?,
+                let on_side = |uv: Point2D<T>| {
+                    self.collapsed
+                        .iter()
+                        .find(|(side, _)| side.contains(uv))
+                        .map(|&(side, _)| side)
+                };
+                let nearest = || nearest_grid_point(surface, point, |uv| on_side(uv).is_none());
+                let start = match previous {
+                    Some(previous) => match on_side(previous) {
+                        Some(side) => candidates(surface, point, self.tolerance)
+                            .into_iter()
+                            .filter(|&uv| on_side(uv).is_none())
+                            .min_by(|a, b| {
+                                let gap = |uv: Point2D<T>| {
+                                    side.with_free_value_of(uv).distance_to(previous)
+                                };
+                                gap(*a)
+                                    .partial_cmp(&gap(*b))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .map(|uv| (uv.x(), uv.y()))
+                            .or_else(nearest)?,
+                        None => (previous.x(), previous.y()),
+                    },
+                    None => nearest()?,
                 };
                 let (u, v) = surface.parameter_for_point_from(point, start, self.tolerance)?;
-                // 1 点につぶれた辺の上の点では、辺に沿う向きの値が決まらないので、前の点の値にする
+                // 1 点に縮退する辺の上の点では、辺に沿う向きの値が決まらないので、前の点の値にする
                 if let Some(previous) = previous
                     && let Some(side) = self.collapsed_side(point, Point2D::new(u, v))
                 {
@@ -301,10 +331,10 @@ impl<'a, T: Scalar> Mapper<'a, T> {
         Some(Point2D::new(u, unwrap(v, previous.y(), v_period)))
     }
 
-    /// 点 `point`（写した (u, v) は `uv`）が、NURBS 曲面の 1 点につぶれた辺の上にあれば、その辺
+    /// 点 `point`（写した (u, v) は `uv`）が、NURBS 曲面の 1 点に縮退する辺の上にあれば、その辺
     ///
-    /// 辺のつぶれた点との距離が、当てはめの許容誤差ではなく既定の距離の許容誤差の中にあるか、写した (u, v) が
-    /// ちょうど辺の上にあるときだけ、辺の上とみなす（当てはめの許容誤差が大きいと、つぶれた点から離れた点の
+    /// 辺の縮退点との距離が、当てはめの許容誤差ではなく既定の距離の許容誤差の中にあるか、写した (u, v) が
+    /// ちょうど辺の上にあるときだけ、辺の上とみなす（当てはめの許容誤差が大きいと、縮退点から離れた点の
     /// (u, v) まで変えてしまうため）
     fn collapsed_side(&self, point: crate::Point3D<T>, uv: Point2D<T>) -> Option<Side<T>> {
         let near = geo_contracts::default_distance_tolerance::<T>();
@@ -416,7 +446,7 @@ fn bezier<T: Scalar>(control: &[Point2D<T>; 4], fraction: f64) -> Point2D<T> {
 ///
 /// 曲面の上の格子の点のうち、隣の格子の点より `point` に遠くない点から詰め、`tolerance` の中に入ったものを候補に
 /// する。2 つの候補を結ぶ (u, v) の線分の上で、曲面が `point` から両端より離れなければ（[`same_place`]）、
-/// 同じ点として、近い方だけを残す（つぶれた辺の上の点は 1 つにまとまり、つぶれた点の近くでほとんど重なる辺の
+/// 同じ点として、近い方だけを残す（縮退点の辺の上の点は 1 つにまとまり、縮退点の近くでほとんど重なる辺の
 /// 両側の縁は、縁の間の曲面が `tolerance` の中に収まるほど細くても、別の候補になる）。
 pub(super) fn candidates<T: Scalar>(
     surface: &TopoNurbsSurface3D<T>,
@@ -441,7 +471,7 @@ pub(super) fn candidates<T: Scalar>(
         }
     }
     let distance = |i: usize, j: usize| distances[i * (v_segments + 1) + j];
-    // つぶれた辺の上の格子の点は、どれも同じ点に写るので、既定の距離の許容誤差より近い隣は、近いとみなさない
+    // 縮退点の辺の上の格子の点は、どれも同じ点に写るので、既定の距離の許容誤差より近い隣は、近いとみなさない
     let closer = geo_contracts::default_distance_tolerance::<T>();
     let mut found: Vec<(T, Point2D<T>)> = Vec::new();
     for i in 0..=u_segments {
@@ -508,10 +538,11 @@ pub(super) fn same_place<T: Scalar>(
     })
 }
 
-/// 曲面の上の格子の点のうち、点 `point` に最も近いものの (u, v)
+/// 曲面の上の格子の点のうち、`allowed` が真の (u, v) で、点 `point` に最も近いものの (u, v)
 fn nearest_grid_point<T: Scalar>(
     surface: &TopoNurbsSurface3D<T>,
     point: crate::Point3D<T>,
+    allowed: impl Fn(Point2D<T>) -> bool,
 ) -> Option<(T, T)> {
     let ((u_start, u_end), (v_start, v_end)) = surface.parameter_domain();
     let (u_segments, v_segments) = (
@@ -523,6 +554,9 @@ fn nearest_grid_point<T: Scalar>(
         let u = u_start + (u_end - u_start) * T::from_f64(i as f64 / u_segments as f64);
         for j in 0..=v_segments {
             let v = v_start + (v_end - v_start) * T::from_f64(j as f64 / v_segments as f64);
+            if !allowed(Point2D::new(u, v)) {
+                continue;
+            }
             let distance = surface.point_at_uv(u, v)?.distance_to(point);
             if best.is_none_or(|(nearest, _)| distance < nearest) {
                 best = Some((distance, (u, v)));
@@ -559,7 +593,7 @@ impl<T: Scalar> Side<T> {
     }
 }
 
-/// 曲面の、1 点につぶれた辺（辺の制御点が、どれも既定の距離の許容誤差の中に集まる辺）と、その点
+/// 曲面の、1 点に縮退する辺（辺の制御点が、どれも既定の距離の許容誤差の中に集まる辺）と、その点
 fn collapsed_sides<T: Scalar>(
     surface: &TopoNurbsSurface3D<T>,
 ) -> Vec<(Side<T>, crate::Point3D<T>)> {

@@ -90,8 +90,8 @@ impl<T: Scalar> ParameterCurve<T> {
         }
     }
 
-    /// 1 点につぶれた辺のある NURBS 曲面 `surface` の上で、母曲線 `curve` の区間 `range` の初めの点の (u, v) の
-    /// 候補（初めの点が曲面の上で `tolerance` の中にある点の (u, v) を、離れた点ごとに 1 つずつ。つぶれた辺の
+    /// 1 点に縮退する辺のある NURBS 曲面 `surface` の上で、母曲線 `curve` の区間 `range` の初めの点の (u, v) の
+    /// 候補（初めの点が曲面の上で `tolerance` の中にある点の (u, v) を、離れた点ごとに 1 つずつ。縮退点の辺の
     /// ない曲面では空）
     pub(crate) fn start_options(
         surface: &SurfaceRef<T>,
@@ -114,7 +114,7 @@ impl<T: Scalar> ParameterCurve<T> {
         fitting::fit_from(surface, curve, range, tolerance, first)
     }
 
-    /// 1 点につぶれた辺のある NURBS 曲面 `surface` の上の、面の向き `same_sense` の面のループ `loops` の、使用
+    /// 1 点に縮退する辺のある NURBS 曲面 `surface` の上の、面の向き `same_sense` の面のループ `loops` の、使用
     /// ごとのパラメータ曲線とずれ（ループ単位で決める。設計: BREP_AND_STEP_IMPORT_DESIGN.md 5.5.2）
     ///
     /// 稜線の使用ごとに、稜線ごとの当てはめと、初めの点の (u, v) の候補ごとの当てはめで、使用の両端が着く頂点の

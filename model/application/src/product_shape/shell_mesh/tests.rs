@@ -4,19 +4,25 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use super::*;
 use crate::product_shape::test_fixtures::{
     BUMP_HEIGHT, EXTRUSION, TUBE_HEIGHT, TUBE_KNOTS, TUBE_PROFILE, bump_brep, cone_brep, cube_brep,
-    cylinder_brep, cylinder_with_retraced_edges_brep, disk_with_near_hole_brep, extruded_arch_brep,
-    extruded_ellipse_brep, holes_near_each_other_brep, periodic_nurbs_tube_brep,
-    plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
-    sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
+    cylinder_brep, cylinder_with_retraced_edges_brep, degenerate_fan_brep, degenerate_lens_brep,
+    disk_with_near_hole_brep, extruded_arch_brep, extruded_ellipse_brep,
+    holes_near_each_other_brep, periodic_nurbs_tube_brep, plate_with_hole_brep, seamed_sphere_brep,
+    sliver_face_brep, sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
 };
 
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
 /// 近いことを確かめる
 fn assert_closed(mesh: &ShellMesh, volume: f64) {
+    assert_closed_apart_from(mesh, volume, &[]);
+}
+
+/// [`assert_closed`] と同じことを確かめる。ただし、点 `apexes` の頂点では、頂点の法線と三角形の法線を比べない
+/// （[`closed_volume_apart_from`]）
+fn assert_closed_apart_from(mesh: &ShellMesh, volume: f64, apexes: &[Point3D<f64>]) {
     for position in 0..mesh.faces.len() {
         mesh.face_within_tolerance(position).unwrap();
     }
-    let total = closed_volume(mesh);
+    let total = closed_volume_apart_from(mesh, apexes);
     assert!(
         (total - volume).abs() < volume * 0.02,
         "volume {total}, expected {volume}"
@@ -26,6 +32,12 @@ fn assert_closed(mesh: &ShellMesh, volume: f64) {
 /// B-rep の三角形が閉じていて（どの辺も、2 つの三角形が逆向きに使う）、外を向く（頂点の法線と三角形の法線が同じ
 /// 側）ことを確かめ、体積を返す
 fn closed_volume(mesh: &ShellMesh) -> f64 {
+    closed_volume_apart_from(mesh, &[])
+}
+
+/// [`closed_volume`] と同じことを確かめ、体積を返す。ただし、点 `apexes` の頂点では、頂点の法線と三角形の法線を
+/// 比べない
+fn closed_volume_apart_from(mesh: &ShellMesh, apexes: &[Point3D<f64>]) -> f64 {
     let mut directed: HashMap<(usize, usize), usize> = HashMap::new();
     let mut total = 0.0;
     let center = mesh
@@ -45,6 +57,9 @@ fn closed_volume(mesh: &ShellMesh) -> f64 {
             let [p, q, r] = [a, b, c].map(|index| mesh.points[index]);
             let normal = Vector3D::from_points(p, q).cross(Vector3D::from_points(p, r));
             for corner in triangle {
+                if apexes.contains(&mesh.points[face.vertices[corner as usize] as usize]) {
+                    continue;
+                }
                 assert!(
                     normal.dot(Vector3D::new(
                         f64::from(face.normals[corner as usize].x()),
@@ -281,8 +296,135 @@ fn nurbs_surface_face_meets_the_chord_tolerance() {
     }
 }
 
+/// 曲面への最短距離を詰める繰り返しの回数の上限
+const DISTANCE_ITERATIONS: usize = 32;
+/// 曲面への最短距離を詰め終える、(u, v) の動きの幅
+const DISTANCE_CONVERGED_STEP: f64 = 1.0e-12;
+
+/// 定義域が u・v とも 0〜1 の曲面への、点 `point` からの最短距離（底の平面 z = 0 の点は 0）。曲面の点と偏導関数は
+/// `at`（(u, v) の点、u・v の向きの偏導関数）
+///
+/// `initial` が返す点の (u, v) の目安から、ガウス・ニュートン法で詰める。縮退点で偏導関数が決まらなければ、そこで
+/// 終える（求めた距離は、最短距離より小さくならない）。
+fn surface_distance(
+    point: Point3D<f64>,
+    initial: impl Fn(Point3D<f64>) -> (f64, f64),
+    at: impl Fn(f64, f64) -> (Point3D<f64>, Vector3D<f64>, Vector3D<f64>),
+) -> f64 {
+    if point.z() == 0.0 {
+        return 0.0;
+    }
+    let (u, v) = initial(point);
+    let (mut u, mut v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    for _ in 0..DISTANCE_ITERATIONS {
+        let (here, tangent_u, tangent_v) = at(u, v);
+        let difference = Vector3D::from_points(point, here);
+        let (a, b, c) = (
+            tangent_u.dot(tangent_u),
+            tangent_u.dot(tangent_v),
+            tangent_v.dot(tangent_v),
+        );
+        let (p, q) = (-difference.dot(tangent_u), -difference.dot(tangent_v));
+        let determinant = a * c - b * b;
+        if !(determinant.is_finite() && determinant > 0.0) {
+            break;
+        }
+        // 曲面の範囲の外（式を延ばした曲面）に出ないよう、範囲に収める
+        let (next_u, next_v) = (
+            (u + (c * p - b * q) / determinant).clamp(0.0, 1.0),
+            (v + (a * q - b * p) / determinant).clamp(0.0, 1.0),
+        );
+        let moved = (next_u - u).abs().max((next_v - v).abs());
+        (u, v) = (next_u, next_v);
+        if moved <= DISTANCE_CONVERGED_STEP {
+            break;
+        }
+    }
+    point.distance_to(at(u, v).0)
+}
+
+/// 縮退パッチの試験の B-rep の曲面の、横の座標 `y`（(u, v) の y、u・v の向きの偏導関数）の曲面
+/// (10 u, y, 9 h u (1 − u) v (1 − v))（h は `BUMP_HEIGHT`）の、(u, v) の点と偏導関数
+fn degenerate_bump_at(
+    u: f64,
+    v: f64,
+    (y, y_u, y_v): (f64, f64, f64),
+) -> (Point3D<f64>, Vector3D<f64>, Vector3D<f64>) {
+    let scale = 9.0 * BUMP_HEIGHT;
+    (
+        Point3D::new(10.0 * u, y, scale * u * (1.0 - u) * v * (1.0 - v)),
+        Vector3D::new(10.0, y_u, scale * (1.0 - 2.0 * u) * v * (1.0 - v)),
+        Vector3D::new(0.0, y_v, scale * u * (1.0 - u) * (1.0 - 2.0 * v)),
+    )
+}
+
+#[test]
+fn faces_on_nurbs_surfaces_with_sides_degenerating_to_points_meet_the_chord_tolerance() {
+    // 扇形の曲面 (10 u, 10 u v, …) と、レンズ形の曲面 (10 u, 20 u (1 − u) (2 v − 1), …) の、x・y から解いた (u, v)
+    // と、(u, v) の点と偏導関数（u と v を入れ替えた曲面も、形は同じ）
+    let fan_uv = |point: Point3D<f64>| (point.x() / 10.0, point.y() / point.x());
+    let fan_at = |u: f64, v: f64| degenerate_bump_at(u, v, (10.0 * u * v, 10.0 * v, 10.0 * u));
+    let lens_uv = |point: Point3D<f64>| {
+        let u = point.x() / 10.0;
+        (u, 0.5 + point.y() / (40.0 * u * (1.0 - u)))
+    };
+    let lens_at = |u: f64, v: f64| {
+        let width = 20.0 * u * (1.0 - u);
+        let side = 2.0 * v - 1.0;
+        degenerate_bump_at(
+            u,
+            v,
+            (width * side, 20.0 * (1.0 - 2.0 * u) * side, 2.0 * width),
+        )
+    };
+    type Uv<'a> = &'a dyn Fn(Point3D<f64>) -> (f64, f64);
+    type At<'a> = &'a dyn Fn(f64, f64) -> (Point3D<f64>, Vector3D<f64>, Vector3D<f64>);
+    // 試験の B-rep（u と v を入れ替えるか）、体積、(u, v) の目安、(u, v) の点と偏導関数、縮退点
+    type Case<'a> = (
+        fn(bool) -> Brep<f64>,
+        f64,
+        Uv<'a>,
+        At<'a>,
+        &'a [Point3D<f64>],
+    );
+    let (origin, end) = (Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0));
+    let cases: [Case; 2] = [
+        (
+            degenerate_fan_brep,
+            12.5 * BUMP_HEIGHT,
+            &fan_uv,
+            &fan_at,
+            &[origin],
+        ),
+        (
+            degenerate_lens_brep,
+            20.0 * BUMP_HEIGHT,
+            &lens_uv,
+            &lens_at,
+            &[origin, end],
+        ),
+    ];
+    for (brep, volume, initial, at, apexes) in cases {
+        for transposed in [false, true] {
+            let brep = brep(transposed);
+            for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
+                let mesh = triangulate_brep(&brep, chord_tolerance);
+                // 縮退点では、曲面の法線が近づく向きで変わり、頂点の法線（まわりの三角形の法線の平均）が、縮退点と
+                // 1 本の線（縮退点を通る (u, v) の線）の上の 2 点を結ぶ細い三角形の法線と、ほぼ直角になるため、
+                // 縮退点の頂点の法線は比べない
+                assert_closed_apart_from(&mesh, volume, apexes);
+                assert_within_tolerance(
+                    &mesh,
+                    |point| surface_distance(point, initial, at),
+                    chord_tolerance,
+                );
+            }
+        }
+    }
+}
+
 /// 円錐の一部を表す 3 次の NURBS 曲面（u = 0 で半径 20 の 4 分の 1 の円に近い線、u の終わり `u_end` で頂点の
-/// 1 点につぶれる。u の向きの線はまっすぐ）を、原点から離れた所（座標の丸め誤差の大きい所）に置いたもの
+/// 1 点に縮退する。u の向きの線はまっすぐ）を、原点から離れた所（座標の丸め誤差の大きい所）に置いたもの
 fn collapsed_side_surface(u_end: f64) -> SurfaceRef<f64> {
     use geo_contracts::NurbsSurface3DConstructor;
     // 4 分の 1 の円を 3 次のベジエ曲線で近似する制御点の、中の 2 点の位置
@@ -330,13 +472,13 @@ fn a_nurbs_side_collapsed_to_a_point_does_not_make_the_grid_fine() {
         ]
     };
     for chord_tolerance in [0.05, 0.001] {
-        // 範囲がつぶれた辺のちょうどまでなら、その辺の上の点は同じ点になり、曲がりを測らない
+        // 範囲が縮退点の辺のちょうどまでなら、その辺の上の点は同じ点になり、曲がりを測らない
         let (_, expected) =
             FaceSurface::new(&surface, &loops(u_end)).steps(chord_tolerance, max_angle);
         let expected = expected.unwrap();
-        // 範囲がつぶれた辺のわずかに手前まで（ループの点の丸め）でも、その辺の上の点の、丸め誤差で決まる曲がりを
+        // 範囲が縮退点の辺のわずかに手前まで（ループの点の丸め）でも、その辺の上の点の、丸め誤差で決まる曲がりを
         // 刻みに使わない
-        // 範囲がつぶれた辺の丸めほど手前までなら、その辺の上の点の曲がりの半径から求めた刻みは、実際の曲がりの刻み
+        // 範囲が縮退点の辺の丸めほど手前までなら、その辺の上の点の曲がりの半径から求めた刻みは、実際の曲がりの刻み
         // よりずっと小さい（試験が、丸め誤差で決まる曲がりを含むことを確かめる）
         let face = FaceSurface::new(&surface, &loops(u_end * (1.0 - 1.0e-15)));
         let noisy = face.measure.as_ref().unwrap().bends.1.iter().any(|bend| {
@@ -592,7 +734,7 @@ fn a_point_on_the_pole_inside_an_edge_becomes_a_pole_line() {
         at(3, TAU, pole + 0.2),
         at(4, TAU, pole + 0.4),
     ];
-    let uv: Vec<(usize, f64, f64)> = pole_lines_inside_use(&points, &[pole, -pole])
+    let uv: Vec<(usize, f64, f64)> = pole_lines_inside_use(&points, &[pole, -pole], &[])
         .iter()
         .map(|point| (point.vertex, point.uv.x(), point.uv.y()))
         .collect();
@@ -615,5 +757,8 @@ fn a_point_on_the_pole_inside_an_edge_becomes_a_pole_line() {
         at(1, 0.5, pole + 1.0e-14),
         at(2, 0.5 + f64::EPSILON, pole - 0.2),
     ];
-    assert_eq!(pole_lines_inside_use(&straight, &[pole]), straight.to_vec());
+    assert_eq!(
+        pole_lines_inside_use(&straight, &[pole], &[]),
+        straight.to_vec()
+    );
 }

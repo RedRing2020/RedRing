@@ -372,6 +372,7 @@ fn prepare_face<'a>(
 ) -> Result<Prepared<'a>, ShellFaceError> {
     let surface = brep.face(face).surface();
     let surface_poles = surface.poles();
+    let surface_u_poles = surface.u_poles();
     let mut loops = Vec::with_capacity(brep.face(face).loops().len());
     // 球の極の点の番号（極を越える稜線のある面で、極の線の上に足す点。面の中で、極ごとに 1 つ）
     let mut poles: HashMap<u64, usize> = HashMap::new();
@@ -392,17 +393,21 @@ fn prepare_face<'a>(
             } else {
                 edge_points.iter().rev().copied().collect()
             };
-            // 使用の始めと終わりの頂点が極なら、v を極の値にそろえる。B-rep がパラメータ曲線をつなぐときと同じく、
-            // 極を通るつなぎ目の前の使用の稜線の許容誤差で見分ける（頂点の許容誤差は、ほかの稜線を足すと広がる
-            // ため使わない）
+            // 使用の始めと終わりの頂点が極なら、極の線の値（v が一定の線なら v、V 方向の縮退点の u が一定の線なら
+            // u）を極の値にそろえる。見分ける許容誤差は `PoleLine::of` で決める（頂点の許容誤差は、ほかの稜線を
+            // 足すと広がるため使わない）
+            let tolerance = |edge: EdgeIndex| brep.edge(edge).tolerance();
             let previous = uses[(position + uses.len() - 1) % uses.len()].edge;
-            let start_pole = surface.singular_v(
+            let next = uses[(position + 1) % uses.len()].edge;
+            let start_pole = PoleLine::of(
+                surface,
                 brep.vertex(brep.use_start(*edge_use)).point(),
-                brep.edge(previous).tolerance(),
+                [tolerance(previous), tolerance(edge_use.edge)],
             );
-            let end_pole = surface.singular_v(
+            let end_pole = PoleLine::of(
+                surface,
                 brep.vertex(brep.use_end(*edge_use)).point(),
-                brep.edge(edge_use.edge).tolerance(),
+                [tolerance(edge_use.edge), tolerance(next)],
             );
             let mut use_points = Vec::with_capacity(ordered.len());
             for (offset, &(parameter, index)) in ordered.iter().enumerate() {
@@ -414,14 +419,15 @@ fn prepare_face<'a>(
                     _ if offset == ordered.len() - 1 => end_pole,
                     _ => None,
                 };
-                let uv = pole.map_or(uv, |pole| Point2D::new(uv.x(), pole));
+                let uv = pole.map_or(uv, |line| line.at(line.along(uv)));
                 use_points.push(LoopPoint {
                     vertex: index,
                     uv,
                     point: points.points[index],
                 });
             }
-            let mut use_points = pole_lines_inside_use(&use_points, &surface_poles);
+            let mut use_points =
+                pole_lines_inside_use(&use_points, &surface_poles, &surface_u_poles);
             if let SurfaceRef::Sphere(_) = surface {
                 use_points = fold_over_poles(&use_points, |pole| {
                     let index = match poles.get(&pole.to_bits()) {
@@ -438,8 +444,8 @@ fn prepare_face<'a>(
                     FaceTriangulationError::Evaluation,
                 ))?;
             }
-            // 使用の終わりの点は、次の使用の始めの点と同じなので入れない。ただし極では、次の使用の u が違う
-            // （極の線に沿って進む）ので、この使用の u の極の点も入れる
+            // 使用の終わりの点は、次の使用の始めの点と同じなので入れない。ただし極では、次の使用の極の線に沿う
+            // 向きの値が違う（極の線に沿って進む）ので、この使用の値の極の点も入れる
             if end_pole.is_none() {
                 use_points.pop();
             }
@@ -490,35 +496,96 @@ fn prepare_face<'a>(
     })
 }
 
+/// 極の線（u によらず 1 点になる v の線か、v によらず 1 点になる u の線）の値
+#[derive(Debug, Clone, Copy)]
+enum PoleLine {
+    /// v が一定の線（球の極・円錐の頂点・NURBS 曲面の U 方向の縮退点など）
+    V(f64),
+    /// u が一定の線（NURBS 曲面の V 方向の縮退点）
+    U(f64),
+}
+
+impl PoleLine {
+    /// 頂点の点 `point` が、曲面 `surface` の極の線にあれば、その線
+    ///
+    /// `tolerances` は、頂点で極の線に着く使用と極の線から出る使用の稜線の許容誤差。解析的な曲面の極は、B-rep が
+    /// パラメータ曲線をつなぐときと同じく、着く使用の稜線の許容誤差で見分ける。NURBS 曲面の縮退点は、2 つの稜線の
+    /// 許容誤差の小さいほうで見分ける（パラメータ曲線が曲面から大きく離れて、許容誤差を広げた稜線では、縮退点から
+    /// 離れた頂点まで極の線に入れて、(u, v) の多角形をゆがめるため）
+    fn of(surface: &SurfaceRef<f64>, point: Point3D<f64>, tolerances: [f64; 2]) -> Option<Self> {
+        let tolerance = match surface {
+            SurfaceRef::Nurbs(_) => tolerances[0].min(tolerances[1]),
+            _ => tolerances[0],
+        };
+        surface
+            .singular_v(point, tolerance)
+            .map(Self::V)
+            .or_else(|| surface.singular_u(point, tolerance).map(Self::U))
+    }
+
+    /// (u, v) `uv` が、この線から `POLE_PARAMETER_TOLERANCE` の中にあるか
+    fn contains(self, uv: Point2D<f64>) -> bool {
+        match self {
+            Self::V(v) => (uv.y() - v).abs() <= POLE_PARAMETER_TOLERANCE,
+            Self::U(u) => (uv.x() - u).abs() <= POLE_PARAMETER_TOLERANCE,
+        }
+    }
+
+    /// (u, v) `uv` の、線に沿う向きの値（v が一定の線なら u、u が一定の線なら v）
+    fn along(self, uv: Point2D<f64>) -> f64 {
+        match self {
+            Self::V(_) => uv.x(),
+            Self::U(_) => uv.y(),
+        }
+    }
+
+    /// 線の上の、線に沿う向きの値が `along` の (u, v)
+    fn at(self, along: f64) -> Point2D<f64> {
+        match self {
+            Self::V(v) => Point2D::new(along, v),
+            Self::U(u) => Point2D::new(u, along),
+        }
+    }
+}
+
 /// 稜線の使用の点 `use_points`（始めから終わりまで、使用のパラメータ曲線で求めた (u, v)）のうち、始めと終わりを除く
 /// 点で、v が曲面の極 `poles` のどれかから `POLE_PARAMETER_TOLERANCE` 以内にあり、前の点と次の点の u が
 /// `POLE_PARAMETER_TOLERANCE` より大きく違う点を、極の線の上の、前の点の u の点と次の点の u の点（同じ頂点と 3 次元の
-/// 点。v は極の値）に置き換える
+/// 点。v は極の値）に置き換える。u が一定の極 `u_poles`（V 方向の縮退点）の上の点も、線に沿う向きを v にして同じに扱う
 ///
 /// 極では u が決まらないので、極を通る稜線（球の経線など）のパラメータ曲線は、極の点に前か後の側の u を与え、極の先
 /// では u が変わることがある。極の点を 1 つのまま置くと、(u, v) の多角形が極の線を通らずに、極から先の側の点へ斜めに
 /// 進み、辺が交わる。前と次の点の u が同じ（極を越えて v が続くパラメータ曲線など）なら、極の線はないので変えない。
 /// 使用の始めと終わりの点（頂点）は、前と次の使用の点で極の線を作る。
-fn pole_lines_inside_use(use_points: &[LoopPoint], poles: &[f64]) -> Vec<LoopPoint> {
+fn pole_lines_inside_use(
+    use_points: &[LoopPoint],
+    poles: &[f64],
+    u_poles: &[f64],
+) -> Vec<LoopPoint> {
+    let lines: Vec<PoleLine> = poles
+        .iter()
+        .copied()
+        .map(PoleLine::V)
+        .chain(u_poles.iter().copied().map(PoleLine::U))
+        .collect();
     let mut result = Vec::with_capacity(use_points.len());
     for (index, &point) in use_points.iter().enumerate() {
-        let pole = poles
-            .iter()
-            .copied()
-            .find(|&pole| (point.uv.y() - pole).abs() <= POLE_PARAMETER_TOLERANCE);
-        let sides = (index > 0 && index + 1 < use_points.len())
-            .then(|| [use_points[index - 1].uv.x(), use_points[index + 1].uv.x()])
-            .filter(|[before, after]| (before - after).abs() > POLE_PARAMETER_TOLERANCE);
-        match (pole, sides) {
-            (Some(pole), Some(sides)) => {
-                for u in sides {
+        let line = lines.iter().copied().find(|line| line.contains(point.uv));
+        let sides = line.zip(index.checked_sub(1)).and_then(|(line, before)| {
+            let after = use_points.get(index + 1)?;
+            let sides = [line.along(use_points[before].uv), line.along(after.uv)];
+            ((sides[0] - sides[1]).abs() > POLE_PARAMETER_TOLERANCE).then_some((line, sides))
+        });
+        match sides {
+            Some((line, sides)) => {
+                for along in sides {
                     result.push(LoopPoint {
-                        uv: Point2D::new(u, pole),
+                        uv: line.at(along),
                         ..point
                     });
                 }
             }
-            _ => result.push(point),
+            None => result.push(point),
         }
     }
     result
@@ -756,8 +823,8 @@ impl Bend {
     ///
     /// 測った 3 点を結ぶ長さが許容弦誤差の 2 倍以下の点は、その 3 点のパラメータの幅より細かい刻みを求めない。
     /// 長さ `L` の曲線は、その中のどの弦からも `L / 2` より離れないことからの目安（測るのは 3 点を結ぶ折れ線で、
-    /// 3 点の間で曲線が大きく曲がれば、曲線の長さはそれより長い）。許容弦誤差は、三角形分割の細分化で守る。つぶれて
-    /// 1 点になる辺（制御点の列が 1 点に集まる辺）の上の点では、u か v の向きの線の長さがほぼ 0 で、曲がりの半径が
+    /// 3 点の間で曲線が大きく曲がれば、曲線の長さはそれより長い）。許容弦誤差は、三角形分割の細分化で守る。1 点に
+    /// 縮退する辺（制御点の列が 1 点に集まる辺）の上の点では、u か v の向きの線の長さがほぼ 0 で、曲がりの半径が
     /// 丸め誤差で決まる小さな値になり、面の全体の刻みを極端に細かくするため。
     fn step(&self, chord_tolerance: f64, max_angle: Angle<f64>) -> Option<f64> {
         let step =
