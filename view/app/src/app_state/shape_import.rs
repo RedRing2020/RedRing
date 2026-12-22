@@ -109,6 +109,7 @@ impl AppState {
             self.ui_locale,
             SpaceModelDocument::new,
         );
+        document.set_display_settings(self.app_settings.product_shape_display());
         if let Some(stem) = path.file_stem() {
             document.set_unsaved_name(stem.to_string_lossy().into_owned());
         }

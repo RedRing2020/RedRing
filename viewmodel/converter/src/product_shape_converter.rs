@@ -1,8 +1,8 @@
 //! 製品形状のエンティティの描画用の変換
 
 use application::product_shape::{
-    EntityDisplayProperties, FaceSetEntity3DProperties, ProductShapeError, ProductShellEntity,
-    SimilarityTransform3D, TriangleMesh3DProperties,
+    EdgeLines, EntityDisplayProperties, FaceSetEntity3DProperties, ProductShapeError,
+    ProductShellEntity, SimilarityTransform3D, TriangleMesh3DProperties,
 };
 
 use crate::mesh_converter::VertexData;
@@ -10,14 +10,17 @@ use crate::mesh_converter::VertexData;
 /// 製品形状の表示の設定
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProductShapeDisplaySettings {
-    /// 曲面を表示用の三角形に離散化する許容弦誤差（mm）
+    /// 面の表示の許容誤差（曲面を表示用の三角形に離散化する許容弦誤差。mm）
     pub chord_tolerance: f64,
+    /// 稜線の表示の許容誤差（稜線を、面の三角形とは別に線の点に分ける許容弦誤差。mm）
+    pub edge_chord_tolerance: f64,
 }
 
 impl Default for ProductShapeDisplaySettings {
     fn default() -> Self {
         Self {
             chord_tolerance: 0.05,
+            edge_chord_tolerance: 0.01,
         }
     }
 }
@@ -31,11 +34,36 @@ pub struct ProductShapeMesh {
     pub color: [f32; 4],
 }
 
-/// 部品の座標の描画用の三角形（同じ部品の配置で共有する）
+/// 部品の座標の描画用の三角形と稜線の線（同じ部品の配置で共有する）
 #[derive(Debug, Clone)]
 pub struct ProductShapePart {
     pub vertices: Vec<VertexData>,
     pub indices: Vec<u32>,
+    pub edges: ProductShapeEdges,
+}
+
+/// 部品の座標の稜線の線（稜線ごとの点の並びを、続けて並べたもの）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProductShapeEdges {
+    pub points: Vec<[f32; 3]>,
+    /// 線ごとの、`points` の初めの位置（線は 2 点以上）
+    pub starts: Vec<u32>,
+}
+
+impl ProductShapeEdges {
+    /// 稜線の線 `lines` の点を、描画用の座標にする
+    fn from_lines(lines: &EdgeLines) -> Self {
+        let mut edges = Self::default();
+        for polyline in lines.polylines() {
+            edges.starts.push(edges.points.len() as u32);
+            edges.points.extend(
+                polyline
+                    .iter()
+                    .map(|point| [point.x() as f32, point.y() as f32, point.z() as f32]),
+            );
+        }
+        edges
+    }
 }
 
 /// 表示する 1 つのエンティティ（部品の三角形を、配置の変換で描く）
@@ -168,7 +196,11 @@ where
     if let (false, Some(error)) = (displayed, first_error) {
         return Err(error);
     }
-    Ok(ProductShapePart { vertices, indices })
+    Ok(ProductShapePart {
+        vertices,
+        indices,
+        edges: ProductShapeEdges::default(),
+    })
 }
 
 /// 表示するエンティティの描画用の三角形を集める（面単体のエンティティは、それぞれを部品とする。シェルは、同じ部品の
@@ -187,11 +219,12 @@ impl<'a> ProductShapeMeshesBuilder<'a> {
         self.meshes.parts.push(ProductShapePart {
             vertices: part.vertices,
             indices: part.indices,
+            edges: ProductShapeEdges::default(),
         });
         self.meshes.place(index, IDENTITY_PLACEMENT, part.color);
     }
 
-    /// シェル `shell` を、許容弦誤差 `chord_tolerance` の部品の座標の三角形で足す（同じ部品の配置で作った部品が
+    /// シェル `shell` を、表示の設定 `display` の部品の座標の三角形と稜線の線で足す（同じ部品の配置で作った部品が
     /// あれば、それを使う。表示用の三角形を作れない面は除く）
     ///
     /// # Errors
@@ -202,7 +235,7 @@ impl<'a> ProductShapeMeshesBuilder<'a> {
         &mut self,
         shell: &'a ProductShellEntity,
         placement: &SimilarityTransform3D<f64>,
-        chord_tolerance: f64,
+        display: ProductShapeDisplaySettings,
     ) -> Result<(), ProductShapeError> {
         let found = self
             .shell_parts
@@ -213,11 +246,15 @@ impl<'a> ProductShapeMeshesBuilder<'a> {
             Some(part) => part,
             None => {
                 let built = faces_to_part(shell.face_ids(), |face_id| {
-                    shell.face_part_mesh(face_id, chord_tolerance)
+                    shell.face_part_mesh(face_id, display.chord_tolerance)
                 });
                 let part = built.as_ref().ok().map(|_| self.meshes.parts.len());
                 self.shell_parts.push((shell, part));
-                self.meshes.parts.push(built?);
+                let mut built = built?;
+                built.edges = ProductShapeEdges::from_lines(
+                    &shell.edge_part_lines(display.edge_chord_tolerance),
+                );
+                self.meshes.parts.push(built);
                 part
             }
         };

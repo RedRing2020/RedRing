@@ -65,7 +65,7 @@ fn a_step_file_is_read_on_another_thread_up_to_the_display_meshes() {
     assert_eq!(progress.done, progress.total);
     assert_eq!(
         shapes
-            .display_mesh_work(display.chord_tolerance)
+            .display_mesh_work(display.chord_tolerance, display.edge_chord_tolerance)
             .brep_count(),
         1
     );
@@ -126,8 +126,9 @@ fn building_the_display_meshes_stops_when_cancellation_is_requested() {
     let Some(TaskOutcome::Succeeded(shapes)) = file_reading.take_outcome() else {
         panic!("the file is read");
     };
+    let display = ProductShapeDisplaySettings::default();
     let work =
-        Arc::new(shapes.display_mesh_work(ProductShapeDisplaySettings::default().chord_tolerance));
+        Arc::new(shapes.display_mesh_work(display.chord_tolerance, display.edge_chord_tolerance));
 
     let outcome = run_cancelled(move |context| {
         triangulate_display_meshes(&work, context, DisplayMeshWork::progress)

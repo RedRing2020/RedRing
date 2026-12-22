@@ -303,14 +303,24 @@ impl SpaceModelDocument {
         StepReading::start(path.to_path_buf(), choice, self.display)
     }
 
+    /// 製品形状の表示の設定を `display` にする（面の表示の許容誤差は、表示用の三角形を作る前に設定する。作った後に
+    /// 変えると、表示するときに、今のスレッドで三角形を作り直す）
+    pub fn set_display_settings(&mut self, display: ProductShapeDisplaySettings) {
+        self.display = display;
+    }
+
+    /// 製品形状の表示の設定
+    pub fn display_settings(&self) -> ProductShapeDisplaySettings {
+        self.display
+    }
+
     /// 表示中のシェルの表示用の三角形（表示の設定の許容弦誤差）の作成を、別のスレッドで始める（作った三角形は、
     /// シェルの置き場に残り、[`Self::visible_meshes`] がそれを使う。文書は変えない）
     pub fn start_display_mesh_preparation(&self) -> DisplayMeshPreparation {
-        DisplayMeshPreparation::start(
-            self.model
-                .shapes
-                .display_mesh_work(self.display.chord_tolerance),
-        )
+        DisplayMeshPreparation::start(self.model.shapes.display_mesh_work(
+            self.display.chord_tolerance,
+            self.display.edge_chord_tolerance,
+        ))
     }
 
     /// 読んだ STEP の形状 `shapes`（部品の定義と出現）を、今の空間モデルに加え、その面を編集の対象の加工手順の
@@ -381,10 +391,11 @@ impl SpaceModelDocument {
         });
     }
 
-    /// 表示中のエンティティ（面単体の後にシェル）の描画用の三角形（同じ部品の配置は、部品の三角形を共有する。
-    /// 表示用の三角形を作れないエンティティは除き、警告を出す）
+    /// 表示中のエンティティ（面単体の後にシェル）の描画用の三角形と稜線の線（同じ部品の配置は、部品の三角形と線を
+    /// 共有する。表示用の三角形を作れないエンティティは除き、警告を出す）
     pub fn visible_meshes(&self) -> ProductShapeMeshes {
         let shapes = &self.model.shapes;
+        shapes.build_edge_lines(self.display.edge_chord_tolerance);
         let mut builder = ProductShapeMeshesBuilder::default();
         for entity in shapes
             .entities()
@@ -396,7 +407,7 @@ impl SpaceModelDocument {
             }
         }
         for (shell, placement) in shapes.visible_placed_shells() {
-            if let Err(error) = builder.add_shell(shell, placement, self.display.chord_tolerance) {
+            if let Err(error) = builder.add_shell(shell, placement, self.display) {
                 tracing::warn!(entity_id = %shell.id(), "product shape is not displayed: {error}");
             }
         }

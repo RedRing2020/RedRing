@@ -27,7 +27,7 @@ use geo_contracts::{
     SphericalSurface3DProperties, TorusSurface3DProperties,
 };
 use geo_shapes::{CurveRef, SurfaceRef};
-use geo_topology::{Brep, EdgeIndex, FaceIndex, VertexIndex};
+use geo_topology::{Brep, BrepEdge, EdgeIndex, FaceIndex, VertexIndex};
 
 /// 曲線を点に分けるとき・曲面を三角形に分けるときの、隣り合う弦のなす角の上限（度）。許容弦誤差が大きいときに、
 /// 小さな円が多角形に見えすぎないようにする
@@ -269,19 +269,7 @@ impl EdgePoints {
             }
         }
         let edge = brep.edge(index);
-        let curve_settings = CurveDiscretizationSettings {
-            chord_tolerance: settings.chord_tolerance / divisor,
-            max_angle: settings.max_angle,
-            max_points: MAX_EDGE_POINTS,
-            short_span: SHORT_SPAN_EDGE_TOLERANCES * edge.tolerance(),
-        };
-        let range = edge.parameter_range();
-        let discretized = match edge.curve() {
-            CurveRef::Line(curve) => curve.discretize(range, &curve_settings),
-            CurveRef::Circle(curve) => curve.discretize(range, &curve_settings),
-            CurveRef::Ellipse(curve) => curve.discretize(range, &curve_settings),
-            CurveRef::Nurbs(curve) => curve.discretize(range, &curve_settings),
-        };
+        let discretized = discretize_edge(edge, settings.chord_tolerance / divisor);
         let numbered = discretized.map(|curve_points: Vec<CurvePoint>| {
             let last = curve_points.len() - 1;
             curve_points
@@ -304,6 +292,26 @@ impl EdgePoints {
             }
         }
         self.edges.insert(index, numbered);
+    }
+}
+
+/// 稜線 `edge` を、許容弦誤差 `chord_tolerance` で点に分ける（母曲線の区間の小さい端から）
+pub(super) fn discretize_edge(
+    edge: &BrepEdge<f64>,
+    chord_tolerance: f64,
+) -> Result<Vec<CurvePoint>, CurveDiscretizationError> {
+    let settings = CurveDiscretizationSettings {
+        chord_tolerance,
+        max_angle: Angle::from_degrees(MAX_CHORD_ANGLE_DEGREES),
+        max_points: MAX_EDGE_POINTS,
+        short_span: SHORT_SPAN_EDGE_TOLERANCES * edge.tolerance(),
+    };
+    let range = edge.parameter_range();
+    match edge.curve() {
+        CurveRef::Line(curve) => curve.discretize(range, &settings),
+        CurveRef::Circle(curve) => curve.discretize(range, &settings),
+        CurveRef::Ellipse(curve) => curve.discretize(range, &settings),
+        CurveRef::Nurbs(curve) => curve.discretize(range, &settings),
     }
 }
 

@@ -21,6 +21,8 @@ use cam_algorithms::SolverGeometry;
 /// 表示用の三角形を、B-rep ごとに作る仕事
 pub use display_mesh_work::DisplayMeshWork;
 use display_mesh_work::{MeshItem, MeshItemFaces};
+pub use edge_lines::EdgeLines;
+use edge_lines::brep_edge_lines;
 /// 製品形状の面の形（NURBS 曲面・三角形メッシュ）の型
 pub use geo_algorithms::{NurbsSurface3D, TriangleMesh3D};
 use geo_algorithms::{
@@ -200,6 +202,8 @@ struct ShellMeshCache {
     state: Mutex<ShellMeshes>,
     /// 作っていた三角形を作り終えた（置き場に残した、または作れずにやめた）
     built: Condvar,
+    /// 最後に作った稜線の線と、その許容弦誤差のビット列（表示の 1 つの許容弦誤差の分だけ残す）
+    edge_lines: Mutex<Option<(u64, Arc<EdgeLines>)>>,
 }
 
 /// 置き場の中身
@@ -237,6 +241,27 @@ impl ShellMeshCache {
         let building = Building::start(self, &mut meshes, key);
         drop(meshes);
         (building.build(brep), true)
+    }
+}
+
+impl ShellMeshCache {
+    /// B-rep `brep` の、許容弦誤差 `key` の稜線の線と、この呼び出しで作ったときは、点に分けられなかった稜線の数
+    /// （置き場になければ作って残す。置き場には、最後に作った許容弦誤差の分だけ残す。作る間は、同じ置き場の線を
+    /// 待たせる）
+    fn edge_lines_or_build(&self, key: u64, brep: &Brep<f64>) -> (Arc<EdgeLines>, Option<usize>) {
+        let mut cached = self
+            .edge_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((cached_key, lines)) = cached.as_ref()
+            && *cached_key == key
+        {
+            return (Arc::clone(lines), None);
+        }
+        let (lines, failed) = brep_edge_lines(brep, f64::from_bits(key));
+        let lines = Arc::new(lines);
+        *cached = Some((key, Arc::clone(&lines)));
+        (lines, Some(failed))
     }
 }
 
@@ -575,6 +600,21 @@ impl ProductShellEntity {
     /// どうしが同じ面になる）
     pub fn shares_part_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shell().meshes, &other.shell().meshes)
+    }
+
+    /// 稜線を許容弦誤差 `chord_tolerance` で点に分けた線を、配置を当てずに部品の座標で返す（閉じた面の継ぎ目の
+    /// 稜線は除く。置き場になければ作って残し、点に分けられない稜線の数を警告に出す。置き場には、最後に作った
+    /// 許容弦誤差の分だけ残す）
+    pub fn edge_part_lines(&self, chord_tolerance: f64) -> Arc<EdgeLines> {
+        let shell = self.shell();
+        let (lines, failed) = shell
+            .meshes
+            .edge_lines_or_build(chord_tolerance.to_bits(), &shell.brep);
+        if let Some(failed) = failed.filter(|&failed| failed > 0) {
+            let entity_id = self.id();
+            tracing::warn!(%entity_id, failed, "edges of a shell cannot be divided into lines");
+        }
+        lines
     }
 
     /// 面 `face_id` の三角形を、配置を当てずに部品の座標で返す（B-rep の全体を一度に分けた三角形の、その面の分）。
@@ -1207,9 +1247,39 @@ impl ProductShapeStore {
             .collect()
     }
 
-    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回。
-    /// 定義のシェルは、その定義の出現の道筋のどれかが表示中のときだけ）
-    pub fn display_mesh_work(&self, chord_tolerance: f64) -> DisplayMeshWork {
+    /// 表示中のシェルの稜線の線（許容弦誤差 `chord_tolerance`）のうち、置き場にないものを、B-rep ごとに別のスレッドに
+    /// 並べて作り、作り終えるまで待つ（同じ B-rep は 1 回。スレッドの数は、使えるスレッドの数まで）
+    pub fn build_edge_lines(&self, chord_tolerance: f64) {
+        let mut seen = HashSet::new();
+        let shells: Vec<&ProductShellEntity> = self
+            .visible_placed_shells()
+            .into_iter()
+            .map(|(shell, _)| shell)
+            .filter(|shell| seen.insert(Arc::as_ptr(&shell.shell().meshes)))
+            .collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .min(shells.len());
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(shell) = shells.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        shell.edge_part_lines(chord_tolerance);
+                    }
+                });
+            }
+        });
+    }
+
+    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）と稜線の線（許容弦誤差
+    /// `edge_chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回。定義のシェルは、その定義の出現の道筋の
+    /// どれかが表示中のときだけ）
+    pub fn display_mesh_work(
+        &self,
+        chord_tolerance: f64,
+        edge_chord_tolerance: f64,
+    ) -> DisplayMeshWork {
         let shown_definitions: HashSet<usize> = self
             .structure
             .paths()
@@ -1245,7 +1315,7 @@ impl ProductShapeStore {
                 }
             })
             .collect();
-        DisplayMeshWork::new(items, chord_tolerance)
+        DisplayMeshWork::new(items, chord_tolerance, edge_chord_tolerance)
     }
 
     /// エンティティ `entity_id`（面単体かシェル）の表示・非表示を切り替える（定義のシェルは、その定義のすべての
@@ -1574,6 +1644,7 @@ impl ProductShapeStore {
 }
 
 mod display_mesh_work;
+mod edge_lines;
 mod product_structure;
 mod product_tree;
 mod shell_mesh;

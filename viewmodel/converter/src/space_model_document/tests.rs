@@ -450,13 +450,16 @@ fn placements_of_the_same_part_share_its_triangles() {
             .add_shell(std::sync::Arc::clone(&record.brep), placement, None)
             .unwrap();
     }
+    let display = ProductShapeDisplaySettings::default();
     let mut builder = ProductShapeMeshesBuilder::default();
     for (shell, placement) in store.visible_placed_shells() {
-        builder.add_shell(shell, placement, 0.05).unwrap();
+        builder.add_shell(shell, placement, display).unwrap();
     }
     let meshes = builder.finish();
 
     assert_eq!(meshes.parts.len(), 1);
+    // 部品は、稜線の線も 1 つだけ持つ
+    assert!(!meshes.parts[0].edges.starts.is_empty());
     let parts: Vec<usize> = meshes
         .placements
         .iter()
@@ -468,7 +471,11 @@ fn placements_of_the_same_part_share_its_triangles() {
     let expected: Vec<[f32; 3]> = store
         .shells()
         .iter()
-        .flat_map(|shell| face_set_entity_to_mesh(shell, 0.05).unwrap().vertices)
+        .flat_map(|shell| {
+            face_set_entity_to_mesh(shell, display.chord_tolerance)
+                .unwrap()
+                .vertices
+        })
         .map(|vertex| vertex.position)
         .collect();
     let placed: Vec<[f32; 3]> = meshes.positions().collect();

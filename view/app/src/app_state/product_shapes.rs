@@ -18,6 +18,8 @@ pub(super) fn product_mesh_list(
         .map(|part| MeshListPart {
             vertices: convert_vertex_data_to_mesh_vertices(&part.vertices),
             indices: part.indices,
+            edge_points: part.edges.points,
+            edge_starts: part.edges.starts,
         })
         .collect();
     let placements = meshes
@@ -37,6 +39,40 @@ pub(super) fn product_mesh_list(
 }
 
 impl AppState {
+    /// メッシュステージ `stage` の製品形状の稜線の線を、今の表示の切り替えと、文書の面の表示の許容誤差（稜線を
+    /// カメラの側へ寄せる距離）で描くようにする
+    pub(super) fn configure_edges(&self, stage: &mut MeshStage) {
+        stage.set_edges_visible(self.edges_visible);
+        stage.set_edge_depth_offset(
+            &self.graphic.queue,
+            self.document.display_settings().chord_tolerance as f32,
+        );
+    }
+
+    /// 製品形状の稜線の線の表示を切り替える
+    pub fn toggle_edges(&mut self) {
+        self.edges_visible = !self.edges_visible;
+        let visible = self.edges_visible;
+        if let Some(stage) = self.main_mesh_stage() {
+            stage.set_edges_visible(visible);
+        }
+        tracing::info!("Edge lines {}", if visible { "shown" } else { "hidden" });
+    }
+
+    /// 稜線の表示の許容誤差を `edge_chord_tolerance` にして、製品形状を描き直す（切削アニメーションを出している間は
+    /// 描き直さず、製品形状を出すときに反映する。カメラは動かさない）
+    pub(super) fn apply_edge_chord_tolerance(&mut self, edge_chord_tolerance: f64) {
+        let mut display = self.document.display_settings();
+        if display.edge_chord_tolerance == edge_chord_tolerance {
+            return;
+        }
+        display.edge_chord_tolerance = edge_chord_tolerance;
+        self.document.set_display_settings(display);
+        if self.cutting_animation.is_none() && self.product_tree_editable() {
+            self.rebuild_product_shape_stage();
+        }
+    }
+
     /// 形状を取り込んだ後に、計算の条件を確かめ直し、取り込んだこと `notice` を出して、製品形状を表示する
     pub(super) fn show_imported_shapes(&mut self, notice: crate::help_ui::Notice) {
         self.invalidate_conditions();
@@ -138,18 +174,22 @@ impl AppState {
         }
         self.product_tree_rows = None;
         if self.cutting_animation.is_none() {
-            // デバッグ表示は、隠す前の製品形状のものなので、通常の表示に戻してから描き直す。ワイヤーフレームの表示は
-            // 引き継ぐ
-            self.restore_main_view();
-            let wireframe = self
-                .main_mesh_stage()
-                .is_some_and(|stage| stage.is_wireframe());
-            self.build_product_shape_stage(false);
-            if let Some(stage) = self.main_mesh_stage()
-                && stage.is_wireframe() != wireframe
-            {
-                stage.toggle_wireframe();
-            }
+            self.rebuild_product_shape_stage();
+        }
+    }
+
+    /// 製品形状を、カメラを動かさずに描き直す（デバッグ表示は、前の製品形状のものなので、通常の表示に戻してから
+    /// 描き直す。ワイヤーフレームの表示は引き継ぐ）
+    fn rebuild_product_shape_stage(&mut self) {
+        self.restore_main_view();
+        let wireframe = self
+            .main_mesh_stage()
+            .is_some_and(|stage| stage.is_wireframe());
+        self.build_product_shape_stage(false);
+        if let Some(stage) = self.main_mesh_stage()
+            && stage.is_wireframe() != wireframe
+        {
+            stage.toggle_wireframe();
         }
     }
 
@@ -173,6 +213,7 @@ impl AppState {
             self.graphic.config.format,
         ));
         let meshes = mesh_stage.add_placed_mesh_list(&self.graphic.device, parts, placements);
+        self.configure_edges(&mut mesh_stage);
         self.report_not_drawn(meshes, crate::help_ui::Notice::ShapesNotDrawn);
         if let Some(fit) = fit {
             match fit {
