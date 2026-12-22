@@ -72,7 +72,7 @@ impl AppState {
                     .set_product_shape_display(self.product_shape_display);
                 self.save_app_settings();
             }
-            self.apply_edge_chord_tolerance(self.product_shape_display.edge_chord_tolerance);
+            self.apply_edge_chord_tolerance();
         }
 
         if panel_state.redraw_animation_requested {

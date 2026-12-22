@@ -1248,7 +1248,8 @@ impl ProductShapeStore {
     }
 
     /// 表示中のシェルの稜線の線（許容弦誤差 `chord_tolerance`）のうち、置き場にないものを、B-rep ごとに別のスレッドに
-    /// 並べて作り、作り終えるまで待つ（同じ B-rep は 1 回。スレッドの数は、使えるスレッドの数まで）
+    /// 並べて作り、作り終えるまで待つ（同じ B-rep は 1 回。スレッドの数は、使えるスレッドの数まで。スレッドを作れ
+    /// なければ、残りはこのスレッドで作る）
     pub fn build_edge_lines(&self, chord_tolerance: f64) {
         let mut seen = HashSet::new();
         let shells: Vec<&ProductShellEntity> = self
@@ -1261,14 +1262,22 @@ impl ProductShapeStore {
             .map_or(1, NonZeroUsize::get)
             .min(shells.len());
         let next = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    while let Some(shell) = shells.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        shell.edge_part_lines(chord_tolerance);
-                    }
-                });
+        let build_rest = || {
+            while let Some(shell) = shells.get(next.fetch_add(1, Ordering::Relaxed)) {
+                shell.edge_part_lines(chord_tolerance);
             }
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                let spawned = std::thread::Builder::new()
+                    .name("edge-lines".to_string())
+                    .spawn_scoped(scope, build_rest);
+                if let Err(error) = spawned {
+                    tracing::warn!("cannot start a thread to divide edges into lines: {error}");
+                    break;
+                }
+            }
+            build_rest();
         });
     }
 

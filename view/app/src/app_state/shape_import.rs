@@ -154,6 +154,8 @@ impl AppState {
             ShapeReadingOutcome::Step(outcome) => self.finish_step_import(import, outcome),
             ShapeReadingOutcome::Stl(outcome) => self.finish_stl_import(&import, outcome),
         }
+        // 新しく読み込む間に変えた稜線の表示の許容誤差を、取り消した・読めなかったときも反映する
+        self.apply_edge_chord_tolerance();
     }
 
     /// 終わった STEP の読み込み `import` の結果 `outcome` を、文書に反映する

@@ -261,6 +261,8 @@ pub struct AppState {
     edges_visible: bool,
     /// 設定の画面で変えている、製品形状の表示の設定（変え終えたら、設定に残す）
     product_shape_display: viewmodel::product_shape_converter::ProductShapeDisplaySettings,
+    /// 今の製品形状の表示の稜線の線を作った、稜線の表示の許容誤差
+    drawn_edge_chord_tolerance: f64,
 
     /// 取り込んだ切削シミュレーションのジョブの番号
     cutting_animation_job_id: Option<u64>,
@@ -399,6 +401,7 @@ impl AppState {
             tool_lines_visible: true,
             edges_visible: true,
             product_shape_display: app_settings.product_shape_display(),
+            drawn_edge_chord_tolerance: app_settings.product_shape_display().edge_chord_tolerance,
             cutting_animation_job_id: None,
             settings_panel_open: false,
             settings_panel_active_tab: SettingsPanelTab::default(),

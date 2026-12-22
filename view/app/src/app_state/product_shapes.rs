@@ -39,13 +39,14 @@ pub(super) fn product_mesh_list(
 }
 
 impl AppState {
-    /// メッシュステージ `stage` の製品形状の稜線の線を、今の表示の切り替えと、文書の面の表示の許容誤差（稜線を
-    /// カメラの側へ寄せる距離）で描くようにする
+    /// メッシュステージ `stage` の製品形状の稜線の線を、今の表示の切り替えと、文書の面と稜線の表示の許容誤差の和
+    /// （稜線をカメラの側へ寄せる距離）で描くようにする
     pub(super) fn configure_edges(&self, stage: &mut MeshStage) {
+        let display = self.document.display_settings();
         stage.set_edges_visible(self.edges_visible);
         stage.set_edge_depth_offset(
             &self.graphic.queue,
-            self.document.display_settings().chord_tolerance as f32,
+            (display.chord_tolerance + display.edge_chord_tolerance) as f32,
         );
     }
 
@@ -59,16 +60,18 @@ impl AppState {
         tracing::info!("Edge lines {}", if visible { "shown" } else { "hidden" });
     }
 
-    /// 稜線の表示の許容誤差を `edge_chord_tolerance` にして、製品形状を描き直す（切削アニメーションを出している間は
-    /// 描き直さず、製品形状を出すときに反映する。カメラは動かさない）
-    pub(super) fn apply_edge_chord_tolerance(&mut self, edge_chord_tolerance: f64) {
-        let mut display = self.document.display_settings();
-        if display.edge_chord_tolerance == edge_chord_tolerance {
-            return;
-        }
-        display.edge_chord_tolerance = edge_chord_tolerance;
-        self.document.set_display_settings(display);
-        if self.cutting_animation.is_none() && self.product_tree_editable() {
+    /// 今の製品形状の表示の稜線の線が、設定の稜線の表示の許容誤差で作ったものでなければ、描き直す（切削
+    /// アニメーションを出している間と、モデルを開く・新しく読み込む間は描き直さず、製品形状を出すとき・その処理を
+    /// 終えたときに反映する。カメラは動かさない）
+    pub(super) fn apply_edge_chord_tolerance(&mut self) {
+        let edge_chord_tolerance = self
+            .app_settings
+            .product_shape_display()
+            .edge_chord_tolerance;
+        if self.drawn_edge_chord_tolerance != edge_chord_tolerance
+            && self.cutting_animation.is_none()
+            && self.product_tree_editable()
+        {
             self.rebuild_product_shape_stage();
         }
     }
@@ -203,6 +206,14 @@ impl AppState {
         self.imported_conditions = None;
         self.imported_operation = None;
         self.debug_snapshot.clear();
+        // 稜線の線は、設定の最新の許容誤差で作る（面の許容誤差は、作ってある三角形の値のままにする）
+        let mut display = self.document.display_settings();
+        display.edge_chord_tolerance = self
+            .app_settings
+            .product_shape_display()
+            .edge_chord_tolerance;
+        self.document.set_display_settings(display);
+        self.drawn_edge_chord_tolerance = display.edge_chord_tolerance;
         let meshes = self.document.visible_meshes();
         // 頂点の位置を写さずに、メッシュから直に範囲を求める
         let fit = fit_camera.then(|| Self::build_camera_fit(meshes.positions()));

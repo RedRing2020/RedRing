@@ -12,7 +12,7 @@
 //! 塊に分ける）。
 //!
 //! 部品は、三角形とは別に稜線の線を持てる。稜線は、不透明なメッシュの後に、奥行きを比べて描く。稜線の点は、面の
-//! 三角形からの離れ（最大で面の表示の許容誤差）の分だけカメラの側へ寄せて描き、面に隠れないようにする。
+//! 三角形からの離れ（最大で面と稜線の表示の許容誤差の和）の分だけカメラの側へ寄せて描き、面に隠れないようにする。
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
@@ -570,7 +570,7 @@ impl MeshListResources {
         self.edges_visible
     }
 
-    /// 稜線の点をカメラの側へ寄せる距離（表示の座標の長さ。面の表示の許容誤差）を `offset` にする
+    /// 稜線の点をカメラの側へ寄せる距離（表示の座標の長さ。面と稜線の表示の許容誤差の和）を `offset` にする
     pub fn set_edge_depth_offset(&mut self, queue: &wgpu::Queue, offset: f32) {
         self.edge_uniforms.depth_offset = offset;
         queue.write_buffer(
@@ -707,11 +707,11 @@ fn draw<'a>(
 }
 
 /// 部品の三角形（頂点 `vertices` と頂点番号 `indices`）と稜線の線（点 `edge_points`、線ごとの初めの位置
-/// `edge_starts`）を GPU に置く（三角形がなければ `None`）
+/// `edge_starts`）を GPU に置く（三角形がなければ `None`。稜線の線を置けなければ、警告を出し、三角形だけを置く）
 ///
 /// # Errors
 ///
-/// GPU のメモリが足りないなどで置けない場合。
+/// GPU のメモリが足りないなどで、三角形を置けない場合。
 fn place_part(
     device: &wgpu::Device,
     vertices: &[MeshVertex],
@@ -723,7 +723,10 @@ fn place_part(
         return Ok(None);
     }
     let triangles = compact_indexed_parts(device, "Mesh List Buffer", vertices, indices)?;
-    let edges = place_edges(device, edge_points, edge_starts)?;
+    let edges = place_edges(device, edge_points, edge_starts).unwrap_or_else(|error| {
+        tracing::warn!("the edge lines of a part are not drawn: {error}");
+        None
+    });
     Ok(Some(Arc::new(GpuPartData { triangles, edges })))
 }
 

@@ -272,7 +272,7 @@ impl MeshStage {
         }
     }
 
-    /// 重ねて描くメッシュの稜線の点を、カメラの側へ寄せる距離（表示の座標の長さ。面の表示の許容誤差）を
+    /// 重ねて描くメッシュの稜線の点を、カメラの側へ寄せる距離（表示の座標の長さ。面と稜線の表示の許容誤差の和）を
     /// `offset` にする（メッシュを加えた後に設定する）
     pub fn set_edge_depth_offset(&mut self, queue: &wgpu::Queue, offset: f32) {
         if let Some(mesh_list) = &mut self.mesh_list_resources {
