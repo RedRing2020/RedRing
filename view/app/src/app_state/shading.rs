@@ -82,16 +82,15 @@ impl AppState {
         tracing::info!("Shading hidden");
     }
 
-    /// 文書の表示用の三角形を放し、三角形のない表示に描き直す
+    /// 文書の表示用の三角形を放し、三角形のない表示に描き直す（文書が三角形を作らない設定でも、置き場に残っている
+    /// 三角形は放す。表示に三角形があったときだけ描き直す）
     fn release_shading_meshes(&mut self) {
         let mut display = self.document.display_settings();
-        if !display.shading {
-            return;
-        }
+        let drawn = display.shading;
         display.shading = false;
         self.document.set_display_settings(display);
         self.document.release_display_meshes();
-        if self.cutting_animation.is_none() && self.product_tree_editable() {
+        if drawn && self.cutting_animation.is_none() && self.product_tree_editable() {
             self.rebuild_product_shape_stage();
         }
     }
@@ -117,14 +116,18 @@ impl AppState {
     }
 
     /// 表示中のシェルが変わる前に呼ぶ。シェーディングを消してあれば、文書に、新しく表示するシェルの三角形を作らない
-    /// ようにさせる（作ってある三角形は放さない）。シェーディングの三角形を作っている途中なら、新しく表示するシェルの
-    /// 三角形も作るよう、作り直す
+    /// ようにさせる（作ってある三角形は放さない）
     pub(super) fn before_visible_shells_change(&mut self) {
         let mut display = self.document.display_settings();
         if !self.app_settings.product_shape_display().shading && display.shading {
             display.shading = false;
             self.document.set_display_settings(display);
         }
+    }
+
+    /// 表示中のシェルが変わった後に呼ぶ。シェーディングの三角形を作っている途中なら、新しく表示したシェルの三角形も
+    /// 作るよう、作り直す
+    pub(super) fn after_visible_shells_change(&mut self) {
         if let Some(running) = self.shading_preparation.take() {
             running.preparation.request_cancel();
             self.start_shading_preparation();
@@ -139,8 +142,12 @@ impl AppState {
     }
 
     /// 別のスレッドで作っていたシェーディングの三角形を作り終えていれば、シェーディングを出して描き直す（取り消した
-    /// ときは、三角形のない表示のままにする）
+    /// ときは、三角形のない表示のままにする。形状を読み込んでいる間は受け取らず、読み込んだ形状を加えた後に作り
+    /// 直した三角形を待つ）
     pub(super) fn finish_shading_preparation(&mut self) {
+        if self.shape_import.is_some() {
+            return;
+        }
         let Some(outcome) = self
             .shading_preparation
             .as_mut()

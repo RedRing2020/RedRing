@@ -64,7 +64,7 @@ impl AppState {
         // 取り込んだことは取り消した後に出す）
         self.cancel_superseded_jobs();
         self.set_notice(notice);
-        self.before_visible_shells_change();
+        self.after_visible_shells_change();
         self.show_product_shapes();
     }
 
@@ -161,6 +161,7 @@ impl AppState {
         if !self.document.set_tree_item_visible(&item, visible) {
             return;
         }
+        self.after_visible_shells_change();
         self.product_tree_rows = None;
         if self.cutting_animation.is_none() {
             self.rebuild_product_shape_stage();

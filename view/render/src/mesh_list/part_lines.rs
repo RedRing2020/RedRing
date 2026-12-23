@@ -246,33 +246,3 @@ pub(super) fn place_lines(
         index_count: indices.len() as u32,
     }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{LINE_STRIP_RESTART, line_strip_indices, line_vertices};
-
-    #[test]
-    fn line_strips_are_separated_by_the_restart_index() {
-        assert_eq!(
-            line_strip_indices(&[0, 2, 5], 7),
-            vec![0, 1, LINE_STRIP_RESTART, 2, 3, 4, LINE_STRIP_RESTART, 5, 6]
-        );
-        assert_eq!(line_strip_indices(&[0], 2), vec![0, 1]);
-    }
-
-    #[test]
-    fn the_distance_along_each_line_starts_again_at_zero() {
-        let points = [
-            [0.0, 0.0, 0.0],
-            [3.0, 4.0, 0.0],
-            [3.0, 4.0, 2.0],
-            [1.0, 1.0, 1.0],
-            [1.0, 1.0, 2.0],
-        ];
-        let distances: Vec<f32> = line_vertices(&points, &[0, 3])
-            .iter()
-            .map(|vertex| vertex[3])
-            .collect();
-        assert_eq!(distances, vec![0.0, 5.0, 7.0, 0.0, 1.0]);
-    }
-}

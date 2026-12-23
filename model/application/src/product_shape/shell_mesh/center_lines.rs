@@ -100,7 +100,14 @@ fn line_points(
         .filter(|step| step.is_finite() && *step > 0.0)
         .map_or(1, |step| ((end - start) / step).ceil() as usize)
         .clamp(1, MAX_SPAN_SEGMENTS);
-    let parameter = |index: usize| start + (end - start) * index as f64 / segments as f64;
+    // 終点は `end` そのものにする（丸めで曲面の定義域の外へ出ないように）
+    let parameter = |index: usize| {
+        if index == segments {
+            end
+        } else {
+            start + (end - start) * index as f64 / segments as f64
+        }
+    };
     let mut points = vec![point_at(start)?];
     for index in 0..segments {
         let (from, to) = (parameter(index), parameter(index + 1));
