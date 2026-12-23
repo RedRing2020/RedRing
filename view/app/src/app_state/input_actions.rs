@@ -127,10 +127,7 @@ impl AppState {
                     self.toggle_help_controls();
                 }
                 "w" => {
-                    self.toggle_wireframe();
-                }
-                "W" => {
-                    self.toggle_edges();
+                    self.toggle_shading();
                 }
                 "v" => {
                     self.toggle_toolpath_lines();

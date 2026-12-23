@@ -62,7 +62,7 @@ fn building_display_meshes_stops_when_cancellation_is_requested() {
     let work = Arc::new(
         document
             .shapes()
-            .display_mesh_work(display.chord_tolerance, display.edge_chord_tolerance),
+            .display_mesh_work(Some(display.chord_tolerance), display.edge_chord_tolerance),
     );
     assert_eq!(work.brep_count(), 1);
     // 取り消しを頼んでから始める（作り終える前に、取り消しを確かめる）

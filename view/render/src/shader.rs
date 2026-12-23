@@ -21,9 +21,9 @@ pub fn line_shader(device: &Device) -> wgpu::ShaderModule {
     })
 }
 
-pub fn edge_shader(device: &Device) -> wgpu::ShaderModule {
+pub fn part_line_shader(device: &Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Edge Shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/edge.wgsl").into()),
+        label: Some("Part Line Shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/part_line.wgsl").into()),
     })
 }

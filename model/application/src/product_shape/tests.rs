@@ -951,7 +951,7 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
     let tolerance = 0.05;
     let edge_tolerance = 0.01;
 
-    let work = store.display_mesh_work(tolerance, edge_tolerance);
+    let work = store.display_mesh_work(Some(tolerance), edge_tolerance);
     // 同じ部品の 2 つの配置は 1 回だけ作り、表示していないシェルは作らない
     assert_eq!(work.brep_count(), 1);
     assert_eq!(work.finished_fraction(), 0.0);
@@ -967,7 +967,7 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
         shell
             .shell()
             .meshes
-            .edge_lines
+            .lines
             .lock()
             .unwrap()
             .as_ref()
@@ -982,8 +982,46 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
 }
 
 #[test]
+fn display_mesh_work_without_triangles_makes_only_the_lines_and_released_triangles_are_made_again()
+{
+    let mut store = ProductShapeStore::new();
+    store
+        .add_shell(
+            Arc::new(test_fixtures::cube_brep()),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    let (tolerance, edge_tolerance): (f64, f64) = (0.05, 0.01);
+    let lines_ready = |store: &ProductShapeStore| {
+        store.shells()[0]
+            .shell()
+            .meshes
+            .lines
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(key, _)| *key == edge_tolerance.to_bits())
+    };
+
+    // 三角形を作らない仕事は、稜線の線と面上線だけを置き場に残す
+    let work = store.display_mesh_work(None, edge_tolerance);
+    assert!(work.triangulate_next());
+    assert!(!store.shells()[0].shell().mesh_ready(tolerance));
+    assert!(lines_ready(&store));
+
+    // 三角形を作ってから捨てると、線は残り、三角形はなくなる
+    let work = store.display_mesh_work(Some(tolerance), edge_tolerance);
+    assert!(work.triangulate_next());
+    assert!(store.shells()[0].shell().mesh_ready(tolerance));
+    store.release_meshes(tolerance);
+    assert!(!store.shells()[0].shell().mesh_ready(tolerance));
+    assert!(lines_ready(&store));
+}
+
+#[test]
 fn display_mesh_work_without_shells_is_finished() {
-    let work = ProductShapeStore::new().display_mesh_work(0.05, 0.01);
+    let work = ProductShapeStore::new().display_mesh_work(Some(0.05), 0.01);
 
     assert_eq!(work.brep_count(), 0);
     assert_eq!(work.finished_fraction(), 1.0);

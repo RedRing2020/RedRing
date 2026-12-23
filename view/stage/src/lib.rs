@@ -3,5 +3,5 @@ pub mod mesh_stage;
 pub mod render_stage;
 
 pub use draft::DraftStage;
-pub use mesh_stage::{MeshStage, RenderMode};
+pub use mesh_stage::{MeshStage, PartLineSettings, RenderMode};
 pub use render_stage::RenderStage;

@@ -113,12 +113,13 @@ impl AppState {
 
     /// 画面の下の行に出す、時間のかかる処理の進み具合（処理の最中でなければ `None`）
     ///
-    /// 形状の読み込み・モデルファイルを開く処理の行を出す。保存は、それらと同時に行っていれば、その行の後ろに
+    /// 形状の読み込み・モデルファイルを開く処理・シェーディングの三角形の作成の行を出す。保存は、それらと同時に行っていれば、その行の後ろに
     /// 保存していることを足す（取り消しのボタンは、取り消せる処理のものを残す）。
     pub(super) fn progress_line(&self) -> Option<ProgressLine> {
         let line = self
             .shape_import_progress()
-            .or_else(|| self.model_open_progress());
+            .or_else(|| self.model_open_progress())
+            .or_else(|| self.shading_progress());
         match (line, self.model_save_progress()) {
             (Some(mut line), Some(save)) => {
                 line.text = format!("{} / {}", line.text, save.text);

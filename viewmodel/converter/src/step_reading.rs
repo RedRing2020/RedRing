@@ -246,8 +246,10 @@ fn build_with_display_meshes(
     context: &TaskContext<StepImportProgress>,
 ) -> Result<StepShapes, TaskFailure<ProductShapeError>> {
     let shapes = build_step_shapes(contents, tolerance, context)?;
-    let work =
-        Arc::new(shapes.display_mesh_work(display.chord_tolerance, display.edge_chord_tolerance));
+    let work = Arc::new(shapes.display_mesh_work(
+        display.shading.then_some(display.chord_tolerance),
+        display.edge_chord_tolerance,
+    ));
     triangulate_display_meshes(&work, context, DisplayMeshWork::progress)?;
     Ok(shapes)
 }

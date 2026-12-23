@@ -38,11 +38,6 @@ pub trait RenderStage {
     /// Surface resize 通知（デフォルトは空）
     fn on_surface_resized(&mut self, _device: &wgpu::Device, _size: (u32, u32)) {}
 
-    /// ワイヤーフレーム表示切替（未対応ならNone）
-    fn toggle_wireframe_mode(&mut self) -> Option<bool> {
-        None
-    }
-
     /// メッシュ基本色設定（未対応ならfalse）
     fn set_mesh_base_color(&mut self, _color: [f32; 4]) -> bool {
         false

@@ -436,6 +436,29 @@ fn a_model_with_shapes_keeps_its_tolerance_when_a_coarser_step_file_is_read() {
 }
 
 #[test]
+fn shells_without_shading_have_only_their_lines() {
+    let mut document = SpaceModelDocument::new(NAMES);
+    document.set_display_settings(ProductShapeDisplaySettings {
+        shading: false,
+        ..ProductShapeDisplaySettings::default()
+    });
+    document.import_step(&step_fixture("block.step")).unwrap();
+
+    let meshes = document.visible_meshes();
+    let [part] = &meshes.parts[..] else {
+        panic!("one part is displayed");
+    };
+    // 三角形は作らず、稜線の線と面上線だけを持つ。カメラは稜線と面上線の点に合わせる
+    assert!(part.vertices.is_empty() && part.indices.is_empty());
+    assert!(!part.edges.starts.is_empty());
+    assert!(!part.face_lines.starts.is_empty());
+    assert_eq!(
+        meshes.positions().count(),
+        part.edges.points.len() + part.face_lines.points.len()
+    );
+}
+
+#[test]
 fn placements_of_the_same_part_share_its_triangles() {
     let mut document = SpaceModelDocument::new(NAMES);
     document.import_step(&step_fixture("block.step")).unwrap();

@@ -46,8 +46,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "help.header.display",
         &[
-            ("w", "help.display.wireframe"),
-            ("Shift+W", "help.display.edges"),
+            ("w", "help.display.shading"),
             ("v", "help.display.toolpath"),
             ("Shift+V", "help.display.tool"),
         ],

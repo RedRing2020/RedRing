@@ -318,9 +318,26 @@ impl SpaceModelDocument {
     /// シェルの置き場に残り、[`Self::visible_meshes`] がそれを使う。文書は変えない）
     pub fn start_display_mesh_preparation(&self) -> DisplayMeshPreparation {
         DisplayMeshPreparation::start(self.model.shapes.display_mesh_work(
-            self.display.chord_tolerance,
+            self.display.shading.then_some(self.display.chord_tolerance),
             self.display.edge_chord_tolerance,
         ))
+    }
+
+    /// 表示中のシェルの表示用の三角形（面の表示の許容誤差）と線の作成を、表示の設定でシェーディングを出すかによらず、
+    /// 別のスレッドで始める（シェーディングを出す前に作る。文書は変えない）
+    pub fn start_shading_mesh_preparation(&self) -> DisplayMeshPreparation {
+        DisplayMeshPreparation::start(self.model.shapes.display_mesh_work(
+            Some(self.display.chord_tolerance),
+            self.display.edge_chord_tolerance,
+        ))
+    }
+
+    /// すべてのシェルの、面の表示の許容誤差の表示用の三角形を、置き場から捨てる（稜線の線と面上線と、CAM の入力の
+    /// 三角形は残す）
+    pub fn release_display_meshes(&self) {
+        self.model
+            .shapes
+            .release_meshes(self.display.chord_tolerance);
     }
 
     /// 読んだ STEP の形状 `shapes`（部品の定義と出現）を、今の空間モデルに加え、その面を編集の対象の加工手順の
@@ -391,11 +408,11 @@ impl SpaceModelDocument {
         });
     }
 
-    /// 表示中のエンティティ（面単体の後にシェル）の描画用の三角形と稜線の線（同じ部品の配置は、部品の三角形と線を
-    /// 共有する。表示用の三角形を作れないエンティティは除き、警告を出す）
+    /// 表示中のエンティティ（面単体の後にシェル）の描画用の三角形と稜線の線と面上線（同じ部品の配置は、部品の三角形と
+    /// 線を共有する。表示用の三角形を作れないエンティティは除き、警告を出す。シェルの三角形は、表示の設定で作るときだけ）
     pub fn visible_meshes(&self) -> ProductShapeMeshes {
         let shapes = &self.model.shapes;
-        shapes.build_edge_lines(self.display.edge_chord_tolerance);
+        shapes.build_lines(self.display.edge_chord_tolerance);
         let mut builder = ProductShapeMeshesBuilder::default();
         for entity in shapes
             .entities()

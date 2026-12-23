@@ -1,7 +1,7 @@
 //! 製品形状のエンティティの描画用の変換
 
 use application::product_shape::{
-    EdgeLines, EntityDisplayProperties, FaceSetEntity3DProperties, ProductShapeError,
+    EntityDisplayProperties, FaceSetEntity3DProperties, Polylines, ProductShapeError,
     ProductShellEntity, SimilarityTransform3D, TriangleMesh3DProperties,
 };
 
@@ -12,8 +12,10 @@ use crate::mesh_converter::VertexData;
 pub struct ProductShapeDisplaySettings {
     /// 面の表示の許容誤差（曲面を表示用の三角形に離散化する許容弦誤差。mm）
     pub chord_tolerance: f64,
-    /// 稜線の表示の許容誤差（稜線を、面の三角形とは別に線の点に分ける許容弦誤差。mm）
+    /// 稜線の表示の許容誤差（稜線と面上線を、面の三角形とは別に線の点に分ける許容弦誤差。mm）
     pub edge_chord_tolerance: f64,
+    /// シェルの面の三角形を作るか（作らなければ、稜線の線と面上線だけを作る）
+    pub shading: bool,
 }
 
 impl Default for ProductShapeDisplaySettings {
@@ -21,6 +23,7 @@ impl Default for ProductShapeDisplaySettings {
         Self {
             chord_tolerance: 0.05,
             edge_chord_tolerance: 0.01,
+            shading: true,
         }
     }
 }
@@ -34,25 +37,26 @@ pub struct ProductShapeMesh {
     pub color: [f32; 4],
 }
 
-/// 部品の座標の描画用の三角形と稜線の線（同じ部品の配置で共有する）
+/// 部品の座標の描画用の三角形と稜線の線と面上線（同じ部品の配置で共有する。三角形を作らない部品は、三角形が空）
 #[derive(Debug, Clone)]
 pub struct ProductShapePart {
     pub vertices: Vec<VertexData>,
     pub indices: Vec<u32>,
-    pub edges: ProductShapeEdges,
+    pub edges: ProductShapeLines,
+    pub face_lines: ProductShapeLines,
 }
 
-/// 部品の座標の稜線の線（稜線ごとの点の並びを、続けて並べたもの）
+/// 部品の座標の線（線ごとの点の並びを、続けて並べたもの）
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ProductShapeEdges {
+pub struct ProductShapeLines {
     pub points: Vec<[f32; 3]>,
     /// 線ごとの、`points` の初めの位置（線は 2 点以上）
     pub starts: Vec<u32>,
 }
 
-impl ProductShapeEdges {
-    /// 稜線の線 `lines` の点を、描画用の座標にする
-    fn from_lines(lines: &EdgeLines) -> Self {
+impl ProductShapeLines {
+    /// 線 `lines` の点を、描画用の座標にする
+    fn from_lines(lines: &Polylines) -> Self {
         let mut edges = Self::default();
         for polyline in lines.polylines() {
             edges.starts.push(edges.points.len() as u32);
@@ -86,17 +90,26 @@ pub struct ProductShapeMeshes {
 }
 
 impl ProductShapeMeshes {
-    /// すべての配置の、表示の座標の頂点の位置
+    /// すべての配置の、表示の座標の三角形の頂点の位置（三角形のない部品は、稜線の線と面上線の点の位置）
     pub fn positions(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
         self.placements.iter().flat_map(|placement| {
             let [c0, c1, c2, c3] = placement.placement;
-            self.parts[placement.part]
-                .vertices
+            let part = &self.parts[placement.part];
+            let vertices = part.vertices.iter().map(|vertex| vertex.position);
+            let line_points = part
+                .edges
+                .points
                 .iter()
-                .map(move |vertex| {
-                    let [x, y, z] = vertex.position;
-                    [0, 1, 2].map(|row| c0[row] * x + c1[row] * y + c2[row] * z + c3[row])
-                })
+                .chain(&part.face_lines.points)
+                .copied();
+            let points: Box<dyn Iterator<Item = [f32; 3]>> = if part.vertices.is_empty() {
+                Box::new(line_points)
+            } else {
+                Box::new(vertices)
+            };
+            points.map(move |[x, y, z]| {
+                [0, 1, 2].map(|row| c0[row] * x + c1[row] * y + c2[row] * z + c3[row])
+            })
         })
     }
 
@@ -199,7 +212,8 @@ where
     Ok(ProductShapePart {
         vertices,
         indices,
-        edges: ProductShapeEdges::default(),
+        edges: ProductShapeLines::default(),
+        face_lines: ProductShapeLines::default(),
     })
 }
 
@@ -219,18 +233,19 @@ impl<'a> ProductShapeMeshesBuilder<'a> {
         self.meshes.parts.push(ProductShapePart {
             vertices: part.vertices,
             indices: part.indices,
-            edges: ProductShapeEdges::default(),
+            edges: ProductShapeLines::default(),
+            face_lines: ProductShapeLines::default(),
         });
         self.meshes.place(index, IDENTITY_PLACEMENT, part.color);
     }
 
-    /// シェル `shell` を、表示の設定 `display` の部品の座標の三角形と稜線の線で足す（同じ部品の配置で作った部品が
-    /// あれば、それを使う。表示用の三角形を作れない面は除く）
+    /// シェル `shell` を、表示の設定 `display` の部品の座標の三角形と稜線の線と面上線で足す（同じ部品の配置で作った
+    /// 部品があれば、それを使う。表示用の三角形を作れない面は除く。三角形を作らない設定では、線だけを足す）
     ///
     /// # Errors
     ///
-    /// どの面の表示用の三角形も作れない場合（初めの面の理由。同じ部品の配置では、初めの配置だけが理由を返し、ほかは
-    /// 何も足さずに `Ok` を返す）。
+    /// 三角形を作る設定で、どの面の表示用の三角形も作れない場合（初めの面の理由。同じ部品の配置では、初めの配置
+    /// だけが理由を返し、ほかは何も足さずに `Ok` を返す）。
     pub(crate) fn add_shell(
         &mut self,
         shell: &'a ProductShellEntity,
@@ -245,15 +260,24 @@ impl<'a> ProductShapeMeshesBuilder<'a> {
         let part = match found {
             Some(part) => part,
             None => {
-                let built = faces_to_part(shell.face_ids(), |face_id| {
-                    shell.face_part_mesh(face_id, display.chord_tolerance)
-                });
+                let built = if display.shading {
+                    faces_to_part(shell.face_ids(), |face_id| {
+                        shell.face_part_mesh(face_id, display.chord_tolerance)
+                    })
+                } else {
+                    Ok(ProductShapePart {
+                        vertices: Vec::new(),
+                        indices: Vec::new(),
+                        edges: ProductShapeLines::default(),
+                        face_lines: ProductShapeLines::default(),
+                    })
+                };
                 let part = built.as_ref().ok().map(|_| self.meshes.parts.len());
                 self.shell_parts.push((shell, part));
                 let mut built = built?;
-                built.edges = ProductShapeEdges::from_lines(
-                    &shell.edge_part_lines(display.edge_chord_tolerance),
-                );
+                let lines = shell.part_lines(display.edge_chord_tolerance);
+                built.edges = ProductShapeLines::from_lines(&lines.edges);
+                built.face_lines = ProductShapeLines::from_lines(&lines.faces);
                 self.meshes.parts.push(built);
                 part
             }

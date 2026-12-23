@@ -158,6 +158,7 @@ impl AppState {
             self.finish_shape_import();
         }
         self.finish_model_open();
+        self.finish_shading_preparation();
         // 待たせた操作を行う前にも、工程の表で編集している名前を確定する（要求した後に編集を始めた名前も、文書に
         // 入れてから行う）
         if self.file_actions.is_empty()
@@ -189,6 +190,7 @@ impl AppState {
     pub(crate) fn file_work_pending(&self) -> bool {
         self.shape_import.is_some()
             || self.model_open.is_some()
+            || self.shading_preparation.is_some()
             || self.model_save.is_some()
             || self.file_dialog_open()
             || !self.file_actions.is_empty()
@@ -399,6 +401,7 @@ impl AppState {
 
     /// 空間モデルの文書を `document` に置き換え、その製品形状を表示する
     pub(super) fn replace_document(&mut self, document: SpaceModelDocument) {
+        self.discard_shading_preparation();
         self.document = document;
         self.cutting_simulation.forget_condition_checks();
         // 開いたモデルファイル・新規の空間モデルでは、加工手順を開かない（CAM の表示は、製品形状を描き直すときに放す）

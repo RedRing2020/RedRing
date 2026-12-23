@@ -1,4 +1,4 @@
-use super::brep_edge_lines;
+use super::{brep_edge_lines, brep_shell_lines};
 use crate::product_shape::test_fixtures::{
     cube_brep, cylinder_brep, cylinder_with_retraced_edges_brep,
 };
@@ -61,4 +61,37 @@ fn edges_used_only_by_one_face_are_not_lines() {
             assert!((radius - 10.0).abs() < ON_CIRCLE_TOLERANCE, "{point:?}");
         }
     }
+}
+
+#[test]
+fn every_face_of_a_cube_has_two_center_lines_across_it() {
+    // 1 辺 10 の立方体の面ごとに、中央を通る u・v の線が 1 本ずつあり、面を端から端まで渡る
+    let (lines, failed) = brep_shell_lines(&cube_brep(), COARSE_CHORD_TOLERANCE);
+    assert_eq!(failed.faces, 0);
+    let polylines: Vec<_> = lines.faces.polylines().collect();
+    assert_eq!(polylines.len(), 12);
+    for polyline in polylines {
+        let (first, last) = (polyline[0], polyline[polyline.len() - 1]);
+        assert!((first.distance_to(last) - 10.0).abs() < ON_CIRCLE_TOLERANCE);
+    }
+}
+
+#[test]
+fn the_center_lines_of_a_cylinder_side_are_on_the_cylinder() {
+    // 円柱の側面の面上線は、周りを 1 周する円と、軸に沿う線。点はすべて半径 10 の円柱の上にある
+    let (lines, failed) = brep_shell_lines(&cylinder_brep(), FINE_CHORD_TOLERANCE);
+    assert_eq!(failed.faces, 0);
+    let on_side: Vec<_> = lines
+        .faces
+        .polylines()
+        .filter(|polyline| {
+            polyline.iter().all(|point| {
+                let radius = point.x().hypot(point.y());
+                (radius - 10.0).abs() < ON_CIRCLE_TOLERANCE
+            })
+        })
+        .collect();
+    // 側面の 2 本のほか、上下の円の面の中央の線は、中心を通るので円柱の上にない
+    assert_eq!(on_side.len(), 2, "{on_side:?}");
+    assert!(on_side.iter().any(|polyline| polyline.len() > 2));
 }

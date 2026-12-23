@@ -74,6 +74,8 @@ impl ModelOpenStage {
 impl AppState {
     /// モデルファイル `path` の読み込みを、コマンド `command` の処理として、別のスレッドで始める
     pub(super) fn start_model_open(&mut self, command: CommandId, path: PathBuf) {
+        // 開き終えると文書を入れ替えるため、今の文書のシェーディングの三角形の作成は取り消す
+        self.discard_shading_preparation();
         self.model_open = Some(RunningModelOpen {
             command,
             stage: ModelOpenStage::Reading {

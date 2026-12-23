@@ -149,7 +149,7 @@ impl AppState {
     }
 
     /// メッセージの一覧を開いたら、まだ開いていないメッセージの印を消す。取り消しのボタンを押したら、別のスレッドの
-    /// 形状の読み込みと、モデルファイルを開く処理に取り消しを頼む
+    /// 形状の読み込みと、モデルファイルを開く処理と、シェーディングの三角形の作成に取り消しを頼む
     pub(crate) fn apply_notice_bar_state(&mut self, log_opened: bool, cancel_requested: bool) {
         if log_opened {
             self.unread_notice = None;
@@ -157,6 +157,7 @@ impl AppState {
         if cancel_requested {
             self.cancel_shape_import();
             self.cancel_model_open();
+            self.cancel_shading_preparation();
         }
     }
 

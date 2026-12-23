@@ -49,6 +49,9 @@ const MAX_REFINEMENT_PASSES: usize = 64;
 /// 誤差より小さくなるときは、細い部分を除いても交わりが残る辺の稜線のほかは分け直さない）
 const MAX_RESPLITS: usize = 4;
 
+mod center_lines;
+pub(super) use center_lines::brep_center_lines;
+
 /// 面を三角形にできない理由
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellFaceError {

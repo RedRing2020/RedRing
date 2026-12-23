@@ -37,13 +37,11 @@ impl Default for MeshUniforms {
 /// メッシュレンダリングリソース
 pub struct MeshResources {
     pub render_pipeline: wgpu::RenderPipeline,
-    pub wireframe_pipeline: wgpu::RenderPipeline,
     pub uniform_buffer: wgpu::Buffer,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
     /// メッシュの塊（バッファー 1 つの大きさの上限に収まるように分ける）
     parts: Vec<IndexedPart>,
-    pub wireframe_mode: bool,
     pub base_color: [f32; 4],
 }
 
@@ -115,59 +113,12 @@ impl MeshResources {
             cache: None,
         });
 
-        // ワイヤーフレーム用のパイプライン（ポリゴンモードをLineに変更）
-        let wireframe_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Mesh Wireframe Pipeline"),
-            layout: Some(&render_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(MeshVertex::desc())],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Line, // ワイヤーフレーム
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-
         Self {
             render_pipeline,
-            wireframe_pipeline,
             uniform_buffer,
             bind_group_layout,
             bind_group,
             parts: Vec::new(),
-            wireframe_mode: false,
             base_color: [1.0, 0.5, 0.2, 1.0],
         }
     }
@@ -220,16 +171,6 @@ impl MeshResources {
         Ok(())
     }
 
-    /// ワイヤーフレームモードを切り替え
-    pub fn toggle_wireframe(&mut self) {
-        self.wireframe_mode = !self.wireframe_mode;
-    }
-
-    /// ワイヤーフレームモードかどうか
-    pub fn is_wireframe(&self) -> bool {
-        self.wireframe_mode
-    }
-
     /// シェーディング時のメッシュ基本色を設定
     pub fn set_base_color(&mut self, base_color: [f32; 4]) {
         self.base_color = base_color;
@@ -238,14 +179,7 @@ impl MeshResources {
     /// メッシュをレンダリング
     pub fn render<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
         if !self.parts.is_empty() {
-            // ワイヤーフレームモードに応じてパイプラインを選択
-            let pipeline = if self.wireframe_mode {
-                &self.wireframe_pipeline
-            } else {
-                &self.render_pipeline
-            };
-
-            render_pass.set_pipeline(pipeline);
+            render_pass.set_pipeline(&self.render_pipeline);
             render_pass.set_bind_group(0, &self.bind_group, &[]);
             for part in &self.parts {
                 part.draw(render_pass);

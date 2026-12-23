@@ -86,6 +86,7 @@ impl AppState {
     /// 形状ファイル `path`（STEP・STL）の読み込みを、コマンド `command` の処理として、別のスレッドで始める
     pub(super) fn start_shape_import(&mut self, command: CommandId, path: PathBuf) {
         let reading = if is_step_file(&path) {
+            self.before_visible_shells_change();
             ShapeReading::Step(Box::new(
                 self.document
                     .start_step_reading(&path, self.app_settings.step_tolerance_matching()),
@@ -105,6 +106,8 @@ impl AppState {
     /// STEP ファイル `path` から新しい空間モデルを作る読み込みを、コマンド `command` の処理として、別のスレッドで
     /// 始める（新しい文書は、既定のモデルの許容誤差で作り、名前は STEP のファイルの名前にする）
     pub(super) fn start_new_model_import(&mut self, command: CommandId, path: PathBuf) {
+        // 読み終えると文書を入れ替えるため、今の文書のシェーディングの三角形の作成は取り消す
+        self.discard_shading_preparation();
         let mut document = super::machining_conditions::with_default_names(
             self.ui_locale,
             SpaceModelDocument::new,

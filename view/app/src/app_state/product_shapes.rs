@@ -20,6 +20,8 @@ pub(super) fn product_mesh_list(
             indices: part.indices,
             edge_points: part.edges.points,
             edge_starts: part.edges.starts,
+            face_line_points: part.face_lines.points,
+            face_line_starts: part.face_lines.starts,
         })
         .collect();
     let placements = meshes
@@ -39,27 +41,6 @@ pub(super) fn product_mesh_list(
 }
 
 impl AppState {
-    /// メッシュステージ `stage` の製品形状の稜線の線を、今の表示の切り替えと、文書の面と稜線の表示の許容誤差の和
-    /// （稜線をカメラの側へ寄せる距離）で描くようにする
-    pub(super) fn configure_edges(&self, stage: &mut MeshStage) {
-        let display = self.document.display_settings();
-        stage.set_edges_visible(self.edges_visible);
-        stage.set_edge_depth_offset(
-            &self.graphic.queue,
-            (display.chord_tolerance + display.edge_chord_tolerance) as f32,
-        );
-    }
-
-    /// 製品形状の稜線の線の表示を切り替える
-    pub fn toggle_edges(&mut self) {
-        self.edges_visible = !self.edges_visible;
-        let visible = self.edges_visible;
-        if let Some(stage) = self.main_mesh_stage() {
-            stage.set_edges_visible(visible);
-        }
-        tracing::info!("Edge lines {}", if visible { "shown" } else { "hidden" });
-    }
-
     /// 今の製品形状の表示の稜線の線が、設定の稜線の表示の許容誤差で作ったものでなければ、描き直す（切削
     /// アニメーションを出している間と、モデルを開く・新しく読み込む間は描き直さず、製品形状を出すとき・その処理を
     /// 終えたときに反映する。カメラは動かさない）
@@ -83,6 +64,7 @@ impl AppState {
         // 取り込んだことは取り消した後に出す）
         self.cancel_superseded_jobs();
         self.set_notice(notice);
+        self.before_visible_shells_change();
         self.show_product_shapes();
     }
 
@@ -172,7 +154,11 @@ impl AppState {
         let Some((item, visible)) = request else {
             return;
         };
-        if !self.product_tree_editable() || !self.document.set_tree_item_visible(&item, visible) {
+        if !self.product_tree_editable() {
+            return;
+        }
+        self.before_visible_shells_change();
+        if !self.document.set_tree_item_visible(&item, visible) {
             return;
         }
         self.product_tree_rows = None;
@@ -182,18 +168,10 @@ impl AppState {
     }
 
     /// 製品形状を、カメラを動かさずに描き直す（デバッグ表示は、前の製品形状のものなので、通常の表示に戻してから
-    /// 描き直す。ワイヤーフレームの表示は引き継ぐ）
-    fn rebuild_product_shape_stage(&mut self) {
+    /// 描き直す）
+    pub(super) fn rebuild_product_shape_stage(&mut self) {
         self.restore_main_view();
-        let wireframe = self
-            .main_mesh_stage()
-            .is_some_and(|stage| stage.is_wireframe());
         self.build_product_shape_stage(false);
-        if let Some(stage) = self.main_mesh_stage()
-            && stage.is_wireframe() != wireframe
-        {
-            stage.toggle_wireframe();
-        }
     }
 
     /// 表示中の製品形状をメッシュステージに描く（`fit_camera` のときは、全体が見えるようにカメラを合わせる）。選んだ
@@ -224,7 +202,7 @@ impl AppState {
             self.graphic.config.format,
         ));
         let meshes = mesh_stage.add_placed_mesh_list(&self.graphic.device, parts, placements);
-        self.configure_edges(&mut mesh_stage);
+        self.configure_part_lines(&mut mesh_stage);
         self.report_not_drawn(meshes, crate::help_ui::Notice::ShapesNotDrawn);
         if let Some(fit) = fit {
             match fit {

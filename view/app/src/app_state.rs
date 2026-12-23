@@ -59,6 +59,7 @@ mod input_actions;
 mod mouse_actions;
 // AppState の、モデルファイルを開く処理（表示用の三角形を別のスレッドで作る）
 mod model_open;
+mod shading;
 // AppState の、モデルファイルに保存する処理（保存し始めた時点の写しを別のスレッドで書く）
 mod model_save;
 // AppState の製品形状の取り込みと表示
@@ -258,7 +259,8 @@ pub struct AppState {
     /// 切削アニメーションの工具の線を描くか
     tool_lines_visible: bool,
     /// 製品形状の稜線の線を描くか
-    edges_visible: bool,
+    /// シェーディングを出す前に、表示用の三角形を作っている処理
+    shading_preparation: Option<shading::RunningShadingPreparation>,
     /// 設定の画面で変えている、製品形状の表示の設定（変え終えたら、設定に残す）
     product_shape_display: viewmodel::product_shape_converter::ProductShapeDisplaySettings,
     /// 今の製品形状の表示の稜線の線を作った、稜線の表示の許容誤差
@@ -399,7 +401,7 @@ impl AppState {
             window_title: String::new(),
             toolpath_lines_visible: true,
             tool_lines_visible: true,
-            edges_visible: true,
+            shading_preparation: None,
             product_shape_display: app_settings.product_shape_display(),
             drawn_edge_chord_tolerance: app_settings.product_shape_display().edge_chord_tolerance,
             cutting_animation_job_id: None,

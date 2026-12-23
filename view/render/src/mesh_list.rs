@@ -1,7 +1,7 @@
 //! 色の異なる複数のメッシュの描画（半透明を含む）
 //!
 //! メッシュは数値のキーで持ち、キーごとに差し替え・削除できる。不透明なメッシュを先に描き、半透明（色のアルファ < 1）の
-//! メッシュは色を混ぜて、深度を書かずに後から描く。ワイヤーフレームの表示では、すべてのメッシュの三角形の辺を描く。
+//! メッシュは色を混ぜて、深度を書かずに後から描く。
 //!
 //! 行列と色の uniform は色ごとに 1 つ持ち、同じ色のメッシュで共有する（カメラが動いたときの書き込みを色の数だけにする）。
 //!
@@ -11,8 +11,14 @@
 //! GPU には、法線を詰めた頂点（16 バイト）と u16 の頂点番号で置く（頂点が u16 で指せる数を超えるメッシュは、
 //! 塊に分ける）。
 //!
-//! 部品は、三角形とは別に稜線の線を持てる。稜線は、不透明なメッシュの後に、奥行きを比べて描く。稜線の点は、面の
-//! 三角形からの離れ（最大で面と稜線の表示の許容誤差の和）の分だけカメラの側へ寄せて描き、面に隠れないようにする。
+//! 部品は、三角形とは別に稜線の線と面上線を持てる（三角形のない部品は、線だけを持つ）。線は、不透明なメッシュの後に、
+//! 奥行きを比べて描く。線の点は、面の三角形からの離れ（最大で面と稜線の表示の許容誤差の和）の分だけカメラの側へ寄せて
+//! 描き、面に隠れないようにする。線を持つ部品の三角形（シェーディング）は、描かないようにできる。
+
+mod part_lines;
+
+pub use part_lines::LinePattern;
+use part_lines::{GpuLines, PartLineStyle, line_vertex_layout, place_lines};
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
@@ -32,7 +38,7 @@ pub struct MeshListItem {
     pub color: [f32; 4],
 }
 
-/// 部品の座標の三角形（頂点と頂点番号）と稜線の線（GPU に 1 つだけ置き、同じ部品のメッシュで共有する）
+/// 部品の座標の三角形（頂点と頂点番号）と稜線の線と面上線（GPU に 1 つだけ置き、同じ部品のメッシュで共有する）
 pub struct MeshListPart {
     pub vertices: Vec<MeshVertex>,
     pub indices: Vec<u32>,
@@ -40,46 +46,20 @@ pub struct MeshListPart {
     pub edge_points: Vec<[f32; 3]>,
     /// 線ごとの、`edge_points` の初めの位置
     pub edge_starts: Vec<u32>,
+    /// 面上線の点（線ごとの点の並びを、続けて並べたもの）
+    pub face_line_points: Vec<[f32; 3]>,
+    /// 線ごとの、`face_line_points` の初めの位置
+    pub face_line_starts: Vec<u32>,
 }
 
-/// 稜線の線の色
+/// 稜線の線の色（面の上に描くとき）
 const EDGE_COLOR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
-/// 稜線の線の頂点番号で、線の区切りを表す値（線の帯を切る）
-const EDGE_STRIP_RESTART: u32 = u32::MAX;
-
-/// 稜線の線の uniform（シェーダーの `EdgeUniforms` と同じ並び）
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct EdgeUniforms {
-    view_proj: [[f32; 4]; 4],
-    color: [f32; 4],
-    depth_offset: f32,
-    _padding: [f32; 3],
-}
-
-/// 稜線の線の頂点の入力（部品の座標の位置）
-fn edge_vertex_layout<'a>() -> wgpu::VertexBufferLayout<'a> {
-    const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![0 => Float32x3];
-    wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<[f32; 3]>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: ATTRIBUTES,
-    }
-}
-
-/// 線ごとの初めの位置 `starts` の、点の数 `count` の線の帯の頂点番号（線の間に区切りを入れる）
-fn edge_strip_indices(starts: &[u32], count: u32) -> Vec<u32> {
-    let mut indices = Vec::with_capacity(count as usize + starts.len());
-    let ends = starts.iter().skip(1).copied().chain([count]);
-    for (&start, end) in starts.iter().zip(ends) {
-        if !indices.is_empty() {
-            indices.push(EDGE_STRIP_RESTART);
-        }
-        indices.extend(start..end);
-    }
-    indices
-}
-
+/// 面上線の色（面の上に描くとき。稜線より薄い灰色）
+const FACE_LINE_COLOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
+/// 稜線の線の色（シェーディングを出さず、背景の上に描くとき）
+const EDGE_COLOR_WITHOUT_SHADING: [f32; 4] = [0.85, 0.85, 0.85, 1.0];
+/// 面上線の色（シェーディングを出さず、背景の上に描くとき。稜線より薄い灰色）
+const FACE_LINE_COLOR_WITHOUT_SHADING: [f32; 4] = [0.35, 0.35, 0.35, 1.0];
 /// 部品の三角形を、配置の変換で描くメッシュ
 pub struct PlacedMeshListItem {
     /// 部品（`add_placed_meshes` に渡した部品の位置）
@@ -137,17 +117,18 @@ fn placement_buffer(
 /// GPU に置いた部品（同じ部品のメッシュで共有する）
 type GpuPart = Arc<GpuPartData>;
 
-/// GPU に置いた部品の三角形（バッファー 1 つの大きさの上限に収まるように分けた塊）と稜線の線
+/// GPU に置いた部品の三角形（バッファー 1 つの大きさの上限に収まるように分けた塊）と稜線の線と面上線
 struct GpuPartData {
     triangles: Vec<IndexedPart>,
-    edges: Option<GpuEdges>,
+    edges: Option<GpuLines>,
+    face_lines: Option<GpuLines>,
 }
 
-/// GPU に置いた稜線の線（点と、線の帯の頂点番号）
-struct GpuEdges {
-    points: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
+impl GpuPartData {
+    /// 線を持つか（線を持つ部品の三角形は、シェーディングを出さないときに描かない）
+    fn has_lines(&self) -> bool {
+        self.edges.is_some() || self.face_lines.is_some()
+    }
 }
 
 /// GPU に置いた 1 つのメッシュ
@@ -227,11 +208,11 @@ fn color_key(color: [f32; 4]) -> [u32; 4] {
 pub struct MeshListResources {
     opaque_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
-    wireframe_pipeline: wgpu::RenderPipeline,
-    edge_pipeline: wgpu::RenderPipeline,
-    edge_uniforms: EdgeUniforms,
-    edge_uniform_buffer: wgpu::Buffer,
-    edge_bind_group: wgpu::BindGroup,
+    line_pipeline: wgpu::RenderPipeline,
+    /// 稜線の線の描き方
+    edges: PartLineStyle,
+    /// 面上線の描き方
+    face_lines: PartLineStyle,
     bind_group_layout: wgpu::BindGroupLayout,
     meshes: BTreeMap<u64, GpuMesh>,
     colors: SharedByColor<ColorUniform>,
@@ -239,9 +220,12 @@ pub struct MeshListResources {
     identity_placement: Arc<wgpu::Buffer>,
     /// 最後に設定したビュー・プロジェクション行列（後から加えたメッシュにも使う）
     view_proj: [[f32; 4]; 4],
-    wireframe: bool,
-    /// 稜線の線を描くか
-    edges_visible: bool,
+    /// 表示の座標の長さ 1 の、クリップ座標の w が 1 の所での画面の画素の数を求める、画面の高さの半分の画素の数
+    half_height_pixels: f32,
+    /// 最後に設定したプロジェクション行列の、y の倍率
+    projection_y_scale: f32,
+    /// 線を持つ部品の三角形（シェーディング）を描くか
+    shading_visible: bool,
 }
 
 impl MeshListResources {
@@ -265,10 +249,7 @@ impl MeshListResources {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let pipeline = |label: &str,
-                        blend: wgpu::BlendState,
-                        depth_write: bool,
-                        polygon_mode: wgpu::PolygonMode| {
+        let pipeline = |label: &str, blend: wgpu::BlendState, depth_write: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -293,7 +274,7 @@ impl MeshListResources {
                     strip_index_format: None,
                     front_face: wgpu::FrontFace::Ccw,
                     cull_mode: None,
-                    polygon_mode,
+                    polygon_mode: wgpu::PolygonMode::Fill,
                     unclipped_depth: false,
                     conservative: false,
                 },
@@ -313,38 +294,34 @@ impl MeshListResources {
                 cache: None,
             })
         };
-        let edge_shader = shader::edge_shader(device);
-        let edge_uniforms = EdgeUniforms {
-            view_proj: MeshUniforms::default().view_proj,
-            color: EDGE_COLOR,
-            depth_offset: 0.0,
-            _padding: [0.0; 3],
-        };
-        let edge_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Mesh List Edge Uniform Buffer"),
-            contents: bytemuck::cast_slice(&[edge_uniforms]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let edge_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: edge_uniform_buffer.as_entire_binding(),
-            }],
-            label: Some("mesh_list_edge_bind_group"),
-        });
-        let edge_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Mesh List Edge Pipeline"),
+        let line_shader = shader::part_line_shader(device);
+        let view_proj = MeshUniforms::default().view_proj;
+        let edges = PartLineStyle::new(
+            device,
+            &bind_group_layout,
+            view_proj,
+            EDGE_COLOR,
+            LinePattern::Solid,
+        );
+        let face_lines = PartLineStyle::new(
+            device,
+            &bind_group_layout,
+            view_proj,
+            FACE_LINE_COLOR,
+            LinePattern::DashDot,
+        );
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mesh List Part Line Pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
-                module: &edge_shader,
-                entry_point: Some("vs_edge"),
-                buffers: &[Some(edge_vertex_layout()), Some(placement_layout())],
+                module: &line_shader,
+                entry_point: Some("vs_line"),
+                buffers: &[Some(line_vertex_layout()), Some(placement_layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &edge_shader,
-                entry_point: Some("fs_edge"),
+                module: &line_shader,
+                entry_point: Some("fs_line"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: Some(wgpu::BlendState::REPLACE),
@@ -377,12 +354,7 @@ impl MeshListResources {
             cache: None,
         });
         Self {
-            opaque_pipeline: pipeline(
-                "Mesh List Opaque Pipeline",
-                wgpu::BlendState::REPLACE,
-                true,
-                wgpu::PolygonMode::Fill,
-            ),
+            opaque_pipeline: pipeline("Mesh List Opaque Pipeline", wgpu::BlendState::REPLACE, true),
             translucent_pipeline: pipeline(
                 "Mesh List Translucent Pipeline",
                 // 色だけを混ぜ、描画先のアルファは変えない（ウィンドウが透けないようにする）
@@ -395,18 +367,10 @@ impl MeshListResources {
                     },
                 },
                 false,
-                wgpu::PolygonMode::Fill,
             ),
-            wireframe_pipeline: pipeline(
-                "Mesh List Wireframe Pipeline",
-                wgpu::BlendState::REPLACE,
-                true,
-                wgpu::PolygonMode::Line,
-            ),
-            edge_pipeline,
-            edge_uniforms,
-            edge_uniform_buffer,
-            edge_bind_group,
+            line_pipeline,
+            edges,
+            face_lines,
             bind_group_layout,
             meshes: BTreeMap::new(),
             colors: SharedByColor::default(),
@@ -418,9 +382,10 @@ impl MeshListResources {
                     usage: wgpu::BufferUsages::VERTEX,
                 },
             )),
-            view_proj: MeshUniforms::default().view_proj,
-            wireframe: false,
-            edges_visible: true,
+            view_proj,
+            half_height_pixels: 0.0,
+            projection_y_scale: 0.0,
+            shading_visible: true,
         }
     }
 
@@ -458,7 +423,7 @@ impl MeshListResources {
     ) -> Result<(), GpuDataError> {
         // 前のメッシュを先に放す（新しいメッシュを置くメモリに使えるように）
         let previous = self.meshes.remove(&key).map(|mesh| mesh.color);
-        let (part, placed) = match place_part(device, &item.vertices, &item.indices, &[], &[]) {
+        let (part, placed) = match place_part(device, &item.vertices, &item.indices, None) {
             Ok(part) => (part, Ok(())),
             Err(error) => (None, Err(error)),
         };
@@ -484,13 +449,7 @@ impl MeshListResources {
         let mut placed_parts: Vec<Option<GpuPart>> = Vec::with_capacity(parts.len());
         // 部品を 1 つずつ置き、置いた部品の頂点と頂点番号はすぐに放す
         for part in parts {
-            match place_part(
-                device,
-                &part.vertices,
-                &part.indices,
-                &part.edge_points,
-                &part.edge_starts,
-            ) {
+            match place_part(device, &part.vertices, &part.indices, Some(&part)) {
                 Ok(part) => placed_parts.push(part),
                 Err(error) => {
                     // 最初の誤りを残す
@@ -556,28 +515,45 @@ impl MeshListResources {
         }
     }
 
-    /// ワイヤーフレームの表示にするか
-    pub fn set_wireframe(&mut self, wireframe: bool) {
-        self.wireframe = wireframe;
+    /// 線を持つ部品の三角形（シェーディング）を描くか
+    ///
+    /// 線の色は、面の上に描くか背景の上に描くかで替え、どちらでも面上線を稜線より薄く見せる
+    pub fn set_shading_visible(&mut self, queue: &wgpu::Queue, visible: bool) {
+        self.shading_visible = visible;
+        let (edge, face_line) = if visible {
+            (EDGE_COLOR, FACE_LINE_COLOR)
+        } else {
+            (EDGE_COLOR_WITHOUT_SHADING, FACE_LINE_COLOR_WITHOUT_SHADING)
+        };
+        self.edges.set_color(queue, edge);
+        self.face_lines.set_color(queue, face_line);
     }
 
     /// 稜線の線を描くか
     pub fn set_edges_visible(&mut self, visible: bool) {
-        self.edges_visible = visible;
+        self.edges.visible = visible;
     }
 
-    pub fn edges_visible(&self) -> bool {
-        self.edges_visible
+    /// 面上線を描くか
+    pub fn set_face_lines_visible(&mut self, visible: bool) {
+        self.face_lines.visible = visible;
     }
 
-    /// 稜線の点をカメラの側へ寄せる距離（表示の座標の長さ。面と稜線の表示の許容誤差の和）を `offset` にする
-    pub fn set_edge_depth_offset(&mut self, queue: &wgpu::Queue, offset: f32) {
-        self.edge_uniforms.depth_offset = offset;
-        queue.write_buffer(
-            &self.edge_uniform_buffer,
-            0,
-            bytemuck::cast_slice(&[self.edge_uniforms]),
-        );
+    /// 面上線の模様を `pattern` にする
+    pub fn set_face_line_pattern(&mut self, queue: &wgpu::Queue, pattern: LinePattern) {
+        self.face_lines.set_pattern(queue, pattern);
+    }
+
+    /// 線の点をカメラの側へ寄せる距離（表示の座標の長さ。面と稜線の表示の許容誤差の和）を `offset` にする
+    pub fn set_line_depth_offset(&mut self, queue: &wgpu::Queue, offset: f32) {
+        self.edges.set_depth_offset(queue, offset);
+        self.face_lines.set_depth_offset(queue, offset);
+    }
+
+    /// 描く画面の高さ（画素）を `height` にする（線の模様の長さを、画面の画素で決める）
+    pub fn set_viewport_height(&mut self, queue: &wgpu::Queue, height: u32) {
+        self.half_height_pixels = height as f32 / 2.0;
+        self.write_line_cameras(queue);
     }
 
     /// カメラ行列を更新する
@@ -589,12 +565,8 @@ impl MeshListResources {
     ) {
         let view_proj = build_view_projection_matrix(view_matrix, proj_matrix);
         self.view_proj = view_proj;
-        self.edge_uniforms.view_proj = view_proj;
-        queue.write_buffer(
-            &self.edge_uniform_buffer,
-            0,
-            bytemuck::cast_slice(&[self.edge_uniforms]),
-        );
+        self.projection_y_scale = proj_matrix[1][1].abs();
+        self.write_line_cameras(queue);
         for (color, uniform) in self.colors.iter() {
             let uniforms = MeshUniforms {
                 view_proj,
@@ -609,20 +581,12 @@ impl MeshListResources {
         }
     }
 
-    /// 不透明なメッシュ、稜線の線、半透明のメッシュの順に描く（ワイヤーフレームの表示では、すべてのメッシュの
-    /// 三角形の辺と、稜線の線を描く）
+    /// 不透明なメッシュ、稜線の線と面上線、半透明のメッシュの順に描く（シェーディングを出さないときは、線を持つ部品の
+    /// 三角形を描かない）
     pub fn render<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
-        if self.wireframe {
-            render_pass.set_pipeline(&self.wireframe_pipeline);
-            for mesh in self.meshes.values() {
-                draw(render_pass, &self.colors, mesh);
-            }
-            self.render_edges(render_pass);
-            return;
-        }
         for translucent in [false, true] {
             if translucent {
-                self.render_edges(render_pass);
+                self.render_lines(render_pass);
             }
             let pipeline = if translucent {
                 &self.translucent_pipeline
@@ -630,11 +594,10 @@ impl MeshListResources {
                 &self.opaque_pipeline
             };
             render_pass.set_pipeline(pipeline);
-            for mesh in self
-                .meshes
-                .values()
-                .filter(|mesh| mesh.is_translucent() == translucent)
-            {
+            for mesh in self.meshes.values().filter(|mesh| {
+                mesh.is_translucent() == translucent
+                    && (self.shading_visible || !mesh.part.has_lines())
+            }) {
                 draw(render_pass, &self.colors, mesh);
             }
         }
@@ -642,21 +605,32 @@ impl MeshListResources {
 }
 
 impl MeshListResources {
-    /// すべてのメッシュの稜線の線を描く（描かない設定なら描かない）
-    fn render_edges<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
-        if !self.edges_visible {
-            return;
+    /// 線の描き方の行列と、表示の座標の長さ 1 の画素の数を書く
+    fn write_line_cameras(&mut self, queue: &wgpu::Queue) {
+        let pixels_per_unit = self.half_height_pixels * self.projection_y_scale;
+        for style in [&mut self.edges, &mut self.face_lines] {
+            style.set_camera(queue, self.view_proj, pixels_per_unit);
         }
-        render_pass.set_pipeline(&self.edge_pipeline);
-        render_pass.set_bind_group(0, &self.edge_bind_group, &[]);
-        for mesh in self.meshes.values() {
-            let Some(edges) = &mesh.part.edges else {
+    }
+
+    /// すべてのメッシュの稜線の線と面上線を描く（描かない設定の線は描かない）
+    fn render_lines<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
+        render_pass.set_pipeline(&self.line_pipeline);
+        for (style, face_lines) in [(&self.edges, false), (&self.face_lines, true)] {
+            if !style.visible {
                 continue;
-            };
-            render_pass.set_vertex_buffer(0, edges.points.slice(..));
-            render_pass.set_vertex_buffer(1, mesh.placement.slice(..));
-            render_pass.set_index_buffer(edges.indices.slice(..), wgpu::IndexFormat::Uint32);
-            render_pass.draw_indexed(0..edges.index_count, 0, 0..1);
+            }
+            render_pass.set_bind_group(0, &style.bind_group, &[]);
+            for mesh in self.meshes.values() {
+                let lines = if face_lines {
+                    &mesh.part.face_lines
+                } else {
+                    &mesh.part.edges
+                };
+                if let Some(lines) = lines {
+                    lines.draw(render_pass, &mesh.placement);
+                }
+            }
         }
     }
 }
@@ -706,8 +680,8 @@ fn draw<'a>(
     }
 }
 
-/// 部品の三角形（頂点 `vertices` と頂点番号 `indices`）と稜線の線（点 `edge_points`、線ごとの初めの位置
-/// `edge_starts`）を GPU に置く（三角形がなければ `None`。稜線の線を置けなければ、警告を出し、三角形だけを置く）
+/// 部品の三角形（頂点 `vertices` と頂点番号 `indices`）と、部品 `lines` の稜線の線と面上線を GPU に置く（三角形も線も
+/// なければ `None`。線を置けなければ、警告を出し、その線を描かない）
 ///
 /// # Errors
 ///
@@ -716,72 +690,42 @@ fn place_part(
     device: &wgpu::Device,
     vertices: &[MeshVertex],
     indices: &[u32],
-    edge_points: &[[f32; 3]],
-    edge_starts: &[u32],
+    lines: Option<&MeshListPart>,
 ) -> Result<Option<GpuPart>, GpuDataError> {
-    if vertices.is_empty() || indices.is_empty() {
-        return Ok(None);
-    }
-    let triangles = compact_indexed_parts(device, "Mesh List Buffer", vertices, indices)?;
-    let edges = place_edges(device, edge_points, edge_starts).unwrap_or_else(|error| {
-        tracing::warn!("the edge lines of a part are not drawn: {error}");
-        None
-    });
-    Ok(Some(Arc::new(GpuPartData { triangles, edges })))
-}
-
-/// 稜線の線（点 `points`、線ごとの初めの位置 `starts`）を GPU に置く（線がなければ `None`）
-///
-/// # Errors
-///
-/// GPU のメモリが足りないなどで置けない場合。
-fn place_edges(
-    device: &wgpu::Device,
-    points: &[[f32; 3]],
-    starts: &[u32],
-) -> Result<Option<GpuEdges>, GpuDataError> {
-    if points.is_empty() || starts.is_empty() {
-        return Ok(None);
-    }
-    let error = |reason| GpuDataError {
-        what: "edge points",
-        count: points.len(),
-        reason,
+    let triangles = if vertices.is_empty() || indices.is_empty() {
+        Vec::new()
+    } else {
+        compact_indexed_parts(device, "Mesh List Buffer", vertices, indices)?
     };
-    let indices = edge_strip_indices(starts, points.len() as u32);
-    let point_buffer = checked_buffer(
-        device,
-        "Mesh List Edge Point Buffer",
-        wgpu::BufferUsages::VERTEX,
-        bytemuck::cast_slice(points),
-    )
-    .map_err(error)?;
-    let index_buffer = checked_buffer(
-        device,
-        "Mesh List Edge Index Buffer",
-        wgpu::BufferUsages::INDEX,
-        bytemuck::cast_slice(&indices),
-    )
-    .map_err(error)?;
-    Ok(Some(GpuEdges {
-        points: point_buffer,
-        indices: index_buffer,
-        index_count: indices.len() as u32,
-    }))
+    let placed = |what: &'static str, points: &[[f32; 3]], starts: &[u32]| {
+        place_lines(device, what, points, starts).unwrap_or_else(|error| {
+            tracing::warn!("the lines of a part are not drawn: {error}");
+            None
+        })
+    };
+    let (edges, face_lines) = lines.map_or((None, None), |part| {
+        (
+            placed("edge points", &part.edge_points, &part.edge_starts),
+            placed(
+                "face line points",
+                &part.face_line_points,
+                &part.face_line_starts,
+            ),
+        )
+    });
+    if triangles.is_empty() && edges.is_none() && face_lines.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(GpuPartData {
+        triangles,
+        edges,
+        face_lines,
+    })))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EDGE_STRIP_RESTART, SharedByColor, color_key, edge_strip_indices};
-
-    #[test]
-    fn edge_strips_are_separated_by_the_restart_index() {
-        assert_eq!(
-            edge_strip_indices(&[0, 2, 5], 7),
-            vec![0, 1, EDGE_STRIP_RESTART, 2, 3, 4, EDGE_STRIP_RESTART, 5, 6]
-        );
-        assert_eq!(edge_strip_indices(&[0], 2), vec![0, 1]);
-    }
+    use super::{SharedByColor, color_key};
 
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     const GLASS: [f32; 4] = [0.5, 0.5, 0.5, 0.4];

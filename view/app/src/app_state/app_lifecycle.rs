@@ -41,6 +41,8 @@ impl AppState {
             let stage = self.renderer.get_stage_mut();
             stage.on_surface_resized(&self.graphic.device, (size.width, size.height));
         }
+        // 線の模様の長さを、画面の画素で決めるため、画面の高さを伝え直す
+        self.reconfigure_part_lines();
 
         self.update_camera_uniforms();
     }

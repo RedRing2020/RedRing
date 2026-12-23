@@ -73,6 +73,24 @@ const SETTINGS_PANEL_TEMPLATE_JA: &[(&str, &str)] = &[
         "settings.product_shape_display.edge",
         "稜線の表示の許容誤差（稜線と線の離れ）",
     ),
+    ("settings.part_lines.edges", "稜線を表示する"),
+    (
+        "settings.part_lines.face_lines",
+        "面上線（面の範囲の中央の U・V 方向の線）を表示する",
+    ),
+    ("settings.part_lines.pattern", "面上線の線の種類"),
+    ("settings.part_lines.pattern.solid", "実線"),
+    ("settings.part_lines.pattern.dashed", "破線"),
+    ("settings.part_lines.pattern.dash_dot", "一点鎖線"),
+    ("settings.shading_off.intro", "シェーディングを消すとき"),
+    (
+        "settings.shading_off.hide",
+        "シェーディング非表示（速さ優先。面の三角形を残し、すぐに表示し直せます）",
+    ),
+    (
+        "settings.shading_off.release",
+        "シェーディング OFF（メモリ優先。面の三角形を放し、表示し直すときに作り直します）",
+    ),
     ("settings.header.view_controls", "View 操作設定"),
     (
         "settings.view.controls_summary",
@@ -210,6 +228,24 @@ const SETTINGS_PANEL_TEMPLATE_EN: &[(&str, &str)] = &[
     (
         "settings.product_shape_display.edge",
         "Edge display tolerance (edges to lines)",
+    ),
+    ("settings.part_lines.edges", "Show edges"),
+    (
+        "settings.part_lines.face_lines",
+        "Show face lines (U and V lines through the middle of each face)",
+    ),
+    ("settings.part_lines.pattern", "Face line type"),
+    ("settings.part_lines.pattern.solid", "Solid"),
+    ("settings.part_lines.pattern.dashed", "Dashed"),
+    ("settings.part_lines.pattern.dash_dot", "Dash-dot"),
+    ("settings.shading_off.intro", "When shading is turned off"),
+    (
+        "settings.shading_off.hide",
+        "Hide shading (speed first: keeps the face triangles so shading comes back at once)",
+    ),
+    (
+        "settings.shading_off.release",
+        "Shading off (memory first: frees the face triangles and makes them again when shading comes back)",
     ),
     ("settings.header.view_controls", "View Controls"),
     (
