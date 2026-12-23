@@ -126,11 +126,16 @@ impl AppState {
     }
 
     /// 表示中のシェルが変わった後に呼ぶ。シェーディングの三角形を作っている途中なら、新しく表示したシェルの三角形も
-    /// 作るよう、作り直す
+    /// 作るよう、作り直す（取り消しを頼まれていれば、作り直さずに捨てる）
     pub(super) fn after_visible_shells_change(&mut self) {
         if let Some(running) = self.shading_preparation.take() {
+            let cancelled = running.preparation.is_cancel_requested();
             running.preparation.request_cancel();
-            self.start_shading_preparation();
+            if cancelled {
+                tracing::info!("shading preparation cancelled");
+            } else {
+                self.start_shading_preparation();
+            }
         }
     }
 
