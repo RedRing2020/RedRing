@@ -82,16 +82,25 @@ impl AppState {
         tracing::info!("Shading hidden");
     }
 
-    /// 文書の表示用の三角形を放し、三角形のない表示に描き直す（文書が三角形を作らない設定でも、置き場に残っている
-    /// 三角形は放す。表示に三角形があったときだけ描き直す）
+    /// 文書の表示用の三角形を放し、三角形のない表示に描き直す（文書が三角形を作らない設定でも、置き場と表示に残って
+    /// いる三角形は放す。描き直せない間は、線の描き方だけをシェーディングを消した設定にする）
     fn release_shading_meshes(&mut self) {
         let mut display = self.document.display_settings();
-        let drawn = display.shading;
         display.shading = false;
         self.document.set_display_settings(display);
         self.document.release_display_meshes();
-        if drawn && self.cutting_animation.is_none() && self.product_tree_editable() {
+        if self.cutting_animation.is_none() && self.product_tree_editable() {
             self.rebuild_product_shape_stage();
+        } else {
+            self.reconfigure_part_lines();
+        }
+    }
+
+    /// 取り消したシェーディングの三角形の作成で作り終えた三角形を、消し方がメモリ優先なら放す（作成が止まった後、
+    /// または止まるのを頼んだ後に呼ぶ）
+    fn release_cancelled_shading_meshes(&self) {
+        if self.app_settings.part_line_display().shading_off == ShadingOff::Release {
+            self.document.release_display_meshes();
         }
     }
 
@@ -126,16 +135,15 @@ impl AppState {
     }
 
     /// 表示中のシェルが変わった後に呼ぶ。シェーディングの三角形を作っている途中なら、新しく表示したシェルの三角形も
-    /// 作るよう、作り直す（取り消しを頼まれていれば、作り直さずに捨てる）
+    /// 作るよう、作り直す（取り消しを頼まれていれば、作り直さず、止まった後に取り消しとして受け取る）
     pub(super) fn after_visible_shells_change(&mut self) {
-        if let Some(running) = self.shading_preparation.take() {
-            let cancelled = running.preparation.is_cancel_requested();
+        let restart = self
+            .shading_preparation
+            .as_ref()
+            .is_some_and(|running| !running.preparation.is_cancel_requested());
+        if restart && let Some(running) = self.shading_preparation.take() {
             running.preparation.request_cancel();
-            if cancelled {
-                tracing::info!("shading preparation cancelled");
-            } else {
-                self.start_shading_preparation();
-            }
+            self.start_shading_preparation();
         }
     }
 
@@ -167,6 +175,7 @@ impl AppState {
         if outcome != DisplayMeshPreparationOutcome::Prepared
             || running.preparation.is_cancel_requested()
         {
+            self.release_cancelled_shading_meshes();
             tracing::info!(elapsed_ms, "shading preparation cancelled");
             return;
         }

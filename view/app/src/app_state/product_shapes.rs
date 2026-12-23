@@ -157,8 +157,10 @@ impl AppState {
         if !self.product_tree_editable() {
             return;
         }
+        let display = self.document.display_settings();
         self.before_visible_shells_change();
         if !self.document.set_tree_item_visible(&item, visible) {
+            self.document.set_display_settings(display);
             return;
         }
         self.after_visible_shells_change();
