@@ -103,6 +103,8 @@ impl AppState {
                 }
             }
         }
+        // 開く間に変えた稜線の表示の許容誤差を、取り消した・開けなかったときも反映する
+        self.apply_edge_chord_tolerance();
     }
 
     /// モデルファイルの読み込みの結果 `outcome` を受け取り、読めたら表示用の三角形を作り始める
@@ -116,10 +118,11 @@ impl AppState {
         let read_ms = millis_since(*started);
         match outcome {
             ModelFileReadingOutcome::Read(file) if !reading.is_cancel_requested() => {
-                let document =
+                let mut document =
                     super::machining_conditions::with_default_names(self.ui_locale, |names| {
                         SpaceModelDocument::from_model_file(file, names)
                     });
+                document.set_display_settings(self.app_settings.product_shape_display());
                 let preparation = document.start_display_mesh_preparation();
                 self.model_open = Some(RunningModelOpen {
                     command: open.command,

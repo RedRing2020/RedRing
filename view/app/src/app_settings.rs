@@ -1,4 +1,4 @@
-//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧・STEP の読み込みでのモデルの許容誤差の決め方）を、利用者ごとのフォルダの JSON のファイルに保存する。
+//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧・STEP の読み込みでのモデルの許容誤差の決め方・製品形状の面と稜線の表示の許容誤差）を、利用者ごとのフォルダの JSON のファイルに保存する。
 //!
 //! 置き場所は、Windows では `%APPDATA%\RedRing\settings.json`、ほかの OS では `$XDG_CONFIG_HOME/RedRing/settings.json`
 //! （ない場合は `~/.config/RedRing/settings.json`）。知らない項目は、書くときにそのまま残す（後の版の設定を消さない）。
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use viewmodel::message_catalog::UiLocale;
+use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
 use viewmodel::step_reading::StepToleranceMatching;
 
 /// 設定のフォルダの名前
@@ -30,6 +31,12 @@ pub(crate) struct AppSettings {
     /// 形状のないモデルに STEP を読むときの、モデルの許容誤差の決め方（`match`・`ask`）
     #[serde(skip_serializing_if = "Option::is_none")]
     step_tolerance: Option<String>,
+    /// 製品形状の面の表示の許容誤差（mm）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    face_display_tolerance: Option<f64>,
+    /// 製品形状の稜線の表示の許容誤差（mm）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edge_display_tolerance: Option<f64>,
     /// この版の知らない項目（書くときにそのまま残す）
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -75,6 +82,27 @@ impl AppSettings {
             StepToleranceMatching::Ask => "ask",
         };
         self.step_tolerance = Some(code.to_string());
+    }
+}
+
+impl AppSettings {
+    /// 製品形状の表示の設定（ない・正の有限の値でない許容誤差は、既定の値）
+    pub(crate) fn product_shape_display(&self) -> ProductShapeDisplaySettings {
+        let default = ProductShapeDisplaySettings::default();
+        let valid = |value: Option<f64>, default: f64| {
+            value
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(default)
+        };
+        ProductShapeDisplaySettings {
+            chord_tolerance: valid(self.face_display_tolerance, default.chord_tolerance),
+            edge_chord_tolerance: valid(self.edge_display_tolerance, default.edge_chord_tolerance),
+        }
+    }
+
+    pub(crate) fn set_product_shape_display(&mut self, display: ProductShapeDisplaySettings) {
+        self.face_display_tolerance = Some(display.chord_tolerance);
+        self.edge_display_tolerance = Some(display.edge_chord_tolerance);
     }
 }
 
@@ -196,6 +224,29 @@ mod tests {
             unknown.step_tolerance_matching(),
             StepToleranceMatching::Match
         );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_saved_display_tolerances_are_read_back_and_invalid_values_give_the_default() {
+        let path = temp_settings_path("display_tolerances");
+        let mut settings = AppSettings::default();
+        let default = ProductShapeDisplaySettings::default();
+        assert_eq!(settings.product_shape_display(), default);
+        let changed = ProductShapeDisplaySettings {
+            chord_tolerance: 0.2,
+            edge_chord_tolerance: 0.005,
+        };
+        settings.set_product_shape_display(changed);
+        save_settings(&path, &settings).unwrap();
+        assert_eq!(
+            load_settings(&path).unwrap().product_shape_display(),
+            changed
+        );
+        let invalid: AppSettings =
+            serde_json::from_str(r#"{"face_display_tolerance":0.0,"edge_display_tolerance":-1.0}"#)
+                .unwrap();
+        assert_eq!(invalid.product_shape_display(), default);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

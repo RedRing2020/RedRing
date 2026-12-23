@@ -495,6 +495,7 @@ impl AppState {
         let meshes = mesh_stage
             .set_mesh_list(device, items)
             .and(mesh_stage.add_placed_mesh_list(device, parts, placements));
+        self.configure_edges(&mut mesh_stage);
         mesh_stage.set_overlay_toolpath_visible(self.toolpath_lines_visible);
         mesh_stage.set_overlay_tool_visible(self.tool_lines_visible);
         let lines = mesh_stage

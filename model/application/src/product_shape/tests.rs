@@ -949,8 +949,9 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
         .unwrap();
     store.set_visible(hidden, false).unwrap();
     let tolerance = 0.05;
+    let edge_tolerance = 0.01;
 
-    let work = store.display_mesh_work(tolerance);
+    let work = store.display_mesh_work(tolerance, edge_tolerance);
     // 同じ部品の 2 つの配置は 1 回だけ作り、表示していないシェルは作らない
     assert_eq!(work.brep_count(), 1);
     assert_eq!(work.finished_fraction(), 0.0);
@@ -961,15 +962,28 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
     let [first, second, sphere] = store.shells() else {
         panic!("three shells are held");
     };
+    // 稜線の線も、同じ置き場に残す
+    let edge_lines_ready = |shell: &ProductShellEntity| {
+        shell
+            .shell()
+            .meshes
+            .edge_lines
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(key, _)| *key == edge_tolerance.to_bits())
+    };
     for shell in [first, second] {
         assert!(shell.shell().mesh_ready(tolerance));
+        assert!(edge_lines_ready(shell));
     }
     assert!(!sphere.shell().mesh_ready(tolerance));
+    assert!(!edge_lines_ready(sphere));
 }
 
 #[test]
 fn display_mesh_work_without_shells_is_finished() {
-    let work = ProductShapeStore::new().display_mesh_work(0.05);
+    let work = ProductShapeStore::new().display_mesh_work(0.05, 0.01);
 
     assert_eq!(work.brep_count(), 0);
     assert_eq!(work.finished_fraction(), 1.0);

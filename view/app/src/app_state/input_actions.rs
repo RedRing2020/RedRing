@@ -129,6 +129,9 @@ impl AppState {
                 "w" => {
                     self.toggle_wireframe();
                 }
+                "W" => {
+                    self.toggle_edges();
+                }
                 "v" => {
                     self.toggle_toolpath_lines();
                 }

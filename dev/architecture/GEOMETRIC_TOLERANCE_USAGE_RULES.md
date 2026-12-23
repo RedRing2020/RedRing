@@ -113,7 +113,8 @@ STEP は、開いているモデルに加える（モデルの許容誤差は、
 
 | 値 | 持ち主 | 今の置き場 | 既定 | 渡す先 |
 |---|---|---|---|---|
-| 表示の許容弦誤差 | `viewmodel` の表示の設定 | `viewmodel` の `ProductShapeDisplaySettings`（このまま） | 0.05 mm | B-rep の三角形分割（表示の三角形） |
+| 面の表示の許容誤差 | `viewmodel` の表示の設定 | `viewmodel` の `ProductShapeDisplaySettings::chord_tolerance`（設定の画面で変え、アプリの設定のファイルに残す） | 0.05 mm | B-rep の三角形分割（表示の三角形） |
+| 稜線の表示の許容誤差 | `viewmodel` の表示の設定 | `viewmodel` の `ProductShapeDisplaySettings::edge_chord_tolerance`（同上。#1534） | 0.01 mm | B-rep の稜線の線（表示） |
 | 曲線の分け方・三角形分割の角度の上限 | `application` | `application` の `shell_mesh` の定数（#1513 で `analysis` の `tessellation` から移した） | 20 度 | `FaceTriangulationSettings::max_angle`・曲線を点に分ける設定 |
 | 1 つの面の頂点の数の上限・繰り返しの回数の上限 | `application` | `application` の `shell_mesh` の定数（このまま） | 200 万・64 回 | `FaceTriangulationSettings` |
 | 読み込みの要素の許容誤差の上限の比・ずれに掛ける倍率 | `application` | `application` の `step_import` の定数（#1513 で `analysis` の `import_tolerance` から移した） | 1e-3・1.5（移す順の 4 で 2） | `geo_step` の `ImportToleranceSettings` |

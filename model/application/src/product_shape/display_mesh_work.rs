@@ -1,6 +1,6 @@
-//! 表示用の三角形を、B-rep ごとに作る仕事
+//! 表示用の三角形と稜線の線を、B-rep ごとに作る仕事
 //!
-//! B-rep の三角形の置き場に、表示の許容弦誤差の三角形を作って残す。B-rep は 1 つずつ取るので、複数のスレッドから同時に
+//! B-rep の三角形の置き場に、表示の許容弦誤差の三角形と、稜線の表示の許容弦誤差の線を作って残す。B-rep は 1 つずつ取るので、複数のスレッドから同時に
 //! 進められる。読んだ STEP の形状（保管先に加える前）と、保管先の表示中のシェルの両方から作る。
 
 use std::sync::Arc;
@@ -21,6 +21,8 @@ pub struct DisplayMeshWork {
     pub(super) items: Vec<MeshItem>,
     /// 許容弦誤差のビット列
     key: u64,
+    /// 稜線の線の許容弦誤差のビット列
+    edge_key: u64,
     /// 次に取る B-rep の位置
     next: AtomicUsize,
     /// 三角形を作り終えた B-rep の面の数の合計
@@ -57,14 +59,20 @@ impl MeshItemFaces {
 }
 
 impl DisplayMeshWork {
-    /// B-rep の並び `items` の三角形を、許容弦誤差 `chord_tolerance` で作る仕事
-    pub(super) fn new(mut items: Vec<MeshItem>, chord_tolerance: f64) -> Self {
+    /// B-rep の並び `items` の三角形を許容弦誤差 `chord_tolerance` で、稜線の線を許容弦誤差
+    /// `edge_chord_tolerance` で作る仕事
+    pub(super) fn new(
+        mut items: Vec<MeshItem>,
+        chord_tolerance: f64,
+        edge_chord_tolerance: f64,
+    ) -> Self {
         // 面の多い B-rep から取る（最も時間のかかる B-rep を、最後に残さない）
         items.sort_by_key(|item| std::cmp::Reverse(item.faces.len()));
         Self {
             total_faces: items.iter().map(|item| item.faces.len()).sum(),
             items,
             key: chord_tolerance.to_bits(),
+            edge_key: edge_chord_tolerance.to_bits(),
             next: AtomicUsize::new(0),
             finished_faces: AtomicUsize::new(0),
         }
@@ -75,8 +83,8 @@ impl DisplayMeshWork {
         self.items.len()
     }
 
-    /// まだ取られていない B-rep を 1 つ取り、三角形を作って置き場に残す（三角形にできない面と、内側に点を足すのを
-    /// 上限で終えた面は、別の警告に出す）
+    /// まだ取られていない B-rep を 1 つ取り、三角形と稜線の線を作って置き場に残す（三角形にできない面と、内側に点を
+    /// 足すのを上限で終えた面と、点に分けられない稜線は、別の警告に出す）
     ///
     /// 取る B-rep が残っていなければ、何もせずに `false` を返す。
     pub fn triangulate_next(&self) -> bool {
@@ -113,6 +121,17 @@ impl DisplayMeshWork {
                     entity_id,
                     face_ids,
                 } => warn_untriangulated_faces(&mesh, face_ids, *entity_id),
+            }
+        }
+        let (_, failed) = item.meshes.edge_lines_or_build(self.edge_key, &item.brep);
+        if let Some(failed) = failed.filter(|&failed| failed > 0) {
+            match &item.faces {
+                MeshItemFaces::Step { file_name, .. } => {
+                    tracing::warn!(file = %file_name, failed, "edges of a shell cannot be divided into lines");
+                }
+                MeshItemFaces::Shell { entity_id, .. } => {
+                    tracing::warn!(%entity_id, failed, "edges of a shell cannot be divided into lines");
+                }
             }
         }
         self.finished_faces

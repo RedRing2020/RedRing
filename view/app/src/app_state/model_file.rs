@@ -285,10 +285,11 @@ impl AppState {
         match action {
             FileAction::New => {
                 if self.confirm_discard(&FileAction::New) {
-                    let document = super::machining_conditions::with_default_names(
+                    let mut document = super::machining_conditions::with_default_names(
                         self.ui_locale,
                         SpaceModelDocument::new,
                     );
+                    document.set_display_settings(self.app_settings.product_shape_display());
                     self.replace_document(document);
                     self.set_notice(Notice::ModelCreated);
                 }

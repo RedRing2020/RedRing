@@ -9,6 +9,7 @@ use egui::{
 };
 use viewmodel::cam_sim_visualization_converter::ToolWireframeVisualizationSettings;
 use viewmodel::message_catalog::UiLocale;
+use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
 use viewmodel::step_reading::StepToleranceMatching;
 use viewmodel::toolpath_converter::{
     DisplayCurveDiscretizationSettings, ToolPathVisualizationSettings,
@@ -83,7 +84,16 @@ pub struct SettingsPanelUiState {
     pub debug_scene_requested: Option<DebugSceneAction>,
     /// デバッグ用の表示の間か（「通常の表示に戻す」を押せる）
     pub debug_view_shown: bool,
+    /// 製品形状の面と稜線の表示の許容誤差
+    pub product_shape_display: ProductShapeDisplaySettings,
+    /// 製品形状の表示の許容誤差を変え終えたか（つまみを放した・入力を終えた）
+    pub product_shape_display_committed: bool,
 }
+
+/// 設定の画面で選べる、製品形状の表示の許容誤差の最小（mm）
+const MIN_DISPLAY_TOLERANCE_MM: f64 = 0.001;
+/// 設定の画面で選べる、製品形状の表示の許容誤差の最大（mm）
+const MAX_DISPLAY_TOLERANCE_MM: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CurveDiscretizationPreset {
@@ -243,6 +253,35 @@ impl SettingsPanelUiState {
                     if ui.button(reset_label).clicked() {
                         self.frame_step_distance_mm = initial;
                     }
+                }
+            });
+
+        let face_label = self.text("settings.product_shape_display.face");
+        let edge_label = self.text("settings.product_shape_display.edge");
+        CollapsingHeader::new(self.text("settings.header.product_shape_display"))
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(self.text("settings.product_shape_display.intro"));
+                for (value, label) in [
+                    (&mut self.product_shape_display.chord_tolerance, face_label),
+                    (
+                        &mut self.product_shape_display.edge_chord_tolerance,
+                        edge_label,
+                    ),
+                ] {
+                    ui.horizontal(|ui| {
+                        let response = ui.add(
+                            DragValue::new(value)
+                                .range(MIN_DISPLAY_TOLERANCE_MM..=MAX_DISPLAY_TOLERANCE_MM)
+                                .speed(MIN_DISPLAY_TOLERANCE_MM)
+                                .max_decimals(3)
+                                .suffix(" mm"),
+                        );
+                        if response.drag_stopped() || response.lost_focus() {
+                            self.product_shape_display_committed = true;
+                        }
+                        ui.label(label);
+                    });
                 }
             });
 

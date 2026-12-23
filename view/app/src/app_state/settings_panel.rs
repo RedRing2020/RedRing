@@ -47,6 +47,8 @@ impl AppState {
             redraw_animation_requested: false,
             debug_scene_requested: None,
             debug_view_shown: self.debug_view_shown(),
+            product_shape_display: self.product_shape_display,
+            product_shape_display_committed: false,
         }
     }
 
@@ -61,6 +63,16 @@ impl AppState {
             self.app_settings
                 .set_step_tolerance_matching(panel_state.step_tolerance_matching);
             self.save_app_settings();
+        }
+
+        self.product_shape_display = panel_state.product_shape_display;
+        if panel_state.product_shape_display_committed {
+            if self.app_settings.product_shape_display() != self.product_shape_display {
+                self.app_settings
+                    .set_product_shape_display(self.product_shape_display);
+                self.save_app_settings();
+            }
+            self.apply_edge_chord_tolerance();
         }
 
         if panel_state.redraw_animation_requested {

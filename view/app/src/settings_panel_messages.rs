@@ -60,6 +60,19 @@ const SETTINGS_PANEL_TEMPLATE_JA: &[(&str, &str)] = &[
         "settings.frame_step.reset_on_import",
         "取り込むたびに、ツールパスの全長の 1/100 に戻します。1 コマより短い場合は 1 コマ移ります。",
     ),
+    ("settings.header.product_shape_display", "製品形状の表示"),
+    (
+        "settings.product_shape_display.intro",
+        "面の表示の許容誤差は、次にモデルを開く・新しく作るときから使います。稜線の表示の許容誤差は、変えるとすぐに描き直します。",
+    ),
+    (
+        "settings.product_shape_display.face",
+        "面の表示の許容誤差（面と三角形の離れ）",
+    ),
+    (
+        "settings.product_shape_display.edge",
+        "稜線の表示の許容誤差（稜線と線の離れ）",
+    ),
     ("settings.header.view_controls", "View 操作設定"),
     (
         "settings.view.controls_summary",
@@ -181,6 +194,22 @@ const SETTINGS_PANEL_TEMPLATE_EN: &[(&str, &str)] = &[
     (
         "settings.frame_step.reset_on_import",
         "Reset to 1/100 of the toolpath length on each import. Moves at least one frame.",
+    ),
+    (
+        "settings.header.product_shape_display",
+        "Product Shape Display",
+    ),
+    (
+        "settings.product_shape_display.intro",
+        "The face display tolerance is used from the next time a model is opened or created. Changing the edge display tolerance redraws the shape.",
+    ),
+    (
+        "settings.product_shape_display.face",
+        "Face display tolerance (faces to triangles)",
+    ),
+    (
+        "settings.product_shape_display.edge",
+        "Edge display tolerance (edges to lines)",
     ),
     ("settings.header.view_controls", "View Controls"),
     (
