@@ -69,6 +69,15 @@ pub struct PlacedMeshListItem {
     pub color: [f32; 4],
 }
 
+/// 部品を配置の変換で描くメッシュを GPU に置けたか（それぞれ、GPU のメモリが足りないなどで置けないものがあれば、
+/// 最初の誤り）
+pub struct PlacedMeshesResult {
+    /// 部品の三角形と配置の変換（置けないメッシュは描かない）
+    pub meshes: Result<(), GpuDataError>,
+    /// 部品の稜線の線と面上線（置けない線は、その線だけを描かない）
+    pub lines: Result<(), GpuDataError>,
+}
+
 /// 恒等変換の行列（列の並び）
 const IDENTITY_PLACEMENT: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
@@ -423,32 +432,44 @@ impl MeshListResources {
     ) -> Result<(), GpuDataError> {
         // 前のメッシュを先に放す（新しいメッシュを置くメモリに使えるように）
         let previous = self.meshes.remove(&key).map(|mesh| mesh.color);
-        let (part, placed) = place_part(device, &item.vertices, &item.indices, None);
-        let identity = part.map(|part| (part, Arc::clone(&self.identity_placement)));
+        // 線を渡さないので、置けない線はない
+        let placed = place_part(device, &item.vertices, &item.indices, None);
+        let identity = placed
+            .as_ref()
+            .ok()
+            .and_then(|(part, _)| part.clone())
+            .map(|part| (part, Arc::clone(&self.identity_placement)));
         self.replace_mesh(device, key, previous, identity, item.color);
-        placed
+        placed.map(|_| ())
     }
 
     /// 部品の三角形 `parts` を、受け取りながら GPU に 1 つずつ置き（置いた部品の頂点と頂点番号はすぐに放す）、
     /// キーと、部品を配置の変換で描くメッシュ `meshes` を加える（同じキーのメッシュは差し替える。三角形のない
     /// 部品のメッシュは描かない）
     ///
-    /// # Errors
-    ///
-    /// GPU のメモリが足りないなどで置けない部品の三角形・線や配置の変換がある場合（三角形・配置の変換を置けない
-    /// メッシュは描かず、置けない線はその線だけを描かない。ほかは置く。最初の誤りを返す）。
+    /// 三角形・配置の変換を置けないメッシュは描かず、置けない線はその線だけを描かず、ほかは置いて、置けたかを返す。
     pub fn add_placed_meshes(
         &mut self,
         device: &wgpu::Device,
         parts: impl IntoIterator<Item = MeshListPart>,
         meshes: Vec<(u64, PlacedMeshListItem)>,
-    ) -> Result<(), GpuDataError> {
+    ) -> PlacedMeshesResult {
         let mut result = Ok(());
+        let mut lines = Ok(());
         let mut placed_parts: Vec<Option<GpuPart>> = Vec::new();
         for part in parts {
-            let (placed, error) = place_part(device, &part.vertices, &part.indices, Some(&part));
-            // 最初の誤りを残す
-            result = result.and(error);
+            let placed = match place_part(device, &part.vertices, &part.indices, Some(&part)) {
+                Ok((placed, placed_lines)) => {
+                    // 最初の誤りを残す
+                    lines = lines.and(placed_lines);
+                    placed
+                }
+                Err(error) => {
+                    // 最初の誤りを残す
+                    result = result.and(Err(error));
+                    None
+                }
+            };
             placed_parts.push(placed);
         }
         for (key, item) in meshes {
@@ -465,7 +486,10 @@ impl MeshListResources {
             }
             self.replace_mesh(device, key, previous, placed.ok(), item.color);
         }
-        result
+        PlacedMeshesResult {
+            meshes: result,
+            lines,
+        }
     }
 
     /// キー `key` に、部品の三角形と配置の変換の組 `placed` を色 `color` で描くメッシュを置く（`placed` が
@@ -674,21 +698,21 @@ fn draw<'a>(
 }
 
 /// 部品の三角形（頂点 `vertices` と頂点番号 `indices`）と、部品 `lines` の稜線の線と面上線を GPU に置き、置いた部品
-/// （三角形も線もなければ `None`）と、置けなかったものの最初の誤りを返す（三角形を置けなければ、部品を置かない。線を
-/// 置けなければ、その線だけを描かない）
+/// （三角形も線もなければ `None`）と、置けなかった線の最初の誤りを返す（置けない線は、その線だけを描かない）
+///
+/// # Errors
+///
+/// GPU のメモリが足りないなどで、三角形を置けない場合（部品を置かない）。
 fn place_part(
     device: &wgpu::Device,
     vertices: &[MeshVertex],
     indices: &[u32],
     lines: Option<&MeshListPart>,
-) -> (Option<GpuPart>, Result<(), GpuDataError>) {
+) -> Result<(Option<GpuPart>, Result<(), GpuDataError>), GpuDataError> {
     let triangles = if vertices.is_empty() || indices.is_empty() {
         Vec::new()
     } else {
-        match compact_indexed_parts(device, "Mesh List Buffer", vertices, indices) {
-            Ok(triangles) => triangles,
-            Err(error) => return (None, Err(error)),
-        }
+        compact_indexed_parts(device, "Mesh List Buffer", vertices, indices)?
     };
     let mut result = Ok(());
     let mut placed = |what: &'static str, points: &[[f32; 3]], starts: &[u32]| {
@@ -711,14 +735,14 @@ fn place_part(
         )
     });
     if triangles.is_empty() && edges.is_none() && face_lines.is_none() {
-        return (None, result);
+        return Ok((None, result));
     }
     let part = Arc::new(GpuPartData {
         triangles,
         edges,
         face_lines,
     });
-    (Some(part), result)
+    Ok((Some(part), result))
 }
 
 #[cfg(test)]

@@ -2,25 +2,21 @@
 
 use super::AppState;
 use super::cutting_simulation::line_vertices;
-use render::gpu_buffer::GpuDataError;
-use render::mesh_list::{MeshListPart, PlacedMeshListItem};
+use render::mesh_list::{MeshListPart, PlacedMeshListItem, PlacedMeshesResult};
 use render::vertex_3d::convert_vertex_data_to_mesh_vertices;
 use stage::MeshStage;
 use viewmodel::product_shape_converter::{ProductShapeMeshes, ProductShapePlacement};
 
 /// 製品形状の部品を 1 つずつ作ってメッシュステージに置き（作った部品の配列は、GPU に置いたらすぐに放す）、キー
 /// （エンティティの順の番号）と配置のメッシュを加える。`bounds` があれば、部品を持っている間に、その部品の配置ごとの
-/// 表示の座標の範囲（最小と最大の位置）を足す
-///
-/// # Errors
-///
-/// GPU のメモリが足りないなどで、置けない部品や配置がある場合（そのメッシュは描かない）。
+/// 表示の座標の範囲（最小と最大の位置）を足して、置けたかを返す（置けないメッシュは描かず、置けない線は、その線だけを
+/// 描かない）
 pub(super) fn add_product_shapes(
     mesh_stage: &mut MeshStage,
     device: &wgpu::Device,
     meshes: &ProductShapeMeshes<'_>,
     mut bounds: Option<&mut Vec<[f32; 3]>>,
-) -> Result<(), GpuDataError> {
+) -> PlacedMeshesResult {
     let mut part_placements: Vec<Vec<&ProductShapePlacement>> = Vec::new();
     for placement in &meshes.placements {
         if part_placements.len() <= placement.part {
@@ -235,7 +231,7 @@ impl AppState {
         ));
         // 頂点の位置を写さずに、部品を置きながら、配置ごとの範囲だけを集める
         let mut bounds = fit_camera.then(Vec::new);
-        let meshes = add_product_shapes(
+        let placed = add_product_shapes(
             &mut mesh_stage,
             &self.graphic.device,
             &self.document.visible_meshes(),
@@ -243,7 +239,8 @@ impl AppState {
         );
         let fit = bounds.map(Self::build_camera_fit);
         self.configure_part_lines(&mut mesh_stage);
-        self.report_not_drawn(meshes, crate::help_ui::Notice::ShapesNotDrawn);
+        self.report_not_drawn(placed.meshes, crate::help_ui::Notice::ShapesNotDrawn);
+        self.report_not_drawn(placed.lines, crate::help_ui::Notice::LinesNotDrawn);
         if let Some(fit) = fit {
             match fit {
                 Some(fit) => self.apply_camera_fit(fit),

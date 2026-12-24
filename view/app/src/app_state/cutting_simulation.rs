@@ -491,19 +491,20 @@ impl AppState {
 
         let device = &self.graphic.device;
         let mut mesh_stage = Box::new(MeshStage::new(device, self.graphic.config.format));
-        let meshes = mesh_stage
-            .set_mesh_list(device, items)
-            .and(add_product_shapes(
-                &mut mesh_stage,
-                device,
-                &self.document.visible_meshes(),
-                None,
-            ));
+        let stock = mesh_stage.set_mesh_list(device, items);
+        let product = add_product_shapes(
+            &mut mesh_stage,
+            device,
+            &self.document.visible_meshes(),
+            None,
+        );
+        let meshes = stock.and(product.meshes);
         self.configure_part_lines(&mut mesh_stage);
         mesh_stage.set_overlay_toolpath_visible(self.toolpath_lines_visible);
         mesh_stage.set_overlay_tool_visible(self.tool_lines_visible);
-        let lines = mesh_stage
-            .set_overlay_toolpath_line_data(device, &self.toolpath_lines(animation))
+        let lines = product
+            .lines
+            .and(mesh_stage.set_overlay_toolpath_line_data(device, &self.toolpath_lines(animation)))
             .and(mesh_stage.set_overlay_tool_line_data(
                 device,
                 &line_vertices(

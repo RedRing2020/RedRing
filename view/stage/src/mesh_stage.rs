@@ -8,7 +8,10 @@ use render::{
     gpu_buffer::GpuDataError,
     line::LineResources,
     mesh::MeshResources,
-    mesh_list::{LinePattern, MeshListItem, MeshListPart, MeshListResources, PlacedMeshListItem},
+    mesh_list::{
+        LinePattern, MeshListItem, MeshListPart, MeshListResources, PlacedMeshListItem,
+        PlacedMeshesResult,
+    },
     vertex_3d::MeshVertex,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -187,15 +190,13 @@ impl MeshStage {
 
     /// 重ねて描くメッシュに、部品の三角形 `parts`（受け取りながら GPU に 1 つずつ置き、同じ部品のメッシュで共有する）と、キーと、部品を配置の変換で描くメッシュ `meshes` を加える（同じキーのメッシュは差し替える）
     ///
-    /// # Errors
-    ///
-    /// GPU のメモリが足りないなどで、置けない部品がある場合（その部品のメッシュは描かない）。
+    /// 三角形・配置の変換を置けないメッシュは描かず、置けない線はその線だけを描かず、ほかは置いて、置けたかを返す。
     pub fn add_placed_mesh_list(
         &mut self,
         device: &Device,
         parts: impl IntoIterator<Item = MeshListPart>,
         meshes: Vec<(u64, PlacedMeshListItem)>,
-    ) -> Result<(), GpuDataError> {
+    ) -> PlacedMeshesResult {
         self.mesh_list(device)
             .add_placed_meshes(device, parts, meshes)
     }
