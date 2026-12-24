@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use cam_algorithms::SolverGeometry;
@@ -227,10 +227,26 @@ impl ShellMeshCache {
     /// B-rep `brep` の、許容弦誤差 `key` の三角形と、この呼び出しで作ったか（置き場になければ作って残す。置き場が
     /// 一杯なら、古いものを捨てる。別のスレッドで作っていれば、作り終えるのを待つ）
     fn mesh_or_build(self: &Arc<Self>, key: u64, brep: &Brep<f64>) -> (Arc<ShellMesh>, bool) {
+        self.mesh_or_build_unless_stopped(key, brep, &AtomicBool::new(false))
+            .expect("the triangulation is never stopped")
+    }
+
+    /// [`Self::mesh_or_build`] と同じ。ただし、作り始める前に `stopped` が立っていれば、作らずに `None` を返す
+    /// （`stopped` は置き場の鍵を持って確かめる。`stopped` を立てた後に [`Self::release`] で捨てれば、捨てた後に
+    /// 三角形が置き場に残らない）
+    fn mesh_or_build_unless_stopped(
+        self: &Arc<Self>,
+        key: u64,
+        brep: &Brep<f64>,
+        stopped: &AtomicBool,
+    ) -> Option<(Arc<ShellMesh>, bool)> {
         let mut meshes = self.lock();
         loop {
             if let Some(mesh) = meshes.get(key) {
-                return (mesh, false);
+                return Some((mesh, false));
+            }
+            if stopped.load(Ordering::SeqCst) {
+                return None;
             }
             if !meshes.building.contains(&key) {
                 break;
@@ -242,7 +258,7 @@ impl ShellMeshCache {
         }
         let building = Building::start(self, &mut meshes, key);
         drop(meshes);
-        (building.build(brep), true)
+        Some((building.build(brep), true))
     }
 }
 

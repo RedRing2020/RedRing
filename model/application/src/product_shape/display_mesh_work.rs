@@ -5,7 +5,7 @@
 //! 進められる。読んだ STEP の形状（保管先に加える前）と、保管先の表示中のシェルの両方から作る。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use geo_entity::{EntityId, FaceId};
 use geo_topology::Brep;
@@ -30,6 +30,8 @@ pub struct DisplayMeshWork {
     finished_faces: AtomicUsize,
     /// すべての B-rep の面の数の合計
     total_faces: usize,
+    /// 止めるよう頼まれた（これから作り始める三角形は作らない）
+    stopped: AtomicBool,
 }
 
 /// 三角形を作る B-rep と、その置き場・三角形にできない面の警告に出す名前
@@ -76,7 +78,14 @@ impl DisplayMeshWork {
             edge_key: edge_chord_tolerance.to_bits(),
             next: AtomicUsize::new(0),
             finished_faces: AtomicUsize::new(0),
+            stopped: AtomicBool::new(false),
         }
+    }
+
+    /// これから作り始める三角形を作らないようにする（作っている途中の三角形は作り終える。止めた後に置き場から
+    /// 捨てた三角形は、置き場に戻らない）
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
     }
 
     /// 三角形を作る B-rep の数
@@ -113,7 +122,12 @@ impl DisplayMeshWork {
     /// B-rep `item` の、許容弦誤差 `key` の三角形を作って置き場に残す（作ったときは、三角形にできない面と、内側に
     /// 点を足すのを上限で終えた面を、警告に出す）
     fn triangulate(&self, item: &MeshItem, key: u64) {
-        let (mesh, built) = item.meshes.mesh_or_build(key, &item.brep);
+        let Some((mesh, built)) =
+            item.meshes
+                .mesh_or_build_unless_stopped(key, &item.brep, &self.stopped)
+        else {
+            return;
+        };
         if built {
             match &item.faces {
                 MeshItemFaces::Step { file_name, faces } => {

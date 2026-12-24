@@ -1226,3 +1226,25 @@ fn meshes_released_while_being_built_are_not_kept() {
     assert!(built);
     assert!(cache.lock().get(key).is_some());
 }
+
+#[test]
+fn stopped_triangulation_does_not_start_building_meshes() {
+    const CHORD_TOLERANCE: f64 = 0.01;
+    let key = CHORD_TOLERANCE.to_bits();
+    let brep = test_fixtures::cube_brep();
+    let cache = Arc::new(ShellMeshCache::default());
+    let stopped = std::sync::atomic::AtomicBool::new(true);
+    assert!(
+        cache
+            .mesh_or_build_unless_stopped(key, &brep, &stopped)
+            .is_none()
+    );
+    assert!(cache.lock().get(key).is_none());
+    assert!(cache.lock().building.is_empty());
+    // 置き場にある三角形は、止めた後も返す
+    cache.mesh_or_build(key, &brep);
+    let (_, built) = cache
+        .mesh_or_build_unless_stopped(key, &brep, &stopped)
+        .expect("the cached mesh is returned");
+    assert!(!built);
+}

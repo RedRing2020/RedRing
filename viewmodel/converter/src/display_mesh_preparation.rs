@@ -84,8 +84,8 @@ impl DisplayMeshPreparation {
 ///
 /// 作るスレッドの数は、使えるスレッドの数から 1 つ引いた数（画面のスレッドの分を残す。1 つは作る）と、B-rep の数の
 /// 小さいほうにする。このスレッドは、作るスレッドが終わるのを待ちながら、進み具合を知らせ、取り消しを確かめる
-/// （1 つの B-rep に時間がかかっていても、取り消しをすぐに返せる）。取り消しで返ると、作るスレッドは、作りかけの
-/// B-rep を作り終えてから止まる。
+/// （1 つの B-rep に時間がかかっていても、取り消しをすぐに返せる）。取り消しで返る前に、仕事を止める（作るスレッドは、
+/// 作りかけの B-rep を作り終えてから止まり、新しく三角形を作り始めない）。
 pub(crate) fn triangulate_display_meshes<P, E>(
     work: &Arc<DisplayMeshWork>,
     context: &TaskContext<P>,
@@ -118,6 +118,7 @@ pub(crate) fn triangulate_display_meshes<P, E>(
     }
     while !workers.is_empty() {
         if context.is_cancel_requested() {
+            work.stop();
             return Err(TaskFailure::Cancelled);
         }
         context.report_progress(progress(work));
@@ -134,6 +135,7 @@ pub(crate) fn triangulate_display_meshes<P, E>(
         workers = running;
     }
     if context.is_cancel_requested() {
+        work.stop();
         return Err(TaskFailure::Cancelled);
     }
     context.report_progress(progress(work));

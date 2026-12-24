@@ -106,8 +106,9 @@ impl AppState {
     /// STEP ファイル `path` から新しい空間モデルを作る読み込みを、コマンド `command` の処理として、別のスレッドで
     /// 始める（新しい文書は、既定のモデルの許容誤差で作り、名前は STEP のファイルの名前にする）
     pub(super) fn start_new_model_import(&mut self, command: CommandId, path: PathBuf) {
-        // 読み終えると文書を入れ替えるため、今の文書のシェーディングの三角形の作成は取り消す
-        self.discard_shading_preparation();
+        // 読み終えると文書を入れ替えるため、今の文書のシェーディングの三角形の作成に取り消しを頼む（読み込むのを取り消した・
+        // 読めなかったときは今の文書が残るため、止まった後に取り消しとして受け取る）
+        self.cancel_shading_preparation();
         let mut document = super::machining_conditions::with_default_names(
             self.ui_locale,
             SpaceModelDocument::new,
