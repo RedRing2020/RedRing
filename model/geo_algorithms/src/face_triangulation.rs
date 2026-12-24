@@ -12,12 +12,14 @@
 //! 境界の点は、そのまま三角形の頂点にする（境界に点を足さない）。足すのは、切れ目と極の点と、内側の点だけ。
 
 mod blend;
+mod center_lines;
 mod region;
 mod triangulate;
 
 #[cfg(test)]
 mod tests;
 
+pub use center_lines::CenterLines;
 pub use region::FaceRegion;
 
 /// 曲面の内側に置く格子のマスの対角線の、許容弦誤差から決まる刻みに対する比。マスを分けた三角形の離れを

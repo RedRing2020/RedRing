@@ -1,5 +1,6 @@
 use super::AppState;
 use crate::settings_panel_ui::SettingsPanelUiState;
+use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
 
 impl AppState {
     pub fn toggle_settings_panel(&mut self) {
@@ -49,6 +50,7 @@ impl AppState {
             debug_view_shown: self.debug_view_shown(),
             product_shape_display: self.product_shape_display,
             product_shape_display_committed: false,
+            part_line_display: self.app_settings.part_line_display(),
         }
     }
 
@@ -65,7 +67,10 @@ impl AppState {
             self.save_app_settings();
         }
 
-        self.product_shape_display = panel_state.product_shape_display;
+        self.product_shape_display = ProductShapeDisplaySettings {
+            shading: self.app_settings.product_shape_display().shading,
+            ..panel_state.product_shape_display
+        };
         if panel_state.product_shape_display_committed {
             if self.app_settings.product_shape_display() != self.product_shape_display {
                 self.app_settings
@@ -74,6 +79,8 @@ impl AppState {
             }
             self.apply_edge_chord_tolerance();
         }
+
+        self.apply_part_line_display(panel_state.part_line_display);
 
         if panel_state.redraw_animation_requested {
             self.redraw_cutting_animation();

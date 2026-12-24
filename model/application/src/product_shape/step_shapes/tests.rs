@@ -214,7 +214,7 @@ fn reading_stops_when_cancellation_is_requested() {
 #[test]
 fn display_meshes_are_built_once_for_each_brep_before_the_shapes_are_added() {
     let (shapes, _) = read(&step(&(PART.to_string() + ASSEMBLY)));
-    let work = shapes.display_mesh_work(CHORD_TOLERANCE, CHORD_TOLERANCE);
+    let work = shapes.display_mesh_work(Some(CHORD_TOLERANCE), CHORD_TOLERANCE);
     // 2 つの出現は、同じ B-rep を使う
     assert_eq!(work.brep_count(), 1);
     let before = work.progress();
@@ -270,7 +270,7 @@ fn display_meshes_are_built_from_several_threads_without_repeating_a_brep() {
         StepImportReport::default(),
         ModelTolerance::DEFAULT,
     );
-    let work = shapes.display_mesh_work(CHORD_TOLERANCE, CHORD_TOLERANCE);
+    let work = shapes.display_mesh_work(Some(CHORD_TOLERANCE), CHORD_TOLERANCE);
     assert_eq!(work.brep_count(), breps.len());
     // 面の多い B-rep から取る
     assert!(

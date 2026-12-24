@@ -405,7 +405,7 @@ impl AppState {
             import_ms,
             elapsed_ms = super::model_file::millis_since(started),
             endpoints = animation_endpoints,
-            "Imported the cutting simulation (Space to play, k/j to step, drag the progress bar to scrub, w for wireframe)"
+            "Imported the cutting simulation (Space to play, k/j to step, drag the progress bar to scrub)"
         );
     }
 
@@ -418,7 +418,7 @@ impl AppState {
     /// 取り込んだ切削アニメーションの、設定で変わる線（ツールパスの線・工具の線）と素材の色を今の設定で描き直す
     ///
     /// 素材の面と製品形状のメッシュは作り直さない（素材は色だけを変える）。ただし、最後のコマで色分けの入・切が変わった
-    /// 場合は、素材の面がすべて作り直されて届く。今のコマ・カメラ・ワイヤーフレームの状態は保つ。
+    /// 場合は、素材の面がすべて作り直されて届く。今のコマ・カメラの状態は保つ。
     pub(super) fn redraw_cutting_animation(&mut self) {
         let Some(animation) = &self.cutting_animation else {
             // 切削アニメーションがなければ、選んだ工程の CL の線を描き直す
@@ -495,7 +495,7 @@ impl AppState {
         let meshes = mesh_stage
             .set_mesh_list(device, items)
             .and(mesh_stage.add_placed_mesh_list(device, parts, placements));
-        self.configure_edges(&mut mesh_stage);
+        self.configure_part_lines(&mut mesh_stage);
         mesh_stage.set_overlay_toolpath_visible(self.toolpath_lines_visible);
         mesh_stage.set_overlay_tool_visible(self.tool_lines_visible);
         let lines = mesh_stage

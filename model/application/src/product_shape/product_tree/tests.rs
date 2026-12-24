@@ -174,14 +174,26 @@ fn hiding_a_path_hides_the_paths_below_it_but_not_other_occurrences_of_the_part(
     assert_eq!(assembly.store.visible_face_references(), visible);
     assert_eq!(assembly.store.visible_placed_shells().len(), 1);
     assert_eq!(assembly.store.face_references(), all);
-    assert_eq!(assembly.store.display_mesh_work(0.1, 0.1).brep_count(), 1);
+    assert_eq!(
+        assembly
+            .store
+            .display_mesh_work(Some(0.1), 0.1)
+            .brep_count(),
+        1
+    );
 
     // 部品のすべての出現を隠せば、部品の三角形は作らない
     assembly
         .store
         .set_path_visible(&assembly.lone, false)
         .unwrap();
-    assert_eq!(assembly.store.display_mesh_work(0.1, 0.1).brep_count(), 0);
+    assert_eq!(
+        assembly
+            .store
+            .display_mesh_work(Some(0.1), 0.1)
+            .brep_count(),
+        0
+    );
     assert!(assembly.store.visible_placed_shells().is_empty());
 
     // 隠し直しても変わらない。表示に戻せば、下の道筋も表示に戻る

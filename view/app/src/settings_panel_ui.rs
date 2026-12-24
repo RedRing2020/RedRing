@@ -1,3 +1,4 @@
+use crate::app_settings::{PartLineDisplay, ShadingOff};
 use crate::app_state::SnapshotShadedColorSettings;
 use crate::settings_panel_messages::{
     resolve_settings_panel_text, resolve_settings_panel_text_with_args,
@@ -7,6 +8,7 @@ use crate::snapshot_overlay_renderer::SnapshotOverlayStyle;
 use egui::{
     Align2, CollapsingHeader, Context, DragValue, Rect, RichText, ScrollArea, Slider, Window,
 };
+use render::mesh_list::LinePattern;
 use viewmodel::cam_sim_visualization_converter::ToolWireframeVisualizationSettings;
 use viewmodel::message_catalog::UiLocale;
 use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
@@ -88,6 +90,8 @@ pub struct SettingsPanelUiState {
     pub product_shape_display: ProductShapeDisplaySettings,
     /// 製品形状の表示の許容誤差を変え終えたか（つまみを放した・入力を終えた）
     pub product_shape_display_committed: bool,
+    /// 製品形状の線の表示と、シェーディングの消し方
+    pub(crate) part_line_display: PartLineDisplay,
 }
 
 /// 設定の画面で選べる、製品形状の表示の許容誤差の最小（mm）
@@ -283,6 +287,7 @@ impl SettingsPanelUiState {
                         ui.label(label);
                     });
                 }
+                self.show_part_line_display(ui);
             });
 
         CollapsingHeader::new(self.text("settings.header.view_controls"))
@@ -405,6 +410,40 @@ impl SettingsPanelUiState {
                     });
                 }
             });
+    }
+
+    /// 製品形状の稜線と面上線の表示、面上線の線の種類、シェーディングの消し方
+    fn show_part_line_display(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        let edges_label = self.text("settings.part_lines.edges");
+        let face_lines_label = self.text("settings.part_lines.face_lines");
+        ui.checkbox(&mut self.part_line_display.edges, edges_label);
+        ui.checkbox(&mut self.part_line_display.face_lines, face_lines_label);
+        ui.label(self.text("settings.part_lines.pattern"));
+        let patterns = [
+            (LinePattern::Solid, "settings.part_lines.pattern.solid"),
+            (LinePattern::Dashed, "settings.part_lines.pattern.dashed"),
+            (LinePattern::DashDot, "settings.part_lines.pattern.dash_dot"),
+        ];
+        ui.horizontal(|ui| {
+            for (pattern, key) in patterns {
+                let label = self.text(key);
+                ui.radio_value(
+                    &mut self.part_line_display.face_line_pattern,
+                    pattern,
+                    label,
+                );
+            }
+        });
+        ui.separator();
+        ui.label(self.text("settings.shading_off.intro"));
+        for (shading_off, key) in [
+            (ShadingOff::Hide, "settings.shading_off.hide"),
+            (ShadingOff::Release, "settings.shading_off.release"),
+        ] {
+            let label = self.text(key);
+            ui.radio_value(&mut self.part_line_display.shading_off, shading_off, label);
+        }
     }
 
     fn show_file_tab(&mut self, ui: &mut egui::Ui) {

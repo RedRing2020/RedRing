@@ -1,4 +1,4 @@
-//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧・STEP の読み込みでのモデルの許容誤差の決め方・製品形状の面と稜線の表示の許容誤差）を、利用者ごとのフォルダの JSON のファイルに保存する。
+//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧・STEP の読み込みでのモデルの許容誤差の決め方・製品形状の面と稜線の表示の許容誤差・シェーディングと線の表示）を、利用者ごとのフォルダの JSON のファイルに保存する。
 //!
 //! 置き場所は、Windows では `%APPDATA%\RedRing\settings.json`、ほかの OS では `$XDG_CONFIG_HOME/RedRing/settings.json`
 //! （ない場合は `~/.config/RedRing/settings.json`）。知らない項目は、書くときにそのまま残す（後の版の設定を消さない）。
@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use render::mesh_list::LinePattern;
 use viewmodel::message_catalog::UiLocale;
 use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
 use viewmodel::step_reading::StepToleranceMatching;
@@ -37,6 +39,21 @@ pub(crate) struct AppSettings {
     /// 製品形状の稜線の表示の許容誤差（mm）
     #[serde(skip_serializing_if = "Option::is_none")]
     edge_display_tolerance: Option<f64>,
+    /// 製品形状のシェーディングを出すか
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shading: Option<bool>,
+    /// シェーディングを消すときの、面の三角形の扱い（`hide`・`release`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shading_off: Option<String>,
+    /// 製品形状の稜線の線を出すか
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edge_lines: Option<bool>,
+    /// 製品形状の面上線を出すか
+    #[serde(skip_serializing_if = "Option::is_none")]
+    face_lines: Option<bool>,
+    /// 面上線の線の種類（`solid`・`dashed`・`dash_dot`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    face_line_pattern: Option<String>,
     /// この版の知らない項目（書くときにそのまま残す）
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -97,12 +114,89 @@ impl AppSettings {
         ProductShapeDisplaySettings {
             chord_tolerance: valid(self.face_display_tolerance, default.chord_tolerance),
             edge_chord_tolerance: valid(self.edge_display_tolerance, default.edge_chord_tolerance),
+            shading: self.shading.unwrap_or(default.shading),
         }
     }
 
+    /// 製品形状の表示の設定のうち、面と稜線の表示の許容誤差を `display` のものにする（シェーディングを出すかは、
+    /// [`Self::set_shading`] で変える）
     pub(crate) fn set_product_shape_display(&mut self, display: ProductShapeDisplaySettings) {
         self.face_display_tolerance = Some(display.chord_tolerance);
         self.edge_display_tolerance = Some(display.edge_chord_tolerance);
+    }
+
+    /// 製品形状のシェーディングを出すかを `shading` にする
+    pub(crate) fn set_shading(&mut self, shading: bool) {
+        self.shading = Some(shading);
+    }
+
+    /// 製品形状の線とシェーディングの消し方の設定（ない・知らない値のときは、既定の値）
+    pub(crate) fn part_line_display(&self) -> PartLineDisplay {
+        let default = PartLineDisplay::default();
+        PartLineDisplay {
+            edges: self.edge_lines.unwrap_or(default.edges),
+            face_lines: self.face_lines.unwrap_or(default.face_lines),
+            face_line_pattern: match self.face_line_pattern.as_deref() {
+                Some("solid") => LinePattern::Solid,
+                Some("dashed") => LinePattern::Dashed,
+                Some("dash_dot") => LinePattern::DashDot,
+                _ => default.face_line_pattern,
+            },
+            shading_off: match self.shading_off.as_deref() {
+                Some("release") => ShadingOff::Release,
+                Some("hide") => ShadingOff::Hide,
+                _ => default.shading_off,
+            },
+        }
+    }
+
+    pub(crate) fn set_part_line_display(&mut self, display: PartLineDisplay) {
+        self.edge_lines = Some(display.edges);
+        self.face_lines = Some(display.face_lines);
+        let pattern = match display.face_line_pattern {
+            LinePattern::Solid => "solid",
+            LinePattern::Dashed => "dashed",
+            LinePattern::DashDot => "dash_dot",
+        };
+        self.face_line_pattern = Some(pattern.to_string());
+        let shading_off = match display.shading_off {
+            ShadingOff::Hide => "hide",
+            ShadingOff::Release => "release",
+        };
+        self.shading_off = Some(shading_off.to_string());
+    }
+}
+
+/// シェーディングを消すときの、面の三角形の扱い
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShadingOff {
+    /// 三角形を残して、描かないだけにする（もう一度出すのが速い）
+    Hide,
+    /// 三角形を放す（メモリを減らす。もう一度出すときに作り直す）
+    Release,
+}
+
+/// 製品形状の線とシェーディングの消し方の設定
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PartLineDisplay {
+    /// 稜線の線を出すか
+    pub(crate) edges: bool,
+    /// 面上線を出すか
+    pub(crate) face_lines: bool,
+    /// 面上線の線の種類
+    pub(crate) face_line_pattern: LinePattern,
+    /// シェーディングを消すときの、面の三角形の扱い
+    pub(crate) shading_off: ShadingOff,
+}
+
+impl Default for PartLineDisplay {
+    fn default() -> Self {
+        Self {
+            edges: true,
+            face_lines: true,
+            face_line_pattern: LinePattern::DashDot,
+            shading_off: ShadingOff::Hide,
+        }
     }
 }
 
@@ -236,6 +330,7 @@ mod tests {
         let changed = ProductShapeDisplaySettings {
             chord_tolerance: 0.2,
             edge_chord_tolerance: 0.005,
+            ..default
         };
         settings.set_product_shape_display(changed);
         save_settings(&path, &settings).unwrap();
@@ -247,6 +342,30 @@ mod tests {
             serde_json::from_str(r#"{"face_display_tolerance":0.0,"edge_display_tolerance":-1.0}"#)
                 .unwrap();
         assert_eq!(invalid.product_shape_display(), default);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_saved_shading_and_line_display_are_read_back_and_unknown_values_give_the_default() {
+        let path = temp_settings_path("line_display");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.part_line_display(), PartLineDisplay::default());
+        assert!(settings.product_shape_display().shading);
+        let changed = PartLineDisplay {
+            edges: false,
+            face_lines: true,
+            face_line_pattern: LinePattern::Dashed,
+            shading_off: ShadingOff::Release,
+        };
+        settings.set_part_line_display(changed);
+        settings.set_shading(false);
+        save_settings(&path, &settings).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert_eq!(loaded.part_line_display(), changed);
+        assert!(!loaded.product_shape_display().shading);
+        let unknown: AppSettings =
+            serde_json::from_str(r#"{"face_line_pattern":"wavy","shading_off":"later"}"#).unwrap();
+        assert_eq!(unknown.part_line_display(), PartLineDisplay::default());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

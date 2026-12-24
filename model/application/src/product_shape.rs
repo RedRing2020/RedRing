@@ -14,15 +14,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use cam_algorithms::SolverGeometry;
 /// 表示用の三角形を、B-rep ごとに作る仕事
 pub use display_mesh_work::DisplayMeshWork;
 use display_mesh_work::{MeshItem, MeshItemFaces};
-pub use edge_lines::EdgeLines;
-use edge_lines::brep_edge_lines;
 /// 製品形状の面の形（NURBS 曲面・三角形メッシュ）の型
 pub use geo_algorithms::{NurbsSurface3D, TriangleMesh3D};
 use geo_algorithms::{
@@ -48,6 +46,8 @@ pub use product_structure::{
     OccurrenceRecord, PartDefinitionId, PartDefinitionRecord, PartDefinitionSource,
     ProductStructureRecord,
 };
+pub use shell_lines::{Polylines, ShellLines};
+use shell_lines::{ShellLineFailures, brep_shell_lines};
 /// シェルの面の、配置した三角形メッシュと、境界から来た離れを受け入れた面の位置と目安の組
 type SolverMesh = (TriangleMesh3D<f64>, Vec<(usize, f64)>);
 
@@ -202,8 +202,8 @@ struct ShellMeshCache {
     state: Mutex<ShellMeshes>,
     /// 作っていた三角形を作り終えた（置き場に残した、または作れずにやめた）
     built: Condvar,
-    /// 最後に作った稜線の線と、その許容弦誤差のビット列（表示の 1 つの許容弦誤差の分だけ残す）
-    edge_lines: Mutex<Option<(u64, Arc<EdgeLines>)>>,
+    /// 最後に作った稜線の線と面上線と、その許容弦誤差のビット列（表示の 1 つの許容弦誤差の分だけ残す）
+    lines: Mutex<Option<(u64, Arc<ShellLines>)>>,
 }
 
 /// 置き場の中身
@@ -215,6 +215,8 @@ struct ShellMeshes {
     building: Vec<u64>,
     /// 別のスレッドで作る途中で panic した三角形の、許容弦誤差のビット列（別のスレッドで作り直さない）
     failed: Vec<u64>,
+    /// 作っている間に捨てるよう頼まれた三角形の、許容弦誤差のビット列（作り終えても置き場に残さない）
+    released: Vec<u64>,
 }
 
 impl ShellMeshCache {
@@ -225,10 +227,26 @@ impl ShellMeshCache {
     /// B-rep `brep` の、許容弦誤差 `key` の三角形と、この呼び出しで作ったか（置き場になければ作って残す。置き場が
     /// 一杯なら、古いものを捨てる。別のスレッドで作っていれば、作り終えるのを待つ）
     fn mesh_or_build(self: &Arc<Self>, key: u64, brep: &Brep<f64>) -> (Arc<ShellMesh>, bool) {
+        self.mesh_or_build_unless_stopped(key, brep, &AtomicBool::new(false))
+            .expect("the triangulation is never stopped")
+    }
+
+    /// [`Self::mesh_or_build`] と同じ。ただし、作り始める前に `stopped` が立っていれば、作らずに `None` を返す
+    /// （`stopped` は置き場の鍵を持って確かめる。`stopped` を立てた後に [`Self::release`] で捨てれば、捨てた後に
+    /// 三角形が置き場に残らない）
+    fn mesh_or_build_unless_stopped(
+        self: &Arc<Self>,
+        key: u64,
+        brep: &Brep<f64>,
+        stopped: &AtomicBool,
+    ) -> Option<(Arc<ShellMesh>, bool)> {
         let mut meshes = self.lock();
         loop {
             if let Some(mesh) = meshes.get(key) {
-                return (mesh, false);
+                return Some((mesh, false));
+            }
+            if stopped.load(Ordering::SeqCst) {
+                return None;
             }
             if !meshes.building.contains(&key) {
                 break;
@@ -240,28 +258,54 @@ impl ShellMeshCache {
         }
         let building = Building::start(self, &mut meshes, key);
         drop(meshes);
-        (building.build(brep), true)
+        Some((building.build(brep), true))
     }
 }
 
 impl ShellMeshCache {
-    /// B-rep `brep` の、許容弦誤差 `key` の稜線の線と、この呼び出しで作ったときは、点に分けられなかった稜線の数
+    /// B-rep `brep` の、許容弦誤差 `key` の稜線の線と面上線と、この呼び出しで作ったときは、作れなかった稜線と面の数
     /// （置き場になければ作って残す。置き場には、最後に作った許容弦誤差の分だけ残す。作る間は、同じ置き場の線を
     /// 待たせる）
-    fn edge_lines_or_build(&self, key: u64, brep: &Brep<f64>) -> (Arc<EdgeLines>, Option<usize>) {
-        let mut cached = self
-            .edge_lines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+    fn lines_or_build(
+        &self,
+        key: u64,
+        brep: &Brep<f64>,
+    ) -> (Arc<ShellLines>, Option<ShellLineFailures>) {
+        let mut cached = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((cached_key, lines)) = cached.as_ref()
             && *cached_key == key
         {
             return (Arc::clone(lines), None);
         }
-        let (lines, failed) = brep_edge_lines(brep, f64::from_bits(key));
+        let (lines, failed) = brep_shell_lines(brep, f64::from_bits(key));
         let lines = Arc::new(lines);
         *cached = Some((key, Arc::clone(&lines)));
         (lines, Some(failed))
+    }
+
+    /// 許容弦誤差 `key` の三角形を、置き場から捨てる（作っている途中の三角形は、作り終えても置き場に残さない）
+    fn release(&self, key: u64) {
+        let mut meshes = self.lock();
+        meshes.meshes.retain(|(cached, _)| *cached != key);
+        if meshes.building.contains(&key) && !meshes.released.contains(&key) {
+            meshes.released.push(key);
+        }
+    }
+}
+
+/// 作れなかった稜線と面の数 `failed` を、`warn` で警告に出す（どちらもなければ出さない）
+fn warn_shell_line_failures(failed: Option<ShellLineFailures>, warn: impl Fn(&str, usize)) {
+    let Some(failed) = failed else {
+        return;
+    };
+    if failed.edges > 0 {
+        warn(
+            "edges of a shell cannot be divided into lines",
+            failed.edges,
+        );
+    }
+    if failed.faces > 0 {
+        warn("center lines of shell faces cannot be made", failed.faces);
     }
 }
 
@@ -290,10 +334,14 @@ impl Building {
         }
     }
 
-    /// B-rep `brep` を許容弦誤差 `key` で三角形に分けて置き場に残す（置き場が一杯なら、古いものを捨てる）
+    /// B-rep `brep` を許容弦誤差 `key` で三角形に分けて置き場に残す（置き場が一杯なら、古いものを捨てる。作って
+    /// いる間に捨てるよう頼まれていれば、残さない）
     fn build(self, brep: &Brep<f64>) -> Arc<ShellMesh> {
         let mesh = Arc::new(triangulate_brep(brep, f64::from_bits(self.key)));
         let mut meshes = self.cache.lock();
+        if meshes.released.contains(&self.key) {
+            return mesh;
+        }
         if meshes.meshes.len() == CACHED_SHELL_MESHES {
             meshes.meshes.remove(0);
         }
@@ -327,6 +375,7 @@ impl Drop for Building {
     fn drop(&mut self) {
         let mut meshes = self.cache.lock();
         meshes.building.retain(|key| *key != self.key);
+        meshes.released.retain(|key| *key != self.key);
         if std::thread::panicking() {
             meshes.failed.push(self.key);
         }
@@ -602,18 +651,18 @@ impl ProductShellEntity {
         Arc::ptr_eq(&self.shell().meshes, &other.shell().meshes)
     }
 
-    /// 稜線を許容弦誤差 `chord_tolerance` で点に分けた線を、配置を当てずに部品の座標で返す（閉じた面の継ぎ目の
-    /// 稜線は除く。置き場になければ作って残し、点に分けられない稜線の数を警告に出す。置き場には、最後に作った
+    /// 稜線と面上線を許容弦誤差 `chord_tolerance` で点に分けた線を、配置を当てずに部品の座標で返す（閉じた面の
+    /// 継ぎ目の稜線は除く。置き場になければ作って残し、作れない稜線と面の数を警告に出す。置き場には、最後に作った
     /// 許容弦誤差の分だけ残す）
-    pub fn edge_part_lines(&self, chord_tolerance: f64) -> Arc<EdgeLines> {
+    pub fn part_lines(&self, chord_tolerance: f64) -> Arc<ShellLines> {
         let shell = self.shell();
         let (lines, failed) = shell
             .meshes
-            .edge_lines_or_build(chord_tolerance.to_bits(), &shell.brep);
-        if let Some(failed) = failed.filter(|&failed| failed > 0) {
-            let entity_id = self.id();
-            tracing::warn!(%entity_id, failed, "edges of a shell cannot be divided into lines");
-        }
+            .lines_or_build(chord_tolerance.to_bits(), &shell.brep);
+        let entity_id = self.id();
+        warn_shell_line_failures(failed, |message, failed| {
+            tracing::warn!(%entity_id, failed, "{message}");
+        });
         lines
     }
 
@@ -1247,10 +1296,10 @@ impl ProductShapeStore {
             .collect()
     }
 
-    /// 表示中のシェルの稜線の線（許容弦誤差 `chord_tolerance`）のうち、置き場にないものを、B-rep ごとに別のスレッドに
-    /// 並べて作り、作り終えるまで待つ（同じ B-rep は 1 回。スレッドの数は、使えるスレッドの数まで。スレッドを作れ
-    /// なければ、残りはこのスレッドで作る）
-    pub fn build_edge_lines(&self, chord_tolerance: f64) {
+    /// 表示中のシェルの稜線の線と面上線（許容弦誤差 `chord_tolerance`）のうち、置き場にないものを、B-rep ごとに別の
+    /// スレッドに並べて作り、作り終えるまで待つ（同じ B-rep は 1 回。スレッドの数は、使えるスレッドの数まで。スレッドを
+    /// 作れなければ、残りはこのスレッドで作る）
+    pub fn build_lines(&self, chord_tolerance: f64) {
         let mut seen = HashSet::new();
         let shells: Vec<&ProductShellEntity> = self
             .visible_placed_shells()
@@ -1264,16 +1313,18 @@ impl ProductShapeStore {
         let next = AtomicUsize::new(0);
         let build_rest = || {
             while let Some(shell) = shells.get(next.fetch_add(1, Ordering::Relaxed)) {
-                shell.edge_part_lines(chord_tolerance);
+                shell.part_lines(chord_tolerance);
             }
         };
         std::thread::scope(|scope| {
             for _ in 1..threads {
                 let spawned = std::thread::Builder::new()
-                    .name("edge-lines".to_string())
+                    .name("shell-lines".to_string())
                     .spawn_scoped(scope, build_rest);
                 if let Err(error) = spawned {
-                    tracing::warn!("cannot start a thread to divide edges into lines: {error}");
+                    tracing::warn!(
+                        "cannot start a thread to divide edges and faces into lines: {error}"
+                    );
                     break;
                 }
             }
@@ -1281,12 +1332,12 @@ impl ProductShapeStore {
         });
     }
 
-    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`）と稜線の線（許容弦誤差
-    /// `edge_chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回。定義のシェルは、その定義の出現の道筋の
-    /// どれかが表示中のときだけ）
+    /// 表示中のシェルの表示用の三角形（許容弦誤差 `chord_tolerance`。`None` なら作らない）と稜線の線と面上線
+    /// （許容弦誤差 `edge_chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回。定義のシェルは、その定義の
+    /// 出現の道筋のどれかが表示中のときだけ）
     pub fn display_mesh_work(
         &self,
-        chord_tolerance: f64,
+        chord_tolerance: Option<f64>,
         edge_chord_tolerance: f64,
     ) -> DisplayMeshWork {
         let shown_definitions: HashSet<usize> = self
@@ -1325,6 +1376,18 @@ impl ProductShapeStore {
             })
             .collect();
         DisplayMeshWork::new(items, chord_tolerance, edge_chord_tolerance)
+    }
+
+    /// すべてのシェルの、許容弦誤差 `chord_tolerance` の三角形を、置き場から捨てる（ほかの許容弦誤差の三角形と、
+    /// 稜線の線と面上線は残す）
+    pub fn release_meshes(&self, chord_tolerance: f64) {
+        let mut seen = HashSet::new();
+        for entity in &self.shells {
+            let meshes = &entity.shell().meshes;
+            if seen.insert(Arc::as_ptr(meshes)) {
+                meshes.release(chord_tolerance.to_bits());
+            }
+        }
     }
 
     /// エンティティ `entity_id`（面単体かシェル）の表示・非表示を切り替える（定義のシェルは、その定義のすべての
@@ -1653,9 +1716,9 @@ impl ProductShapeStore {
 }
 
 mod display_mesh_work;
-mod edge_lines;
 mod product_structure;
 mod product_tree;
+mod shell_lines;
 mod shell_mesh;
 mod step_import;
 pub(crate) use step_import::geometry_tolerances;

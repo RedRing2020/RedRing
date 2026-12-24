@@ -8,13 +8,30 @@ use render::{
     gpu_buffer::GpuDataError,
     line::LineResources,
     mesh::MeshResources,
-    mesh_list::{MeshListItem, MeshListPart, MeshListResources, PlacedMeshListItem},
+    mesh_list::{LinePattern, MeshListItem, MeshListPart, MeshListResources, PlacedMeshListItem},
     vertex_3d::MeshVertex,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use wgpu::{CommandEncoder, Device, TextureFormat, TextureView};
 
 use crate::RenderStage;
+
+/// 重ねて描くメッシュの線と、線を持つ部品の三角形の描き方
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartLineSettings {
+    /// 線を持つ部品の三角形（シェーディング）を描くか
+    pub shading_visible: bool,
+    /// 稜線の線を描くか
+    pub edges_visible: bool,
+    /// 面上線を描くか
+    pub face_lines_visible: bool,
+    /// 面上線の模様
+    pub face_line_pattern: LinePattern,
+    /// 線の点をカメラの側へ寄せる距離（表示の座標の長さ。面と稜線の表示の許容誤差の和）
+    pub depth_offset: f32,
+    /// 描く画面の高さ（画素。線の模様の長さを、画面の画素で決める）
+    pub viewport_height: u32,
+}
 
 static MESH_STAGE_RENDER_LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -209,12 +226,8 @@ impl MeshStage {
 
     fn mesh_list(&mut self, device: &Device) -> &mut MeshListResources {
         let format = self.format;
-        let wireframe = self.mesh_resources.is_wireframe();
-        self.mesh_list_resources.get_or_insert_with(|| {
-            let mut mesh_list = MeshListResources::new(device, format);
-            mesh_list.set_wireframe(wireframe);
-            mesh_list
-        })
+        self.mesh_list_resources
+            .get_or_insert_with(|| MeshListResources::new(device, format))
     }
 
     /// ソリッド表示への線分重畳を無効化
@@ -251,32 +264,22 @@ impl MeshStage {
         }
     }
 
-    /// ワイヤーフレームモードを切り替え
-    pub fn toggle_wireframe(&mut self) {
-        self.mesh_resources.toggle_wireframe();
-        let wireframe = self.mesh_resources.is_wireframe();
+    /// 重ねて描くメッシュの線と、線を持つ部品の三角形の描き方を、`style` にする（メッシュを加えた後に設定する）
+    pub fn set_part_line_settings(&mut self, queue: &wgpu::Queue, style: PartLineSettings) {
         if let Some(mesh_list) = &mut self.mesh_list_resources {
-            mesh_list.set_wireframe(wireframe);
+            mesh_list.set_shading_visible(queue, style.shading_visible);
+            mesh_list.set_edges_visible(style.edges_visible);
+            mesh_list.set_face_lines_visible(style.face_lines_visible);
+            mesh_list.set_face_line_pattern(queue, style.face_line_pattern);
+            mesh_list.set_line_depth_offset(queue, style.depth_offset);
+            mesh_list.set_viewport_height(queue, style.viewport_height);
         }
     }
 
-    /// ワイヤーフレームモードかどうか
-    pub fn is_wireframe(&self) -> bool {
-        self.mesh_resources.is_wireframe()
-    }
-
-    /// 重ねて描くメッシュの稜線の線を描くか（メッシュを加えた後に設定する）
-    pub fn set_edges_visible(&mut self, visible: bool) {
+    /// 描く画面の高さ（画素）を `height` にする（線の模様の長さを、画面の画素で決める）
+    pub fn set_viewport_height(&mut self, queue: &wgpu::Queue, height: u32) {
         if let Some(mesh_list) = &mut self.mesh_list_resources {
-            mesh_list.set_edges_visible(visible);
-        }
-    }
-
-    /// 重ねて描くメッシュの稜線の点を、カメラの側へ寄せる距離（表示の座標の長さ。面と稜線の表示の許容誤差の和）を
-    /// `offset` にする（メッシュを加えた後に設定する）
-    pub fn set_edge_depth_offset(&mut self, queue: &wgpu::Queue, offset: f32) {
-        if let Some(mesh_list) = &mut self.mesh_list_resources {
-            mesh_list.set_edge_depth_offset(queue, offset);
+            mesh_list.set_viewport_height(queue, height);
         }
     }
 
@@ -488,11 +491,6 @@ impl RenderStage for MeshStage {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
-    }
-
-    fn toggle_wireframe_mode(&mut self) -> Option<bool> {
-        self.toggle_wireframe();
-        Some(self.is_wireframe())
     }
 
     fn set_mesh_base_color(&mut self, color: [f32; 4]) -> bool {

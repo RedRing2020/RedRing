@@ -40,16 +40,4 @@ impl AppState {
     pub fn log_camera_state(&self) {
         self.camera.log_state();
     }
-
-    /// ワイヤーフレーム表示を切り替え
-    pub fn toggle_wireframe(&mut self) {
-        let stage = self.renderer.get_stage_mut();
-        if let Some(is_wireframe) = stage.toggle_wireframe_mode() {
-            let mode = if is_wireframe { "wireframe" } else { "solid" };
-            tracing::info!("Switched the display mode to {}", mode);
-            return;
-        }
-
-        tracing::warn!("The current stage does not support the wireframe display");
-    }
 }

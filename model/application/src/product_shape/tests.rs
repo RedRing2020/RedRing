@@ -951,7 +951,7 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
     let tolerance = 0.05;
     let edge_tolerance = 0.01;
 
-    let work = store.display_mesh_work(tolerance, edge_tolerance);
+    let work = store.display_mesh_work(Some(tolerance), edge_tolerance);
     // 同じ部品の 2 つの配置は 1 回だけ作り、表示していないシェルは作らない
     assert_eq!(work.brep_count(), 1);
     assert_eq!(work.finished_fraction(), 0.0);
@@ -967,7 +967,7 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
         shell
             .shell()
             .meshes
-            .edge_lines
+            .lines
             .lock()
             .unwrap()
             .as_ref()
@@ -982,8 +982,46 @@ fn display_meshes_are_built_once_for_each_part_of_the_shown_shells() {
 }
 
 #[test]
+fn display_mesh_work_without_triangles_makes_only_the_lines_and_released_triangles_are_made_again()
+{
+    let mut store = ProductShapeStore::new();
+    store
+        .add_shell(
+            Arc::new(test_fixtures::cube_brep()),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    let (tolerance, edge_tolerance): (f64, f64) = (0.05, 0.01);
+    let lines_ready = |store: &ProductShapeStore| {
+        store.shells()[0]
+            .shell()
+            .meshes
+            .lines
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(key, _)| *key == edge_tolerance.to_bits())
+    };
+
+    // 三角形を作らない仕事は、稜線の線と面上線だけを置き場に残す
+    let work = store.display_mesh_work(None, edge_tolerance);
+    assert!(work.triangulate_next());
+    assert!(!store.shells()[0].shell().mesh_ready(tolerance));
+    assert!(lines_ready(&store));
+
+    // 三角形を作ってから捨てると、線は残り、三角形はなくなる
+    let work = store.display_mesh_work(Some(tolerance), edge_tolerance);
+    assert!(work.triangulate_next());
+    assert!(store.shells()[0].shell().mesh_ready(tolerance));
+    store.release_meshes(tolerance);
+    assert!(!store.shells()[0].shell().mesh_ready(tolerance));
+    assert!(lines_ready(&store));
+}
+
+#[test]
 fn display_mesh_work_without_shells_is_finished() {
-    let work = ProductShapeStore::new().display_mesh_work(0.05, 0.01);
+    let work = ProductShapeStore::new().display_mesh_work(Some(0.05), 0.01);
 
     assert_eq!(work.brep_count(), 0);
     assert_eq!(work.finished_fraction(), 1.0);
@@ -1170,4 +1208,66 @@ fn appending_too_many_placed_faces_or_an_overflowing_placement_adds_nothing() {
         (structure.definitions().len(), structure.paths().len()),
         (1, 1)
     );
+}
+
+#[test]
+fn meshes_released_while_being_built_are_not_kept() {
+    const CHORD_TOLERANCE: f64 = 0.01;
+    let key = CHORD_TOLERANCE.to_bits();
+    let brep = test_fixtures::cube_brep();
+    let cache = Arc::new(ShellMeshCache::default());
+    let building = Building::start(&cache, &mut cache.lock(), key);
+    cache.release(key);
+    let mesh = building.build(&brep);
+    assert!(!mesh.faces.is_empty());
+    assert!(cache.lock().get(key).is_none());
+    // 捨てた後に作り直した三角形は、置き場に残す
+    let (_, built) = cache.mesh_or_build(key, &brep);
+    assert!(built);
+    assert!(cache.lock().get(key).is_some());
+}
+
+#[test]
+fn stopped_triangulation_does_not_start_building_meshes() {
+    const CHORD_TOLERANCE: f64 = 0.01;
+    let key = CHORD_TOLERANCE.to_bits();
+    let brep = test_fixtures::cube_brep();
+    let cache = Arc::new(ShellMeshCache::default());
+    let stopped = std::sync::atomic::AtomicBool::new(true);
+    assert!(
+        cache
+            .mesh_or_build_unless_stopped(key, &brep, &stopped)
+            .is_none()
+    );
+    assert!(cache.lock().get(key).is_none());
+    assert!(cache.lock().building.is_empty());
+    // 置き場にある三角形は、止めた後も返す
+    cache.mesh_or_build(key, &brep);
+    let (_, built) = cache
+        .mesh_or_build_unless_stopped(key, &brep, &stopped)
+        .expect("the cached mesh is returned");
+    assert!(!built);
+}
+
+#[test]
+fn stopped_display_mesh_work_keeps_no_triangles_after_they_are_released() {
+    let mut store = ProductShapeStore::new();
+    store
+        .add_shell(
+            Arc::new(test_fixtures::cube_brep()),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    let (tolerance, edge_tolerance): (f64, f64) = (0.05, 0.01);
+    // 前の仕事を止めてすぐ次の仕事を始め、それも止めてから三角形を捨てる（作り直した後の取り消し）
+    let previous = store.display_mesh_work(Some(tolerance), edge_tolerance);
+    previous.stop();
+    let restarted = store.display_mesh_work(Some(tolerance), edge_tolerance);
+    restarted.stop();
+    store.release_meshes(tolerance);
+    // 止めた仕事は、捨てた後に B-rep を取っても三角形を作らない（稜線の線と面上線は作る）
+    assert!(previous.triangulate_next());
+    assert!(restarted.triangulate_next());
+    assert!(!store.shells()[0].shell().mesh_ready(tolerance));
 }

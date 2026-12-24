@@ -63,11 +63,11 @@ impl StepShapes {
         (self.shapes, self.meshes, self.report)
     }
 
-    /// 表示用の三角形（許容弦誤差 `chord_tolerance`）と稜線の線（許容弦誤差 `edge_chord_tolerance`）を、B-rep
-    /// ごとに作る仕事（同じ B-rep は 1 回）
+    /// 表示用の三角形（許容弦誤差 `chord_tolerance`。`None` なら作らない）と稜線の線と面上線（許容弦誤差
+    /// `edge_chord_tolerance`）を、B-rep ごとに作る仕事（同じ B-rep は 1 回）
     pub fn display_mesh_work(
         &self,
-        chord_tolerance: f64,
+        chord_tolerance: Option<f64>,
         edge_chord_tolerance: f64,
     ) -> DisplayMeshWork {
         let mut seen = HashSet::new();

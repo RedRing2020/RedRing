@@ -2351,3 +2351,45 @@ fn a_grid_over_the_point_limit_follows_the_local_steps() {
     );
     assert!(columns(0.0, 0.5) + columns(0.51, 1.0) <= 20);
 }
+
+#[test]
+fn center_lines_of_a_plane_with_a_hole_are_cut_by_the_hole() {
+    // 10 × 4 の長方形の中央に 2 × 2 の穴がある面では、中央の線が穴で 2 つに分かれる
+    let loops = vec![
+        rectangle(0, (0.0, 0.0), (10.0, 4.0), 2, false),
+        rectangle(100, (4.0, 1.0), (6.0, 3.0), 1, true),
+    ];
+    let lines = region(&loops, &Plane, &settings(0.01))
+        .unwrap()
+        .center_lines()
+        .unwrap();
+    assert_eq!((lines.u, lines.v), (5.0, 2.0));
+    assert_eq!(lines.v_spans, vec![(0.0, 1.0), (3.0, 4.0)]);
+    assert_eq!(lines.u_spans, vec![(0.0, 4.0), (6.0, 10.0)]);
+}
+
+/// 周期の全体を通る区間の長さを、周期と同じとみなす差
+const PERIOD_LENGTH_TOLERANCE: f64 = 1.0e-12;
+
+#[test]
+fn center_lines_of_a_cylinder_band_cross_the_seam_as_one_line() {
+    // 円柱の帯（継ぎ目の切れ目を入れた範囲）の v が一定の線は、周期の全体を 1 つの区間で通る
+    let radius = 5.0;
+    let cylinder = Cylinder { radius };
+    let loops = [
+        ring(0, line((0.0, 0.0), (TAU, 0.0), 36)),
+        ring(UPPER, line((TAU, 3.0), (0.0, 3.0), 36)),
+    ];
+    let lines = region(&loops, &cylinder, &settings(0.01))
+        .unwrap()
+        .center_lines()
+        .unwrap();
+    assert_eq!(lines.v, 1.5);
+    assert_eq!(lines.u_spans.len(), 1);
+    let (start, end) = lines.u_spans[0];
+    assert!(
+        (end - start - TAU).abs() < PERIOD_LENGTH_TOLERANCE,
+        "{start} {end}"
+    );
+    assert_eq!(lines.v_spans, vec![(0.0, 3.0)]);
+}

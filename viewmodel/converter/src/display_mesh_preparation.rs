@@ -22,6 +22,8 @@ const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// 結果を受け取らずに手放すと、取り消しを頼む。
 pub struct DisplayMeshPreparation {
     task: BackgroundTask<(), Infallible, f32>,
+    /// 三角形を作る仕事（取り消しを頼むときに、すぐ止める）
+    work: Arc<DisplayMeshWork>,
 }
 
 /// 表示用の三角形の作成の結果
@@ -39,14 +41,15 @@ impl DisplayMeshPreparation {
     /// スレッドを作れなければ、今のスレッドで終わりまで行う（結果の受け取り方は同じ）。
     pub(crate) fn start(work: DisplayMeshWork) -> Self {
         let work = Arc::new(work);
+        let running = Arc::clone(&work);
         let run = move |context: &TaskContext<f32>| {
-            triangulate_display_meshes(&work, context, DisplayMeshWork::finished_fraction)
+            triangulate_display_meshes(&running, context, DisplayMeshWork::finished_fraction)
         };
         let task = BackgroundTask::spawn("display-mesh-preparation", run).unwrap_or_else(|error| {
             tracing::warn!("building display meshes on the current thread: {error}");
             BackgroundTask::run_on_current_thread(error.into_work())
         });
-        Self { task }
+        Self { task, work }
     }
 
     /// 三角形を作り終えた割合（0 から 1。まだ知らせていなければ `None`）
@@ -54,8 +57,10 @@ impl DisplayMeshPreparation {
         self.task.progress()
     }
 
-    /// 取り消しを頼む（止まるのを待たない。止まったら、結果が [`DisplayMeshPreparationOutcome::Cancelled`] になる）
+    /// 取り消しを頼む（止まるのを待たない。止まったら、結果が [`DisplayMeshPreparationOutcome::Cancelled`] になる。
+    /// 作るスレッドは、頼んだ後に新しく三角形を作り始めない）
     pub fn request_cancel(&self) {
+        self.work.stop();
         self.task.request_cancel();
     }
 
@@ -76,6 +81,13 @@ impl DisplayMeshPreparation {
             TaskOutcome::Failed(never) => match never {},
             TaskOutcome::Panicked(message) => panic!("{message}"),
         })
+    }
+}
+
+impl Drop for DisplayMeshPreparation {
+    /// 手放すときも、作るスレッドに新しく三角形を作り始めさせない
+    fn drop(&mut self) {
+        self.work.stop();
     }
 }
 
