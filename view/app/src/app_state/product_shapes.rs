@@ -263,10 +263,17 @@ mod tests {
 
     #[test]
     fn the_range_of_positions_is_their_smallest_and_largest_coordinates() {
-        let positions = [[1.0, -2.0, 3.0], [-1.0, 4.0, 0.0], [0.5, 0.0, 5.0]];
+        // 軸ごとの最小と最大が、それぞれ別の点にある
+        const SMALLEST_X_Z_LARGEST_Y: [f32; 3] = [-1.0, 4.0, 0.0];
+        const LARGEST_X_SMALLEST_Y: [f32; 3] = [1.0, -2.0, 3.0];
+        const LARGEST_Z: [f32; 3] = [0.5, 0.0, 5.0];
+        const LOWEST: [f32; 3] = [-1.0, -2.0, 0.0];
+        const HIGHEST: [f32; 3] = [1.0, 4.0, 5.0];
+
+        let positions = [LARGEST_X_SMALLEST_Y, SMALLEST_X_Z_LARGEST_Y, LARGEST_Z];
         assert_eq!(
             position_range(positions.into_iter()),
-            Some([[-1.0, -2.0, 0.0], [1.0, 4.0, 5.0]])
+            Some([LOWEST, HIGHEST])
         );
         assert_eq!(position_range(std::iter::empty()), None);
     }

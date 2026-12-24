@@ -423,10 +423,7 @@ impl MeshListResources {
     ) -> Result<(), GpuDataError> {
         // 前のメッシュを先に放す（新しいメッシュを置くメモリに使えるように）
         let previous = self.meshes.remove(&key).map(|mesh| mesh.color);
-        let (part, placed) = match place_part(device, &item.vertices, &item.indices, None) {
-            Ok(part) => (part, Ok(())),
-            Err(error) => (None, Err(error)),
-        };
+        let (part, placed) = place_part(device, &item.vertices, &item.indices, None);
         let identity = part.map(|part| (part, Arc::clone(&self.identity_placement)));
         self.replace_mesh(device, key, previous, identity, item.color);
         placed
@@ -438,8 +435,8 @@ impl MeshListResources {
     ///
     /// # Errors
     ///
-    /// GPU のメモリが足りないなどで置けない部品や配置の変換がある場合（その部品・配置のメッシュは描かず、ほかの
-    /// メッシュは置く。最初の誤りを返す）。
+    /// GPU のメモリが足りないなどで置けない部品の三角形・線や配置の変換がある場合（三角形・配置の変換を置けない
+    /// メッシュは描かず、置けない線はその線だけを描かない。ほかは置く。最初の誤りを返す）。
     pub fn add_placed_meshes(
         &mut self,
         device: &wgpu::Device,
@@ -449,14 +446,10 @@ impl MeshListResources {
         let mut result = Ok(());
         let mut placed_parts: Vec<Option<GpuPart>> = Vec::new();
         for part in parts {
-            match place_part(device, &part.vertices, &part.indices, Some(&part)) {
-                Ok(part) => placed_parts.push(part),
-                Err(error) => {
-                    // 最初の誤りを残す
-                    result = result.and(Err(error));
-                    placed_parts.push(None);
-                }
-            }
+            let (placed, error) = place_part(device, &part.vertices, &part.indices, Some(&part));
+            // 最初の誤りを残す
+            result = result.and(error);
+            placed_parts.push(placed);
         }
         for (key, item) in meshes {
             let previous = self.meshes.remove(&key).map(|mesh| mesh.color);
@@ -680,26 +673,30 @@ fn draw<'a>(
     }
 }
 
-/// 部品の三角形（頂点 `vertices` と頂点番号 `indices`）と、部品 `lines` の稜線の線と面上線を GPU に置く（三角形も線も
-/// なければ `None`。線を置けなければ、警告を出し、その線を描かない）
-///
-/// # Errors
-///
-/// GPU のメモリが足りないなどで、三角形を置けない場合。
+/// 部品の三角形（頂点 `vertices` と頂点番号 `indices`）と、部品 `lines` の稜線の線と面上線を GPU に置き、置いた部品
+/// （三角形も線もなければ `None`）と、置けなかったものの最初の誤りを返す（三角形を置けなければ、部品を置かない。線を
+/// 置けなければ、その線だけを描かない）
 fn place_part(
     device: &wgpu::Device,
     vertices: &[MeshVertex],
     indices: &[u32],
     lines: Option<&MeshListPart>,
-) -> Result<Option<GpuPart>, GpuDataError> {
+) -> (Option<GpuPart>, Result<(), GpuDataError>) {
     let triangles = if vertices.is_empty() || indices.is_empty() {
         Vec::new()
     } else {
-        compact_indexed_parts(device, "Mesh List Buffer", vertices, indices)?
+        match compact_indexed_parts(device, "Mesh List Buffer", vertices, indices) {
+            Ok(triangles) => triangles,
+            Err(error) => return (None, Err(error)),
+        }
     };
-    let placed = |what: &'static str, points: &[[f32; 3]], starts: &[u32]| {
+    let mut result = Ok(());
+    let mut placed = |what: &'static str, points: &[[f32; 3]], starts: &[u32]| {
         place_lines(device, what, points, starts).unwrap_or_else(|error| {
-            tracing::warn!("the lines of a part are not drawn: {error}");
+            // 最初の誤りを残す
+            if result.is_ok() {
+                result = Err(error);
+            }
             None
         })
     };
@@ -714,13 +711,14 @@ fn place_part(
         )
     });
     if triangles.is_empty() && edges.is_none() && face_lines.is_none() {
-        return Ok(None);
+        return (None, result);
     }
-    Ok(Some(Arc::new(GpuPartData {
+    let part = Arc::new(GpuPartData {
         triangles,
         edges,
         face_lines,
-    })))
+    });
+    (Some(part), result)
 }
 
 #[cfg(test)]
