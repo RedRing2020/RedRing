@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use super::product_shapes::product_mesh_list;
+use super::product_shapes::add_product_shapes;
 use super::{AppState, SnapshotShadedColorSettings};
 use crate::machining_conditions_ui::OperationStatus;
 use render::mesh_list::MeshListItem;
@@ -483,7 +483,6 @@ impl AppState {
             .iter()
             .flat_map(|block| block.vertices.iter().map(|vertex| vertex.position))
             .collect();
-        let (parts, placements) = product_mesh_list(self.document.visible_meshes());
         let colors = self.cutting_animation_colors;
         let items: Vec<(u64, MeshListItem)> = stock_blocks
             .into_iter()
@@ -492,14 +491,20 @@ impl AppState {
 
         let device = &self.graphic.device;
         let mut mesh_stage = Box::new(MeshStage::new(device, self.graphic.config.format));
-        let meshes = mesh_stage
-            .set_mesh_list(device, items)
-            .and(mesh_stage.add_placed_mesh_list(device, parts, placements));
+        let stock = mesh_stage.set_mesh_list(device, items);
+        let product = add_product_shapes(
+            &mut mesh_stage,
+            device,
+            &self.document.visible_meshes(),
+            None,
+        );
+        let meshes = stock.and(product.meshes);
         self.configure_part_lines(&mut mesh_stage);
         mesh_stage.set_overlay_toolpath_visible(self.toolpath_lines_visible);
         mesh_stage.set_overlay_tool_visible(self.tool_lines_visible);
-        let lines = mesh_stage
-            .set_overlay_toolpath_line_data(device, &self.toolpath_lines(animation))
+        let lines = product
+            .lines
+            .and(mesh_stage.set_overlay_toolpath_line_data(device, &self.toolpath_lines(animation)))
             .and(mesh_stage.set_overlay_tool_line_data(
                 device,
                 &line_vertices(

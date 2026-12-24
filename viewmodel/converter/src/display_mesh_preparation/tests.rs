@@ -52,7 +52,14 @@ fn display_meshes_of_an_opened_model_are_built_on_another_thread() {
     // 結果は 1 回だけ受け取る
     assert!(preparation.take_outcome().is_none());
     assert_eq!(preparation.progress(), Some(1.0));
-    assert!(!document.visible_meshes().positions().next().is_none());
+    let meshes = document.visible_meshes();
+    let parts: Vec<_> = meshes.parts().collect();
+    assert!(meshes.placements.iter().any(|placement| {
+        parts[placement.part]
+            .placed_positions(placement)
+            .next()
+            .is_some()
+    }));
 }
 
 #[test]

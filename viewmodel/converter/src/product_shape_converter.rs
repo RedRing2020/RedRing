@@ -1,7 +1,7 @@
 //! 製品形状のエンティティの描画用の変換
 
 use application::product_shape::{
-    EntityDisplayProperties, FaceSetEntity3DProperties, Polylines, ProductShapeError,
+    EntityDisplayProperties, FaceSetEntity3DProperties, Polylines, ProductFaceEntity,
     ProductShellEntity, SimilarityTransform3D, TriangleMesh3DProperties,
 };
 
@@ -26,15 +26,6 @@ impl Default for ProductShapeDisplaySettings {
             shading: true,
         }
     }
-}
-
-/// 1 つのエンティティの描画用のメッシュ（エンティティのすべての面をつなげる）
-#[derive(Debug, Clone)]
-pub struct ProductShapeMesh {
-    pub vertices: Vec<VertexData>,
-    pub indices: Vec<u32>,
-    /// エンティティの表示色（透明度を含む）
-    pub color: [f32; 4],
 }
 
 /// 部品の座標の描画用の三角形と稜線の線と面上線（同じ部品の配置で共有する。三角形を作らない部品は、三角形が空）
@@ -73,7 +64,7 @@ impl ProductShapeLines {
 /// 表示する 1 つのエンティティ（部品の三角形を、配置の変換で描く）
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProductShapePlacement {
-    /// 部品（[`ProductShapeMeshes::parts`] の位置）
+    /// 部品（[`ProductShapeMeshes::parts`] が作る順の位置）
     pub part: usize,
     /// 部品の座標から表示の座標への変換（4×4 の行列の列の並び。相似変換）
     pub placement: [[f32; 4]; 4],
@@ -81,45 +72,97 @@ pub struct ProductShapePlacement {
     pub color: [f32; 4],
 }
 
-/// 表示中のエンティティの描画用の三角形（部品ごとに 1 つの三角形と、エンティティごとの配置）
-#[derive(Debug, Clone, Default)]
-pub struct ProductShapeMeshes {
-    pub parts: Vec<ProductShapePart>,
-    /// エンティティの順
-    pub placements: Vec<ProductShapePlacement>,
-}
-
-impl ProductShapeMeshes {
-    /// すべての配置の、表示の座標の三角形の頂点の位置（三角形のない部品は、稜線の線と面上線の点の位置）
-    pub fn positions(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
-        self.placements.iter().flat_map(|placement| {
-            let [c0, c1, c2, c3] = placement.placement;
-            let part = &self.parts[placement.part];
-            let vertices = part.vertices.iter().map(|vertex| vertex.position);
-            let line_points = part
-                .edges
-                .points
-                .iter()
-                .chain(&part.face_lines.points)
-                .copied();
-            let points: Box<dyn Iterator<Item = [f32; 3]>> = if part.vertices.is_empty() {
-                Box::new(line_points)
-            } else {
-                Box::new(vertices)
-            };
-            points.map(move |[x, y, z]| {
-                [0, 1, 2].map(|row| c0[row] * x + c1[row] * y + c2[row] * z + c3[row])
-            })
+impl ProductShapePart {
+    /// 配置 `placement` を当てた、表示の座標の三角形の頂点の位置（三角形のない部品は、稜線の線と面上線の点の位置）
+    pub fn placed_positions(
+        &self,
+        placement: &ProductShapePlacement,
+    ) -> impl Iterator<Item = [f32; 3]> + '_ {
+        let [c0, c1, c2, c3] = placement.placement;
+        let vertices = self.vertices.iter().map(|vertex| vertex.position);
+        let line_points = self
+            .edges
+            .points
+            .iter()
+            .chain(&self.face_lines.points)
+            .copied();
+        let points: Box<dyn Iterator<Item = [f32; 3]>> = if self.vertices.is_empty() {
+            Box::new(line_points)
+        } else {
+            Box::new(vertices)
+        };
+        points.map(move |[x, y, z]| {
+            [0, 1, 2].map(|row| c0[row] * x + c1[row] * y + c2[row] * z + c3[row])
         })
     }
+}
 
-    /// 部品 `part` を、配置の変換 `placement`・色 `color` で表示する配置として足す
-    fn place(&mut self, part: usize, placement: [[f32; 4]; 4], color: [f32; 4]) {
-        self.placements.push(ProductShapePlacement {
-            part,
-            placement,
-            color,
-        });
+/// 表示中のエンティティの配置と、配置する部品の元（部品の三角形と線は、[`Self::parts`] で 1 つずつ作る）
+pub struct ProductShapeMeshes<'a> {
+    /// エンティティの順
+    pub placements: Vec<ProductShapePlacement>,
+    /// 部品ごとの元（[`ProductShapePlacement::part`] の位置）
+    sources: Vec<PartSource<'a>>,
+    display: ProductShapeDisplaySettings,
+}
+
+/// 部品の元
+enum PartSource<'a> {
+    /// 面単体のエンティティ（配置のない部品）
+    Face(&'a ProductFaceEntity),
+    /// シェル（同じ部品の配置では、初めの配置のシェル）
+    Shell(&'a ProductShellEntity),
+}
+
+impl ProductShapeMeshes<'_> {
+    /// 部品の三角形と稜線の線と面上線を、部品の順に 1 つずつ作る（作った部品は、受け取った側が持つ。表示用の
+    /// 三角形を作れない部品は、三角形も線も持たない空の部品にして、警告を出す。シェルの三角形は、表示の設定で
+    /// 作るときだけ）
+    pub fn parts(&self) -> impl Iterator<Item = ProductShapePart> + '_ {
+        self.sources
+            .iter()
+            .map(|source| source.build(self.display).unwrap_or_else(empty_part))
+    }
+}
+
+impl PartSource<'_> {
+    /// 部品の三角形と線（作れなければ、警告を出して `None`）
+    fn build(&self, display: ProductShapeDisplaySettings) -> Option<ProductShapePart> {
+        match *self {
+            Self::Face(entity) => face_set_entity_to_mesh(entity, display.chord_tolerance)
+                .inspect_err(|error| {
+                    tracing::warn!(entity_id = %entity.id(), "product shape is not displayed: {error}");
+                })
+                .ok(),
+            Self::Shell(shell) => {
+                let built = if display.shading {
+                    faces_to_part(shell.face_ids(), |face_id| {
+                        shell.face_part_mesh(face_id, display.chord_tolerance)
+                    })
+                } else {
+                    Ok(empty_part())
+                };
+                let mut built = built
+                    .inspect_err(|error| {
+                        tracing::warn!(entity_id = %shell.id(), "product shape is not displayed: {error}");
+                    })
+                    .ok()?;
+                let lines = shell.part_lines(display.edge_chord_tolerance);
+                built.edges = ProductShapeLines::from_lines(&lines.edges);
+                built.face_lines = ProductShapeLines::from_lines(&lines.faces);
+                Some(built)
+            }
+        }
+    }
+}
+
+/// 三角形も線も持たない部品
+fn empty_part() -> ProductShapePart {
+    ProductShapePart {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        edges: ProductShapeLines::default(),
+        face_lines: ProductShapeLines::default(),
     }
 }
 
@@ -140,8 +183,8 @@ fn placement_columns(transform: &SimilarityTransform3D<f64>) -> [[f32; 4]; 4] {
     columns
 }
 
-/// 面を持つエンティティを、すべての面をつなげた描画用のメッシュにする（表示用の三角形を作れない面は除く。面ごとの
-/// 理由は、三角形を作る Model 側が一度だけ警告に出す）
+/// 面を持つエンティティを、すべての面をつなげた描画用の三角形の部品にする（線は持たない。表示用の三角形を作れない
+/// 面は除く。面ごとの理由は、三角形を作る Model 側が一度だけ警告に出す）
 ///
 /// # Errors
 ///
@@ -149,17 +192,12 @@ fn placement_columns(transform: &SimilarityTransform3D<f64>) -> [[f32; 4]; 4] {
 pub fn face_set_entity_to_mesh<E>(
     entity: &E,
     chord_tolerance: f64,
-) -> Result<ProductShapeMesh, E::DisplayMeshError>
+) -> Result<ProductShapePart, E::DisplayMeshError>
 where
     E: FaceSetEntity3DProperties<f64>,
 {
-    let part = faces_to_part(entity.face_ids(), |face_id| {
+    faces_to_part(entity.face_ids(), |face_id| {
         entity.face_display_mesh(face_id, chord_tolerance)
-    })?;
-    Ok(ProductShapeMesh {
-        vertices: part.vertices,
-        indices: part.indices,
-        color: entity.entity_color(),
     })
 }
 
@@ -212,84 +250,72 @@ where
     Ok(ProductShapePart {
         vertices,
         indices,
-        edges: ProductShapeLines::default(),
-        face_lines: ProductShapeLines::default(),
+        ..empty_part()
     })
 }
 
-/// 表示するエンティティの描画用の三角形を集める（面単体のエンティティは、それぞれを部品とする。シェルは、同じ部品の
-/// 配置で部品の三角形を 1 つだけ作る）
-#[derive(Default)]
+/// 表示するエンティティの配置と部品の元を集める（面単体のエンティティは、それぞれを部品とする。シェルは、同じ部品の
+/// 配置で部品を 1 つだけにする）
 pub(crate) struct ProductShapeMeshesBuilder<'a> {
-    meshes: ProductShapeMeshes,
-    /// 部品の三角形を作ったシェルと、その部品（作れなかったときは `None`）
-    shell_parts: Vec<(&'a ProductShellEntity, Option<usize>)>,
+    meshes: ProductShapeMeshes<'a>,
+    /// 部品の元にしたシェルと、その部品
+    shell_parts: Vec<(&'a ProductShellEntity, usize)>,
 }
 
 impl<'a> ProductShapeMeshesBuilder<'a> {
-    /// 配置のない部品 `part` を、色 `color` で足す
-    pub(crate) fn add_unplaced(&mut self, part: ProductShapeMesh) {
-        let index = self.meshes.parts.len();
-        self.meshes.parts.push(ProductShapePart {
-            vertices: part.vertices,
-            indices: part.indices,
-            edges: ProductShapeLines::default(),
-            face_lines: ProductShapeLines::default(),
-        });
-        self.meshes.place(index, IDENTITY_PLACEMENT, part.color);
+    /// 表示の設定 `display` で部品を作る、空の集まり
+    pub(crate) fn new(display: ProductShapeDisplaySettings) -> Self {
+        Self {
+            meshes: ProductShapeMeshes {
+                placements: Vec::new(),
+                sources: Vec::new(),
+                display,
+            },
+            shell_parts: Vec::new(),
+        }
     }
 
-    /// シェル `shell` を、表示の設定 `display` の部品の座標の三角形と稜線の線と面上線で足す（同じ部品の配置で作った
-    /// 部品があれば、それを使う。表示用の三角形を作れない面は除く。三角形を作らない設定では、線だけを足す）
-    ///
-    /// # Errors
-    ///
-    /// 三角形を作る設定で、どの面の表示用の三角形も作れない場合（初めの面の理由。同じ部品の配置では、初めの配置
-    /// だけが理由を返し、ほかは何も足さずに `Ok` を返す）。
+    /// 面単体のエンティティ `entity` を、配置のない部品として足す
+    pub(crate) fn add_unplaced(&mut self, entity: &'a ProductFaceEntity) {
+        let part = self.add_source(PartSource::Face(entity));
+        self.place(part, IDENTITY_PLACEMENT, entity.entity_color());
+    }
+
+    /// シェル `shell` を、配置 `placement` で足す（同じ部品の配置で足した部品があれば、それを使う）
     pub(crate) fn add_shell(
         &mut self,
         shell: &'a ProductShellEntity,
         placement: &SimilarityTransform3D<f64>,
-        display: ProductShapeDisplaySettings,
-    ) -> Result<(), ProductShapeError> {
+    ) {
         let found = self
             .shell_parts
             .iter()
             .find(|(placed, _)| placed.shares_part_with(shell))
             .map(|&(_, part)| part);
-        let part = match found {
-            Some(part) => part,
-            None => {
-                let built = if display.shading {
-                    faces_to_part(shell.face_ids(), |face_id| {
-                        shell.face_part_mesh(face_id, display.chord_tolerance)
-                    })
-                } else {
-                    Ok(ProductShapePart {
-                        vertices: Vec::new(),
-                        indices: Vec::new(),
-                        edges: ProductShapeLines::default(),
-                        face_lines: ProductShapeLines::default(),
-                    })
-                };
-                let part = built.as_ref().ok().map(|_| self.meshes.parts.len());
-                self.shell_parts.push((shell, part));
-                let mut built = built?;
-                let lines = shell.part_lines(display.edge_chord_tolerance);
-                built.edges = ProductShapeLines::from_lines(&lines.edges);
-                built.face_lines = ProductShapeLines::from_lines(&lines.faces);
-                self.meshes.parts.push(built);
-                part
-            }
-        };
-        if let Some(part) = part {
-            self.meshes
-                .place(part, placement_columns(placement), shell.entity_color());
-        }
-        Ok(())
+        let part = found.unwrap_or_else(|| {
+            let part = self.add_source(PartSource::Shell(shell));
+            self.shell_parts.push((shell, part));
+            part
+        });
+        self.place(part, placement_columns(placement), shell.entity_color());
     }
 
-    pub(crate) fn finish(self) -> ProductShapeMeshes {
+    /// 部品の元 `source` を足し、その部品の位置を返す
+    fn add_source(&mut self, source: PartSource<'a>) -> usize {
+        self.meshes.sources.push(source);
+        self.meshes.sources.len() - 1
+    }
+
+    /// 部品 `part` を、配置の変換 `placement`・色 `color` で表示する配置として足す
+    fn place(&mut self, part: usize, placement: [[f32; 4]; 4], color: [f32; 4]) {
+        self.meshes.placements.push(ProductShapePlacement {
+            part,
+            placement,
+            color,
+        });
+    }
+
+    pub(crate) fn finish(self) -> ProductShapeMeshes<'a> {
         self.meshes
     }
 }
@@ -355,7 +381,6 @@ mod tests {
         let mesh = face_set_entity_to_mesh(mesh_entity, 0.05).unwrap();
         assert_eq!(mesh.vertices.len(), 12);
         assert_eq!(mesh.indices.len(), 12);
-        assert_eq!(mesh.color, mesh_entity.entity_color());
 
         let surface = face_set_entity_to_mesh(surface_entity, 0.05).unwrap();
         assert!(surface.indices.len() > 6);
