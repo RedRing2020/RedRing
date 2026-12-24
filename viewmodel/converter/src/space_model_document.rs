@@ -18,8 +18,8 @@ use application::machining_sequence::{
 };
 use application::model_tolerance::ModelTolerance;
 use application::product_shape::{
-    EntityDisplayProperties, FaceReference, FaceSetEntity3DProperties, ProductFaceGeometry,
-    ProductShapeError, ProductShapeStore, StepImportReport,
+    EntityDisplayProperties, FaceReference, ProductFaceGeometry, ProductShapeError,
+    ProductShapeStore, StepImportReport,
 };
 /// 製品構造の木の行
 pub use application::product_shape::{ProductTreeItem, ProductTreeRow};
@@ -35,8 +35,7 @@ use crate::mesh_converter::WireframeVertex;
 use crate::model_file_reading::ModelFile;
 use crate::model_file_saving::{ModelFileSaving, SavedModelFile};
 use crate::product_shape_converter::{
-    ProductShapeDisplaySettings, ProductShapeMesh, ProductShapeMeshes, ProductShapeMeshesBuilder,
-    face_set_entity_to_mesh,
+    ProductShapeDisplaySettings, ProductShapeMeshes, ProductShapeMeshesBuilder,
 };
 use crate::step_reading::{ModelToleranceChoice, StepReading, StepShapes, StepToleranceMatching};
 use crate::stl_reading::{StlReading, StlShape};
@@ -408,25 +407,21 @@ impl SpaceModelDocument {
         });
     }
 
-    /// 表示中のエンティティ（面単体の後にシェル）の描画用の三角形と稜線の線と面上線（同じ部品の配置は、部品の三角形と
-    /// 線を共有する。表示用の三角形を作れないエンティティは除き、警告を出す。シェルの三角形は、表示の設定で作るときだけ）
-    pub fn visible_meshes(&self) -> ProductShapeMeshes {
+    /// 表示中のエンティティ（面単体の後にシェル）の配置と、配置する部品の元（部品の三角形と稜線の線と面上線は、
+    /// 受け取った側が 1 つずつ作る。同じ部品の配置は、部品を共有する。稜線の線と面上線は、ここで置き場に作る）
+    pub fn visible_meshes(&self) -> ProductShapeMeshes<'_> {
         let shapes = &self.model.shapes;
         shapes.build_lines(self.display.edge_chord_tolerance);
-        let mut builder = ProductShapeMeshesBuilder::default();
+        let mut builder = ProductShapeMeshesBuilder::new(self.display);
         for entity in shapes
             .entities()
             .iter()
             .filter(|entity| entity.entity_visible())
         {
-            if let Some(mesh) = self.display_mesh(entity, entity.id()) {
-                builder.add_unplaced(mesh);
-            }
+            builder.add_unplaced(entity);
         }
         for (shell, placement) in shapes.visible_placed_shells() {
-            if let Err(error) = builder.add_shell(shell, placement, self.display) {
-                tracing::warn!(entity_id = %shell.id(), "product shape is not displayed: {error}");
-            }
+            builder.add_shell(shell, placement);
         }
         builder.finish()
     }
@@ -449,22 +444,6 @@ impl SpaceModelDocument {
             self.mark_modified();
         }
         changed
-    }
-
-    /// エンティティ `entity_id` の描画用のメッシュ（作れなければ警告を出して `None`）
-    fn display_mesh<E>(
-        &self,
-        entity: &E,
-        entity_id: impl std::fmt::Display,
-    ) -> Option<ProductShapeMesh>
-    where
-        E: FaceSetEntity3DProperties<f64, DisplayMeshError = ProductShapeError>,
-    {
-        face_set_entity_to_mesh(entity, self.display.chord_tolerance)
-            .inspect_err(|error| {
-                tracing::warn!(%entity_id, "product shape is not displayed: {error}");
-            })
-            .ok()
     }
 
     /// 編集の対象の加工手順の加工工程（加工の順）

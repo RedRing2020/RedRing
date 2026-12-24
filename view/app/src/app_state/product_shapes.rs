@@ -2,31 +2,54 @@
 
 use super::AppState;
 use super::cutting_simulation::line_vertices;
+use render::gpu_buffer::GpuDataError;
 use render::mesh_list::{MeshListPart, PlacedMeshListItem};
 use render::vertex_3d::convert_vertex_data_to_mesh_vertices;
 use stage::MeshStage;
-use viewmodel::product_shape_converter::ProductShapeMeshes;
+use viewmodel::product_shape_converter::{ProductShapeMeshes, ProductShapePlacement};
 
-/// 製品形状の描画用の三角形を、メッシュステージに置く部品の三角形と、キー（エンティティの順の番号）と配置のメッシュに
-/// する
-pub(super) fn product_mesh_list(
-    meshes: ProductShapeMeshes,
-) -> (Vec<MeshListPart>, Vec<(u64, PlacedMeshListItem)>) {
-    let parts = meshes
-        .parts
-        .into_iter()
-        .map(|part| MeshListPart {
+/// 製品形状の部品を 1 つずつ作ってメッシュステージに置き（作った部品の配列は、GPU に置いたらすぐに放す）、キー
+/// （エンティティの順の番号）と配置のメッシュを加える。`bounds` があれば、部品を持っている間に、その部品の配置ごとの
+/// 表示の座標の範囲（最小と最大の位置）を足す
+///
+/// # Errors
+///
+/// GPU のメモリが足りないなどで、置けない部品や配置がある場合（そのメッシュは描かない）。
+pub(super) fn add_product_shapes(
+    mesh_stage: &mut MeshStage,
+    device: &wgpu::Device,
+    meshes: &ProductShapeMeshes<'_>,
+    mut bounds: Option<&mut Vec<[f32; 3]>>,
+) -> Result<(), GpuDataError> {
+    let mut part_placements: Vec<Vec<&ProductShapePlacement>> = Vec::new();
+    for placement in &meshes.placements {
+        if part_placements.len() <= placement.part {
+            part_placements.resize_with(placement.part + 1, Vec::new);
+        }
+        part_placements[placement.part].push(placement);
+    }
+    let parts = meshes.parts().enumerate().map(|(index, part)| {
+        if let Some(bounds) = bounds.as_deref_mut() {
+            for placement in part_placements.get(index).into_iter().flatten() {
+                bounds.extend(
+                    position_range(part.placed_positions(placement))
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+        }
+        MeshListPart {
             vertices: convert_vertex_data_to_mesh_vertices(&part.vertices),
             indices: part.indices,
             edge_points: part.edges.points,
             edge_starts: part.edges.starts,
             face_line_points: part.face_lines.points,
             face_line_starts: part.face_lines.starts,
-        })
-        .collect();
-    let placements = meshes
+        }
+    });
+    let items = meshes
         .placements
-        .into_iter()
+        .iter()
         .enumerate()
         .map(|(index, placement)| {
             let item = PlacedMeshListItem {
@@ -37,7 +60,18 @@ pub(super) fn product_mesh_list(
             (index as u64, item)
         })
         .collect();
-    (parts, placements)
+    mesh_stage.add_placed_mesh_list(device, parts, items)
+}
+
+/// 位置 `positions` の範囲の、最小と最大の位置（位置がなければ `None`）
+fn position_range(positions: impl Iterator<Item = [f32; 3]>) -> Option<[[f32; 3]; 2]> {
+    positions.fold(None, |range, position| {
+        let [low, high] = range.unwrap_or([position; 2]);
+        Some([
+            [0, 1, 2].map(|axis| low[axis].min(position[axis])),
+            [0, 1, 2].map(|axis| high[axis].max(position[axis])),
+        ])
+    })
 }
 
 impl AppState {
@@ -195,16 +229,19 @@ impl AppState {
             .edge_chord_tolerance;
         self.document.set_display_settings(display);
         self.drawn_edge_chord_tolerance = display.edge_chord_tolerance;
-        let meshes = self.document.visible_meshes();
-        // 頂点の位置を写さずに、メッシュから直に範囲を求める
-        let fit = fit_camera.then(|| Self::build_camera_fit(meshes.positions()));
-        let (parts, placements) = product_mesh_list(meshes);
-
         let mut mesh_stage = Box::new(MeshStage::new(
             &self.graphic.device,
             self.graphic.config.format,
         ));
-        let meshes = mesh_stage.add_placed_mesh_list(&self.graphic.device, parts, placements);
+        // 頂点の位置を写さずに、部品を置きながら、配置ごとの範囲だけを集める
+        let mut bounds = fit_camera.then(Vec::new);
+        let meshes = add_product_shapes(
+            &mut mesh_stage,
+            &self.graphic.device,
+            &self.document.visible_meshes(),
+            bounds.as_mut(),
+        );
+        let fit = bounds.map(Self::build_camera_fit);
         self.configure_part_lines(&mut mesh_stage);
         self.report_not_drawn(meshes, crate::help_ui::Notice::ShapesNotDrawn);
         if let Some(fit) = fit {
@@ -217,5 +254,20 @@ impl AppState {
         self.renderer.set_stage(mesh_stage);
         self.refresh_operation_toolpath_lines();
         self.update_camera_uniforms();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position_range;
+
+    #[test]
+    fn the_range_of_positions_is_their_smallest_and_largest_coordinates() {
+        let positions = [[1.0, -2.0, 3.0], [-1.0, 4.0, 0.0], [0.5, 0.0, 5.0]];
+        assert_eq!(
+            position_range(positions.into_iter()),
+            Some([[-1.0, -2.0, 0.0], [1.0, 4.0, 5.0]])
+        );
+        assert_eq!(position_range(std::iter::empty()), None);
     }
 }

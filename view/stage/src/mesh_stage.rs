@@ -185,7 +185,7 @@ impl MeshStage {
         self.mesh_list(device).set_meshes(device, items)
     }
 
-    /// 重ねて描くメッシュに、部品の三角形 `parts`（GPU に 1 つずつ置き、同じ部品のメッシュで共有する）と、キーと、部品を配置の変換で描くメッシュ `meshes` を加える（同じキーのメッシュは差し替える）
+    /// 重ねて描くメッシュに、部品の三角形 `parts`（受け取りながら GPU に 1 つずつ置き、同じ部品のメッシュで共有する）と、キーと、部品を配置の変換で描くメッシュ `meshes` を加える（同じキーのメッシュは差し替える）
     ///
     /// # Errors
     ///
@@ -193,7 +193,7 @@ impl MeshStage {
     pub fn add_placed_mesh_list(
         &mut self,
         device: &Device,
-        parts: Vec<MeshListPart>,
+        parts: impl IntoIterator<Item = MeshListPart>,
         meshes: Vec<(u64, PlacedMeshListItem)>,
     ) -> Result<(), GpuDataError> {
         self.mesh_list(device)

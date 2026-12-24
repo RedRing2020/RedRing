@@ -432,8 +432,9 @@ impl MeshListResources {
         placed
     }
 
-    /// 部品の三角形 `parts` を GPU に 1 つずつ置き、キーと、部品を配置の変換で描くメッシュ
-    /// `meshes` を加える（同じキーのメッシュは差し替える。三角形のない部品のメッシュは描かない）
+    /// 部品の三角形 `parts` を、受け取りながら GPU に 1 つずつ置き（置いた部品の頂点と頂点番号はすぐに放す）、
+    /// キーと、部品を配置の変換で描くメッシュ `meshes` を加える（同じキーのメッシュは差し替える。三角形のない
+    /// 部品のメッシュは描かない）
     ///
     /// # Errors
     ///
@@ -442,12 +443,11 @@ impl MeshListResources {
     pub fn add_placed_meshes(
         &mut self,
         device: &wgpu::Device,
-        parts: Vec<MeshListPart>,
+        parts: impl IntoIterator<Item = MeshListPart>,
         meshes: Vec<(u64, PlacedMeshListItem)>,
     ) -> Result<(), GpuDataError> {
         let mut result = Ok(());
-        let mut placed_parts: Vec<Option<GpuPart>> = Vec::with_capacity(parts.len());
-        // 部品を 1 つずつ置き、置いた部品の頂点と頂点番号はすぐに放す
+        let mut placed_parts: Vec<Option<GpuPart>> = Vec::new();
         for part in parts {
             match place_part(device, &part.vertices, &part.indices, Some(&part)) {
                 Ok(part) => placed_parts.push(part),

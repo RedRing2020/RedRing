@@ -1,11 +1,14 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use application::product_shape::{ProductFaceGeometry, SimilarityTransform3D};
+use application::product_shape::{
+    FaceSetEntity3DProperties, ProductFaceGeometry, SimilarityTransform3D,
+};
 use application::space_model_file::{SpaceModelSaveInfo, save_space_model};
 use geo_algorithms::{Point3D, TriangleMesh3D, Vector3D};
 use geo_contracts::TriangleMesh3DConstructor;
 
 use super::*;
+use crate::product_shape_converter::face_set_entity_to_mesh;
 
 /// 試験で作る加工手順・加工工程の名前
 pub(crate) const NAMES: DefaultNames<'static> = DefaultNames {
@@ -66,7 +69,8 @@ fn imported_shapes_are_displayed_and_are_a_change() {
     assert!(document.is_modified());
     let meshes = document.visible_meshes();
     assert_eq!(meshes.placements.len(), 1);
-    assert_eq!(meshes.parts[meshes.placements[0].part].indices.len(), 12);
+    let parts: Vec<_> = meshes.parts().collect();
+    assert_eq!(parts[meshes.placements[0].part].indices.len(), 12);
 }
 
 #[test]
@@ -404,7 +408,8 @@ fn imported_step_shapes_are_displayed_and_added_to_the_target() {
     assert_eq!(document.target_face_count(), shell.face_ids().len());
     let meshes = document.visible_meshes();
     assert_eq!(meshes.placements.len(), 1);
-    assert!(!meshes.parts[meshes.placements[0].part].indices.is_empty());
+    let parts: Vec<_> = meshes.parts().collect();
+    assert!(!parts[meshes.placements[0].part].indices.is_empty());
 }
 
 #[test]
@@ -445,7 +450,10 @@ fn shells_without_shading_have_only_their_lines() {
     document.import_step(&step_fixture("block.step")).unwrap();
 
     let meshes = document.visible_meshes();
-    let [part] = &meshes.parts[..] else {
+    let [placement] = &meshes.placements[..] else {
+        panic!("one shell is placed");
+    };
+    let [part] = &meshes.parts().collect::<Vec<_>>()[..] else {
         panic!("one part is displayed");
     };
     // 三角形は作らず、稜線の線と面上線だけを持つ。カメラは稜線と面上線の点に合わせる
@@ -453,7 +461,7 @@ fn shells_without_shading_have_only_their_lines() {
     assert!(!part.edges.starts.is_empty());
     assert!(!part.face_lines.starts.is_empty());
     assert_eq!(
-        meshes.positions().count(),
+        part.placed_positions(placement).count(),
         part.edges.points.len() + part.face_lines.points.len()
     );
 }
@@ -474,15 +482,17 @@ fn placements_of_the_same_part_share_its_triangles() {
             .unwrap();
     }
     let display = ProductShapeDisplaySettings::default();
-    let mut builder = ProductShapeMeshesBuilder::default();
+    let mut builder = ProductShapeMeshesBuilder::new(display);
     for (shell, placement) in store.visible_placed_shells() {
-        builder.add_shell(shell, placement, display).unwrap();
+        builder.add_shell(shell, placement);
     }
     let meshes = builder.finish();
 
-    assert_eq!(meshes.parts.len(), 1);
+    let [part] = &meshes.parts().collect::<Vec<_>>()[..] else {
+        panic!("one part is built");
+    };
     // 部品は、稜線の線も 1 つだけ持つ
-    assert!(!meshes.parts[0].edges.starts.is_empty());
+    assert!(!part.edges.starts.is_empty());
     let parts: Vec<usize> = meshes
         .placements
         .iter()
@@ -501,7 +511,11 @@ fn placements_of_the_same_part_share_its_triangles() {
         })
         .map(|vertex| vertex.position)
         .collect();
-    let placed: Vec<[f32; 3]> = meshes.positions().collect();
+    let placed: Vec<[f32; 3]> = meshes
+        .placements
+        .iter()
+        .flat_map(|placement| part.placed_positions(placement))
+        .collect();
     assert_eq!(placed.len(), expected.len());
     for (placed, expected) in placed.iter().zip(&expected) {
         assert!(
