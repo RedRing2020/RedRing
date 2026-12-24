@@ -1248,3 +1248,26 @@ fn stopped_triangulation_does_not_start_building_meshes() {
         .expect("the cached mesh is returned");
     assert!(!built);
 }
+
+#[test]
+fn stopped_display_mesh_work_keeps_no_triangles_after_they_are_released() {
+    let mut store = ProductShapeStore::new();
+    store
+        .add_shell(
+            Arc::new(test_fixtures::cube_brep()),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    let (tolerance, edge_tolerance): (f64, f64) = (0.05, 0.01);
+    // 前の仕事を止めてすぐ次の仕事を始め、それも止めてから三角形を捨てる（作り直した後の取り消し）
+    let previous = store.display_mesh_work(Some(tolerance), edge_tolerance);
+    previous.stop();
+    let restarted = store.display_mesh_work(Some(tolerance), edge_tolerance);
+    restarted.stop();
+    store.release_meshes(tolerance);
+    // 止めた仕事は、捨てた後に B-rep を取っても三角形を作らない（稜線の線と面上線は作る）
+    assert!(previous.triangulate_next());
+    assert!(restarted.triangulate_next());
+    assert!(!store.shells()[0].shell().mesh_ready(tolerance));
+}
