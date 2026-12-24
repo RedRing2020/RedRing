@@ -215,6 +215,8 @@ struct ShellMeshes {
     building: Vec<u64>,
     /// 別のスレッドで作る途中で panic した三角形の、許容弦誤差のビット列（別のスレッドで作り直さない）
     failed: Vec<u64>,
+    /// 作っている間に捨てるよう頼まれた三角形の、許容弦誤差のビット列（作り終えても置き場に残さない）
+    released: Vec<u64>,
 }
 
 impl ShellMeshCache {
@@ -265,9 +267,13 @@ impl ShellMeshCache {
         (lines, Some(failed))
     }
 
-    /// 許容弦誤差 `key` の三角形を、置き場から捨てる（作っている途中の三角形は、作り終えた後に残る）
+    /// 許容弦誤差 `key` の三角形を、置き場から捨てる（作っている途中の三角形は、作り終えても置き場に残さない）
     fn release(&self, key: u64) {
-        self.lock().meshes.retain(|(cached, _)| *cached != key);
+        let mut meshes = self.lock();
+        meshes.meshes.retain(|(cached, _)| *cached != key);
+        if meshes.building.contains(&key) && !meshes.released.contains(&key) {
+            meshes.released.push(key);
+        }
     }
 }
 
@@ -312,10 +318,14 @@ impl Building {
         }
     }
 
-    /// B-rep `brep` を許容弦誤差 `key` で三角形に分けて置き場に残す（置き場が一杯なら、古いものを捨てる）
+    /// B-rep `brep` を許容弦誤差 `key` で三角形に分けて置き場に残す（置き場が一杯なら、古いものを捨てる。作って
+    /// いる間に捨てるよう頼まれていれば、残さない）
     fn build(self, brep: &Brep<f64>) -> Arc<ShellMesh> {
         let mesh = Arc::new(triangulate_brep(brep, f64::from_bits(self.key)));
         let mut meshes = self.cache.lock();
+        if meshes.released.contains(&self.key) {
+            return mesh;
+        }
         if meshes.meshes.len() == CACHED_SHELL_MESHES {
             meshes.meshes.remove(0);
         }
@@ -349,6 +359,7 @@ impl Drop for Building {
     fn drop(&mut self) {
         let mut meshes = self.cache.lock();
         meshes.building.retain(|key| *key != self.key);
+        meshes.released.retain(|key| *key != self.key);
         if std::thread::panicking() {
             meshes.failed.push(self.key);
         }

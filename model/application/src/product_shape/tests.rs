@@ -1209,3 +1209,20 @@ fn appending_too_many_placed_faces_or_an_overflowing_placement_adds_nothing() {
         (1, 1)
     );
 }
+
+#[test]
+fn meshes_released_while_being_built_are_not_kept() {
+    const CHORD_TOLERANCE: f64 = 0.01;
+    let key = CHORD_TOLERANCE.to_bits();
+    let brep = test_fixtures::cube_brep();
+    let cache = Arc::new(ShellMeshCache::default());
+    let building = Building::start(&cache, &mut cache.lock(), key);
+    cache.release(key);
+    let mesh = building.build(&brep);
+    assert!(!mesh.faces.is_empty());
+    assert!(cache.lock().get(key).is_none());
+    // 捨てた後に作り直した三角形は、置き場に残す
+    let (_, built) = cache.mesh_or_build(key, &brep);
+    assert!(built);
+    assert!(cache.lock().get(key).is_some());
+}
