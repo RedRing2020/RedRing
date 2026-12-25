@@ -398,8 +398,12 @@ fn lowest_crossing<T: Scalar>(
             continue;
         }
         let (low, high) = if p0 < p1 { (p0, p1) } else { (p1, p0) };
-        // 区間 [low, high) に入る、at を周期の分だけ動かした値
-        let mut line = at + period * ((low - at) / period).ceil();
+        // 区間 [low, high) に入る、at を周期の分だけ動かした値。切り上げると丸めで low ちょうどの線を
+        // 飛ばすことがあるので、切り捨ててから low に届くまで進める
+        let mut line = at + period * ((low - at) / period).floor();
+        while line < low {
+            line += period;
+        }
         while line < high {
             let q = q0 + (q1 - q0) * ((line - p0) / (p1 - p0));
             lowest = Some(lowest.map_or(q, |lowest| lowest.min(q)));
