@@ -1746,26 +1746,7 @@ fn a_band_on_a_nurbs_surface_with_a_period_in_v_has_the_upward_loop_on_the_right
     // 断面を v、高さを u にした曲面（法線は、u・v を入れ替えない曲面と逆の内向き）
     let (profile, knots) = closed_profile();
     let (_, bottom, top) = extruded(&profile, &knots);
-    let rows: Vec<Vec<Point3D<f64>>> = [0.0, 1.0]
-        .iter()
-        .map(|&z| {
-            profile
-                .iter()
-                .map(|point| Point3D::new(point.x(), point.y(), z))
-                .collect()
-        })
-        .collect();
-    let surface = <crate::TopoNurbsSurface3D<f64> as NurbsSurface3DConstructor<f64>>::new(
-        1,
-        3,
-        vec![0.0, 0.0, 1.0, 1.0],
-        knots.to_vec(),
-        &rows,
-        None,
-    )
-    .unwrap()
-    .with_periods(false, true);
-    let surface = SurfaceRef::Nurbs(surface);
+    let surface = periodic_extrusion(&profile, &knots, false);
     let mut brep = Brep::new(tolerances()).unwrap();
     let (bottom, top, _) = closed_sections(&mut brep, bottom, top);
 
@@ -1874,4 +1855,209 @@ fn a_period_on_a_nurbs_surface_that_is_not_closed_is_refused_when_restored() {
         Brep::from_records(records, &ToleranceSettings::standard()).err(),
         Some(BrepError::InvalidPeriod)
     );
+}
+
+/// 曲線 `curve` を、パラメータ `cuts`（増える順）の点で分けた稜線のループ（最後の稜線は `cuts[0] + span` まで）。
+/// `forward` が偽なら、ループを逆に回す
+fn split_loop(
+    brep: &mut Brep<f64>,
+    curve: CurveRef<f64>,
+    cuts: &[f64],
+    span: f64,
+    tolerance: f64,
+    forward: bool,
+) -> Vec<EdgeUse> {
+    let vertices: Vec<VertexIndex> = cuts
+        .iter()
+        .map(|&t| {
+            brep.add_vertex(curve.point_at_parameter(t), tolerance)
+                .unwrap()
+        })
+        .collect();
+    let mut uses: Vec<EdgeUse> = (0..cuts.len())
+        .map(|position| {
+            let next = (position + 1) % cuts.len();
+            let end = if next == 0 {
+                cuts[0] + span
+            } else {
+                cuts[next]
+            };
+            let edge = brep
+                .add_edge(
+                    vertices[position],
+                    vertices[next],
+                    curve.clone(),
+                    (cuts[position], end),
+                    tolerance,
+                )
+                .unwrap();
+            EdgeUse {
+                edge,
+                forward: true,
+            }
+        })
+        .collect();
+    if !forward {
+        uses.reverse();
+        for edge_use in &mut uses {
+            edge_use.forward = false;
+        }
+    }
+    uses
+}
+
+#[test]
+fn a_wavy_cylinder_band_is_checked_the_same_however_its_loops_are_split() {
+    // 半径 1 の円柱を、平行な平面 z = x と z = 0.5 + x で切った 2 つの楕円の間の帯。縁は z の向きに ±1 波打ち、
+    // 2 つのループの z の範囲（-1〜1 と -0.5〜1.5）が重なる
+    let surface = SurfaceRef::Cylinder(
+        TopoCylindricalSurface3D::new_standard(Point3D::new(0.0, 0.0, 0.0), 1.0).unwrap(),
+    );
+    let direction = |x, y, z| Direction3D::from_vector(crate::Vector3D::new(x, y, z)).unwrap();
+    // 法線を (-1, 0, 1) にすると、楕円のパラメータは円柱の u と同じ向きに進む
+    let ellipse = |height: f64| {
+        CurveRef::Ellipse(
+            TopoEllipse3D::new(
+                Point3D::new(0.0, 0.0, height),
+                2.0_f64.sqrt(),
+                1.0,
+                direction(-1.0, 0.0, 1.0),
+                direction(1.0, 0.0, 1.0),
+            )
+            .unwrap(),
+        )
+    };
+    // 楕円のパラメータ曲線の当てはめが目安（稜線の許容誤差の半分）に収まる、稜線と頂点の許容誤差
+    const EDGE_TOLERANCE: f64 = 1.0e-6;
+    /// 稜線の分け方を偏らせるときに、波の山・谷の両側に置く点の、山・谷からの角度
+    const NEAR: f64 = 0.1;
+    const FAR: f64 = 0.3;
+    // 1 本の稜線で閉じる分け方と、下の縁は山（z の大きい所）、上の縁は谷に点の集まる分け方
+    let splits: [(Vec<f64>, Vec<f64>); 2] = [
+        (vec![0.0], vec![0.0]),
+        (
+            vec![-FAR, -NEAR, NEAR, FAR],
+            vec![PI - FAR, PI - NEAR, PI + NEAR, PI + FAR],
+        ),
+    ];
+    for (lower_cuts, upper_cuts) in &splits {
+        // 下の縁が u の正の向きに回れば規則に合い、2 つのループを逆に回せば合わない
+        for (lower_forward, oriented) in [(true, true), (false, false)] {
+            let mut brep = Brep::new(tolerances()).unwrap();
+            let lower = split_loop(
+                &mut brep,
+                ellipse(0.0),
+                lower_cuts,
+                TAU,
+                EDGE_TOLERANCE,
+                lower_forward,
+            );
+            let upper = split_loop(
+                &mut brep,
+                ellipse(0.5),
+                upper_cuts,
+                TAU,
+                EDGE_TOLERANCE,
+                !lower_forward,
+            );
+            let band = brep
+                .add_face(surface.clone(), true, vec![lower, upper])
+                .unwrap();
+            assert!(brep.has_readable_winding(band));
+            assert_eq!(brep.is_face_oriented(band), oriented);
+        }
+    }
+}
+
+/// 断面 `profile` の制御点を、u（`profile_in_u` が偽なら v）を断面の向き、もう一方を高さの向きにして、
+/// z の向きに 0〜1 押し出した NURBS 曲面（断面の向きに周期を持つ）
+fn periodic_extrusion(
+    profile: &[Point3D<f64>],
+    knots: &[f64],
+    profile_in_u: bool,
+) -> SurfaceRef<f64> {
+    if profile_in_u {
+        return with_u_period(extruded(profile, knots).0);
+    }
+    let rows: Vec<Vec<Point3D<f64>>> = [0.0, 1.0]
+        .iter()
+        .map(|&z| {
+            profile
+                .iter()
+                .map(|point| Point3D::new(point.x(), point.y(), z))
+                .collect()
+        })
+        .collect();
+    let surface = <crate::TopoNurbsSurface3D<f64> as NurbsSurface3DConstructor<f64>>::new(
+        1,
+        3,
+        vec![0.0, 0.0, 1.0, 1.0],
+        knots.to_vec(),
+        &rows,
+        None,
+    )
+    .unwrap()
+    .with_periods(false, true);
+    SurfaceRef::Nurbs(surface)
+}
+
+#[test]
+fn a_wavy_band_on_a_periodic_nurbs_surface_is_checked_the_same_however_its_loops_are_split() {
+    // 断面の制御点に高さを付けた曲線は、押し出した曲面の上にある。下の縁の高さはおよそ 0.06〜0.84 で波打ち、
+    // 上の縁はそれを 0.1 上げたもの（2 つのループの高さの範囲が重なる）
+    const LOWER_HEIGHTS: [f64; 6] = [0.45, 0.9, 0.9, 0.0, 0.0, 0.45];
+    const RAISE: f64 = 0.1;
+    let (profile, knots) = closed_profile();
+    let section = |raise: f64| {
+        let points: Vec<Point3D<f64>> = profile
+            .iter()
+            .zip(LOWER_HEIGHTS)
+            .map(|(point, height)| Point3D::new(point.x(), point.y(), height + raise))
+            .collect();
+        CurveRef::Nurbs(
+            <TopoNurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
+                3,
+                knots.to_vec(),
+                &points,
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    // 1 本の稜線で閉じる分け方と、下の縁は高い所、上の縁は低い所に点の集まる分け方
+    let splits: [(Vec<f64>, Vec<f64>); 2] = [
+        (vec![0.0], vec![0.0]),
+        (vec![0.0, 0.2, 0.3, 0.4], vec![0.0, 0.6, 0.7, 0.8]),
+    ];
+    // 断面を v にした曲面の法線は、断面を u にした曲面と逆の内向き。外向きの帯は、曲面の法線と逆の向き
+    for (profile_in_u, same_sense) in [(true, true), (false, false)] {
+        let surface = periodic_extrusion(&profile, &knots, profile_in_u);
+        for (lower_cuts, upper_cuts) in &splits {
+            // 下の縁が断面の正の向きに回れば規則に合い、2 つのループを逆に回せば合わない
+            for (lower_forward, oriented) in [(true, true), (false, false)] {
+                let mut brep = Brep::new(tolerances()).unwrap();
+                let lower = split_loop(
+                    &mut brep,
+                    section(0.0),
+                    lower_cuts,
+                    1.0,
+                    TOLERANCE,
+                    lower_forward,
+                );
+                let upper = split_loop(
+                    &mut brep,
+                    section(RAISE),
+                    upper_cuts,
+                    1.0,
+                    TOLERANCE,
+                    !lower_forward,
+                );
+                let band = brep
+                    .add_face(surface.clone(), same_sense, vec![lower, upper])
+                    .unwrap();
+                assert!(brep.has_readable_winding(band));
+                assert_eq!(brep.is_face_oriented(band), oriented);
+            }
+        }
+    }
 }
