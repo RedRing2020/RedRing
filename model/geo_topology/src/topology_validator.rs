@@ -106,13 +106,12 @@ impl<T: Scalar> Brep<T> {
 enum LoopInUv<T: Scalar> {
     /// 周期をまわらないループ（`area` は符号つきの面積。反時計回りが正）
     Plain { area: T },
-    /// 周期をまわるループ（`turns_u`・`turns_v` は u・v の周期をまわる回数、`mean_u`・`mean_v` は u・v の
-    /// 平均）
+    /// 周期をまわるループ（`turns_u`・`turns_v` は u・v の周期をまわる回数、`points` はループに沿った
+    /// (u, v) の点の列。周期で折り返さずにつながり、最後の点は初めの点を周期の分だけ動かした所）
     Winding {
         turns_u: T,
         turns_v: T,
-        mean_u: T,
-        mean_v: T,
+        points: Vec<Point2D<T>>,
     },
 }
 
@@ -168,8 +167,7 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
             Some(LoopInUv::Winding {
                 turns_u,
                 turns_v,
-                mean_u,
-                mean_v,
+                points,
             }) => {
                 // 1 回より多くまわる、または u・v の両方でまわるループは扱わない
                 if turns_u.abs() > T::ONE
@@ -178,7 +176,7 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
                 {
                     return false;
                 }
-                windings.push((turns_u, turns_v, mean_v, mean_u));
+                windings.push((turns_u, turns_v, points));
             }
             None => return false,
         }
@@ -229,44 +227,49 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
             match windings.as_slice() {
                 // 帯: u の正の向きにまわるループ（面はその上）が、負の向きにまわるループより下
                 [first, second] => {
-                    let (lower, upper) = if first.0 > T::ZERO {
-                        (first, second)
-                    } else {
-                        (second, first)
+                    let (Some(period), _) = surface.periods() else {
+                        return false;
                     };
-                    lower.0 == T::ONE && upper.0 == -T::ONE && lower.2 < upper.2
+                    band_is_oriented(
+                        (first.0, &first.2),
+                        (second.0, &second.2),
+                        period,
+                        |point| (point.x(), point.y()),
+                    )
                 }
                 // 極までの面: 面は、ループから見て極の側（球と、管が軸と交わるトーラスは、どちらの極の側でも
-                // よい）
+                // よい）。ループは頂点の高さを横切らないので、ループのどの点で比べてもよい。頂点の線に沿う
+                // ところを避けて、初めの区間の中点で比べる
                 [single] => match surface {
                     SurfaceRef::Sphere(_) | SurfaceRef::Torus(_) => true,
-                    SurfaceRef::Cone(cone) => surface
-                        .uv_of(cone.apex())
-                        .is_some_and(|(_, apex_v)| single.0 * (apex_v - single.2) > T::ZERO),
+                    SurfaceRef::Cone(cone) => match (surface.uv_of(cone.apex()), &single.2[..]) {
+                        (Some((_, apex_v)), [a, b, ..]) => {
+                            let v = (a.y() + b.y()) / T::from_f64(2.0);
+                            single.0 * (apex_v - v) > T::ZERO
+                        }
+                        _ => false,
+                    },
                     _ => false,
                 },
                 _ => false,
             }
         }
         // 周期のある NURBS 曲面は、1 つの向きにだけ周期を持つ。帯だけを読む（極は扱わない）。v に周期があれば、
-        // v の正の向きにまわるループ（面はその左の、u の小さい側）が、負の向きにまわるループより u の大きい側
-        SurfaceRef::Nurbs(_) => match windings.as_slice() {
-            [first, second] if first.0 != T::ZERO => {
-                let (lower, upper) = if first.0 > T::ZERO {
-                    (first, second)
-                } else {
-                    (second, first)
-                };
-                lower.0 == T::ONE && upper.0 == -T::ONE && lower.2 < upper.2
-            }
-            [first, second] => {
-                let (right, left) = if first.1 > T::ZERO {
-                    (first, second)
-                } else {
-                    (second, first)
-                };
-                right.1 == T::ONE && left.1 == -T::ONE && left.3 < right.3
-            }
+        // v の正の向きにまわるループ（面はその左の、u の小さい側）が、負の向きにまわるループより u の大きい側。
+        // u と v を入れ替えて見ると、v の負の向きにまわるループが、u の小さい側（入れ替えた下）にある
+        SurfaceRef::Nurbs(_) => match (windings.as_slice(), surface.periods()) {
+            ([first, second], (Some(period), _)) if first.0 != T::ZERO => band_is_oriented(
+                (first.0, &first.2),
+                (second.0, &second.2),
+                period,
+                |point| (point.x(), point.y()),
+            ),
+            ([first, second], (_, Some(period))) => band_is_oriented(
+                (-first.1, &first.2),
+                (-second.1, &second.2),
+                period,
+                |point| (point.y(), point.x()),
+            ),
             _ => false,
         },
         SurfaceRef::Plane(_) => false,
@@ -328,14 +331,80 @@ fn loop_in_uv<T: Scalar>(
         }) / T::from_f64(2.0);
         Some(LoopInUv::Plain { area: area * sense })
     } else {
-        let count = T::from_f64(points.len() as f64);
-        let mean_u = points.iter().fold(T::ZERO, |sum, point| sum + point.x()) / count;
-        let mean_v = points.iter().fold(T::ZERO, |sum, point| sum + point.y()) / count;
+        // 終わりの点と、極・頂点の線に沿って移った先まで足し、周期の 1 つ分を折れ線で覆う
+        points.push(end);
+        if closing_u != end.x() {
+            points.push(Point2D::new(closing_u, end.y()));
+        }
         Some(LoopInUv::Winding {
             turns_u: turns_u * sense,
             turns_v: turns_v * sense,
-            mean_u,
-            mean_v,
+            points,
         })
     }
+}
+
+/// 帯の 2 つのループ（周期をまわる回数と、(u, v) の点の列）が、面の向きの規則に合うか
+///
+/// `axes` は点を（周期のある座標, もう一方の座標）に直す。周期のある座標の正の向きに 1 回まわるループ
+/// （面はその、もう一方の座標の大きい側）が、負の向きに 1 回まわるループより下（もう一方の座標の小さい側）に
+/// あればよい。周期のある座標が一定の線を、もう一方の座標の小さい側からたどって最初に交わるループが下の
+/// ループ（2 つのループは交わらず、どちらも周期を 1 回まわるので、下のループより下の部分を囲むのは下の
+/// ループだけ）。縁が波打って 2 つのループの範囲が重なっても、ループを稜線にどう分けても、決め方は変わらない。
+/// 線は、周期のある座標の向きに最も長く進む区間の中ほど（頂点を通らない所）に引く。
+fn band_is_oriented<T: Scalar>(
+    first: (T, &[Point2D<T>]),
+    second: (T, &[Point2D<T>]),
+    period: T,
+    axes: impl Fn(Point2D<T>) -> (T, T),
+) -> bool {
+    let Some(at) = first
+        .1
+        .windows(2)
+        .map(|pair| (axes(pair[0]).0, axes(pair[1]).0))
+        .max_by(|a, b| {
+            (a.1 - a.0)
+                .abs()
+                .partial_cmp(&(b.1 - b.0).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(a, b)| (a + b) / T::from_f64(2.0))
+    else {
+        return false;
+    };
+    let lowest = |points: &[Point2D<T>]| lowest_crossing(points, at, period, &axes);
+    let (lower, upper) = match (lowest(first.1), lowest(second.1)) {
+        (Some(a), Some(b)) if a < b => (first.0, second.0),
+        (Some(a), Some(b)) if b < a => (second.0, first.0),
+        _ => return false,
+    };
+    lower == T::ONE && upper == -T::ONE
+}
+
+/// 折れ線 `points` が、周期のある座標が `at`（周期 `period` の分だけ動かしたものを含む）の線と交わる所の、
+/// もう一方の座標の最も小さいもの（交わらなければ `None`）
+///
+/// 区間は始点を含み終点を含まないとして数え、同じ所を 2 回数えない。
+fn lowest_crossing<T: Scalar>(
+    points: &[Point2D<T>],
+    at: T,
+    period: T,
+    axes: impl Fn(Point2D<T>) -> (T, T),
+) -> Option<T> {
+    let mut lowest: Option<T> = None;
+    for pair in points.windows(2) {
+        let ((p0, q0), (p1, q1)) = (axes(pair[0]), axes(pair[1]));
+        if p0 == p1 {
+            continue;
+        }
+        let (low, high) = if p0 < p1 { (p0, p1) } else { (p1, p0) };
+        // 区間 [low, high) に入る、at を周期の分だけ動かした値
+        let mut line = at + period * ((low - at) / period).ceil();
+        while line < high {
+            let q = q0 + (q1 - q0) * ((line - p0) / (p1 - p0));
+            lowest = Some(lowest.map_or(q, |lowest| lowest.min(q)));
+            line += period;
+        }
+    }
+    lowest
 }
