@@ -151,6 +151,23 @@ fn triangulation_coordinate(value: f64, scale: f64) -> f64 {
     }
 }
 
+/// 点 `point` と、`start`〜`end` の線分の距離
+fn distance_to_segment(point: Point3D<f64>, start: Point3D<f64>, end: Point3D<f64>) -> f64 {
+    let along = Vector3D::from_points(start, end);
+    let length2 = along.dot(along);
+    let t = if length2 > 0.0 {
+        (Vector3D::from_points(start, point).dot(along) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let nearest = Point3D::new(
+        start.x() + along.x() * t,
+        start.y() + along.y() * t,
+        start.z() + along.z() * t,
+    );
+    nearest.distance_to(point)
+}
+
 /// ループの点（境界の頂点の番号と (u, v)、3 次元の点）
 ///
 /// 極（`TriangulationSurface::poles`）の上の点は、v を極の値に合わせて渡す（差が

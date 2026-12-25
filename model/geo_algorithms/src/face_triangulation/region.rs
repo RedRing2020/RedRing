@@ -13,6 +13,7 @@ use geo_contracts::default_parallel_cross_error_tolerance;
 
 use super::{
     FaceTriangulationError, FaceTriangulationSettings, FaceVertex, LoopPoint, TriangulationSurface,
+    distance_to_segment,
 };
 use crate::{Point2D, Point3D};
 
@@ -55,6 +56,9 @@ fn triangulation_scale(
 
 /// 細い交わりの部分の幅を求めるときに、法線と 3 次元の点を測る点の数の上限
 const MAX_WIDTH_SAMPLES: usize = 100_000;
+
+/// 細い交わりの部分の幅を両側の距離で測るときの、点の数の 2 乗の上限（距離を求める点と辺の組の数の程度）
+const MAX_SIDE_DISTANCE_PAIRS: usize = 10_000_000;
 
 /// 同じ境界の頂点の 2 つの (u, v) を、同じ位置とみなす三角形分割の座標の差の上限（u・v のそれぞれ。格子の刻みが 1）
 const SAME_VERTEX_POSITION_TOLERANCE: f64 = 1.0e-9;
@@ -510,8 +514,10 @@ impl FaceRegion {
     }
 
     /// 多角形の 3 次元の平均の幅（面積の 2 倍を周の長さで割った値）。三角形分割の座標での平均の幅が 1（格子の刻み
-    /// 1 つ）より大きい、点を曲面に写せない、点の法線が決まらない、法線の向きが最初の点の法線から直角以上に変わる
-    /// 多角形は `None`（幅を小さく見ずには決められない）
+    /// 1 つ）より大きい、点を曲面に写せない、点の法線が決まらない多角形は `None`（幅を小さく見ずには決められない）
+    ///
+    /// 法線の向きが最初の点の法線から直角以上に変わる多角形（曲がった面に沿って長く続く細い部分）は、面積からは幅を
+    /// 決められないので、両側の距離で測る幅（[`side_width`]）とする
     ///
     /// 法線は、多角形の点、三角形分割の座標で 1 より長い辺を長さ 1 以下に等しく分けた点（3 次元の点もここで測る）
     /// と、多角形の内側の格子の点（三角形分割の座標が整数の点）で測る。多角形のどの点も、測る点から格子の刻み 2 つ
@@ -586,7 +592,14 @@ impl FaceRegion {
             .map(|normal| normal.dot(normals[0]))
             .fold(1.0_f64, f64::min);
         if cos <= 0.0 {
-            return None;
+            let flat: Vec<Point3D<f64>> = samples
+                .iter()
+                .map(|&(uv, _)| {
+                    let (x, y) = self.position(uv);
+                    Point3D::new(x, y, 0.0)
+                })
+                .collect();
+            return side_width(&points, &flat);
         }
         let origin = points[0];
         let mut area = crate::Vector3D::new(0.0, 0.0, 0.0);
@@ -683,6 +696,58 @@ impl FaceRegion {
             })
             .collect()
     }
+}
+
+/// 多角形の点 `points`（3 次元の点）を、最初の点と、周の長さの半分の所の点で、行きと帰りの 2 本の線に分けたときの、
+/// どちらかの線の点から、もう一方の線までの距離の最大（両側の距離で測る幅）
+///
+/// 細い部分の最初の点（交わる点）から測るので、周の長さの半分の所は、細い部分の先の近くにある。どちらの線のどの点
+/// も、もう一方の線から幅の内にあれば、細い部分は幅の内に収まる。分ける点は、周の長さの半分の所の前と後の点を
+/// 試し、幅の小さい方とする（細い部分の先の点で分けないと、先の点からもう一方の線までが、辺 1 つの長さほど離れる）。
+///
+/// 同じ点の三角形分割の座標 `flat` でも同じ距離を測り、それが 1（格子の刻み 1 つ）より大きい分け方は使わない。3 次元
+/// で近くても、曲面の上で離れた所（曲面が折り返す所の両側）を、細いとみなさないため。格子の刻み 1 つの内では、曲面
+/// が曲がらないと言える。どちらの分け方も使えない多角形と、点の数の 2 乗が [`MAX_SIDE_DISTANCE_PAIRS`] を超える
+/// 多角形は `None`
+fn side_width(points: &[Point3D<f64>], flat: &[Point3D<f64>]) -> Option<f64> {
+    if points.len() < 3 || points.len().saturating_mul(points.len()) > MAX_SIDE_DISTANCE_PAIRS {
+        return None;
+    }
+    let lengths: Vec<f64> = (0..points.len())
+        .map(|index| points[index].distance_to(points[(index + 1) % points.len()]))
+        .collect();
+    let half = lengths.iter().sum::<f64>() / 2.0;
+    let mut walked = 0.0;
+    // 周の長さの半分の所の後の点
+    let after = lengths.iter().position(|&length| {
+        walked += length;
+        walked >= half
+    })? + 1;
+    // 点 `middle` で分けたときの、点 `of` の両側の距離
+    let farthest = |of: &[Point3D<f64>], middle: usize| {
+        let going: Vec<usize> = (0..=middle).collect();
+        let returning: Vec<usize> = (middle..points.len()).chain(std::iter::once(0)).collect();
+        let distance = |from: &[usize], to: &[usize]| {
+            from.iter()
+                .map(|&point| {
+                    to.windows(2)
+                        .map(|ends| distance_to_segment(of[point], of[ends[0]], of[ends[1]]))
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(0.0_f64, f64::max)
+        };
+        distance(&going, &returning).max(distance(&returning, &going))
+    };
+    [after - 1, after]
+        .into_iter()
+        .filter(|&middle| (1..points.len()).contains(&middle))
+        .filter(|&middle| {
+            let flat_width = farthest(flat, middle);
+            !flat_width.is_nan() && flat_width <= 1.0
+        })
+        .map(|middle| farthest(points, middle))
+        .filter(|width| width.is_finite())
+        .reduce(f64::min)
 }
 
 /// 交わる辺の組（`edges` の位置）を 1 組ずつ `found` に渡し、`found` が値を返したら、そこでやめてその値を返す

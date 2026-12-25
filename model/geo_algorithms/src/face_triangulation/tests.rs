@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// 試験で使う、曲線の分け方・三角形分割の角度の上限（度）
 const MAX_CHORD_ANGLE_DEGREES: f64 = 20.0;
@@ -1224,6 +1224,107 @@ fn a_reversed_part_long_across_a_curved_direction_is_not_removed() {
     let mut region = region(&loops, &ArchAlongU, &settings).unwrap();
     assert!(!region.crossing_edges().is_empty());
     region.remove_thin_crossings(&ArchAlongU, |_| 0.5);
+    assert!(!region.crossing_edges().is_empty());
+}
+
+/// 円筒の面の、円の向きに長く続く細い部分を持つループ（細い部分の 2 辺の v の差 `gap`）
+///
+/// 底の辺が v = 0 を u が 0.5 から 3.4 まで進み、次の辺が (1, −`gap`) まで底の辺のすぐ下を戻り、その次の辺が、底の
+/// 辺と u ≈ 1 で交わる。交わる点より先の細い部分は逆の向きで、円のまわりに 2.4 rad 続くので、法線が直角より大きく変わる
+fn long_thin_part_around_a_cylinder(gap: f64) -> Vec<Vec<LoopPoint>> {
+    vec![ring(
+        0,
+        [(0.5, 0.0), (3.4, 0.0), (1.0, -gap), (0.9, 1.0), (0.5, 1.0)],
+    )]
+}
+
+/// 曲がった面に沿って長く続く細い部分の試験の、細い部分を捨てる幅の上限
+const CURVED_THIN_PART_WIDTH: f64 = 0.05;
+
+/// 曲がった面に沿って長く続く細い部分の試験の、許容弦誤差
+const CURVED_THIN_PART_CHORD_TOLERANCE: f64 = 0.01;
+
+/// 円筒の試験の半径
+const CYLINDER_RADIUS: f64 = 10.0;
+
+#[test]
+fn a_thin_part_long_around_a_cylinder_is_removed() {
+    // 細い部分の 2 辺の v の差（幅の上限より十分に小さい）
+    const GAP: f64 = 0.001;
+    let cylinder = Cylinder {
+        radius: CYLINDER_RADIUS,
+    };
+    let settings = settings(CURVED_THIN_PART_CHORD_TOLERANCE);
+    let mut region = region(&long_thin_part_around_a_cylinder(GAP), &cylinder, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&cylinder, |_| CURVED_THIN_PART_WIDTH);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&cylinder, &settings).unwrap();
+    // 細い部分の先（底の辺の終わりと、戻る辺の終わり）は、三角形の頂点にならない
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    for vertex in [1, 2] {
+        assert!(!used.contains(&FaceVertex::Boundary(vertex)));
+    }
+}
+
+#[test]
+fn a_loop_whose_edge_runs_just_outside_the_seam_of_a_torus_is_triangulated() {
+    // トーラスの面（u が 0 から π）で、継ぎ目の稜線が v = 0・v = 2π（大きな円の外側の赤道）を通る。継ぎ目を戻って
+    // 頂点 0 に着いた次の稜線が、継ぎ目のすぐ外（v = 2π + GAP）を u = 1.7 まで進んでから継ぎ目を横切る。交わる点
+    // より先の細い部分は、赤道に沿って 1.7 rad 続くので、法線が直角より大きく変わる
+    const GAP: f64 = 0.0005;
+    const SEAM_POINTS: usize = 40;
+    const ALONG_SEAM_POINTS: usize = 24;
+    let torus = Torus {
+        major: 10.0,
+        minor: 2.0,
+    };
+    let seam = |index: usize, v: f64| (index, (PI * index as f64 / SEAM_POINTS as f64, v));
+    let mut points: Vec<(usize, (f64, f64))> =
+        (0..SEAM_POINTS).map(|index| seam(index, 0.0)).collect();
+    points.extend(
+        line((PI, 0.0), (PI, TAU), SEAM_POINTS)
+            .enumerate()
+            .map(|(index, uv)| (if index == 0 { SEAM_POINTS } else { 100 + index }, uv)),
+    );
+    points.extend((1..=SEAM_POINTS).rev().map(|index| seam(index, TAU)));
+    // 継ぎ目のすぐ外を進む稜線（頂点 0 から、番号 200 から）
+    let along_seam: Vec<(f64, f64)> = line((0.0, TAU), (1.7, TAU + GAP), ALONG_SEAM_POINTS)
+        .chain(line((1.7, TAU + GAP), (1.9, TAU - 0.3), 4))
+        .chain(line((1.9, TAU - 0.3), (0.3, PI), 20))
+        .chain(line((0.3, PI), (0.0, 0.0), 20))
+        .collect();
+    points.extend(
+        along_seam
+            .into_iter()
+            .enumerate()
+            .map(|(index, uv)| (if index == 0 { 0 } else { 200 + index }, uv)),
+    );
+    let loops = vec![numbered(points)];
+    let settings = settings(CURVED_THIN_PART_CHORD_TOLERANCE);
+    let mut region = region(&loops, &torus, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&torus, |_| CURVED_THIN_PART_WIDTH);
+    assert!(region.crossing_edges().is_empty());
+    let result = region.triangulate(&torus, &settings).unwrap();
+    // 継ぎ目のすぐ外を進む所の点は、三角形の頂点にならない
+    let used: Vec<FaceVertex> = result.triangles.iter().flatten().copied().collect();
+    for vertex in 201..200 + ALONG_SEAM_POINTS {
+        assert!(!used.contains(&FaceVertex::Boundary(vertex)));
+    }
+}
+
+#[test]
+fn a_part_long_around_a_cylinder_wider_than_the_limit_is_not_removed() {
+    // 細い部分の 2 辺の v の差（幅の上限より大きい）
+    const GAP: f64 = 0.2;
+    let cylinder = Cylinder {
+        radius: CYLINDER_RADIUS,
+    };
+    let settings = settings(CURVED_THIN_PART_CHORD_TOLERANCE);
+    let mut region = region(&long_thin_part_around_a_cylinder(GAP), &cylinder, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&cylinder, |_| CURVED_THIN_PART_WIDTH);
     assert!(!region.crossing_edges().is_empty());
 }
 
