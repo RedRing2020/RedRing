@@ -1314,6 +1314,49 @@ fn a_loop_whose_edge_runs_just_outside_the_seam_of_a_torus_is_triangulated() {
     }
 }
 
+/// 軸のまわりにゆるく巻くらせんの面（(v cos u, v sin u, 0.001 u)）。u が 2π 違う点は、3 次元でごく近い
+struct LooseHelicoid;
+
+impl TriangulationSurface for LooseHelicoid {
+    fn point_at(&self, u: f64, v: f64) -> Option<Point3D<f64>> {
+        Some(Point3D::new(v * u.cos(), v * u.sin(), 0.001 * u))
+    }
+    fn normal_at(&self, u: f64, v: f64) -> Option<Vector3D<f64>> {
+        Some(Vector3D::new(-0.001 * u.sin(), 0.001 * u.cos(), -v))
+    }
+    fn periods(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn poles(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
+        (Some(PI / 128.0), None)
+    }
+}
+
+#[test]
+fn a_wide_part_overlapping_itself_after_one_turn_is_not_removed() {
+    // 2 本の辺が (0, 10) で交わる。交わる点より先の部分（u が 0 から 2π、v が −10 から 10）は逆の向きで、幅は約 10
+    // だが、らせんを 1 周するので、u = 0 の辺と u = 2π の辺、v = −10 の辺と v = 10 の辺の反対側が、3 次元でごく近い
+    let loops = vec![ring(
+        0,
+        [
+            (-20.0, 20.0),
+            (-20.0, 10.0),
+            (TAU, 10.0),
+            (TAU, -10.0),
+            (0.0, -10.0),
+            (0.0, 20.0),
+        ],
+    )];
+    let settings = settings(CURVED_THIN_PART_CHORD_TOLERANCE);
+    let mut region = region(&loops, &LooseHelicoid, &settings).unwrap();
+    assert!(!region.crossing_edges().is_empty());
+    region.remove_thin_crossings(&LooseHelicoid, |_| CURVED_THIN_PART_WIDTH);
+    assert!(!region.crossing_edges().is_empty());
+}
+
 #[test]
 fn a_part_long_around_a_cylinder_wider_than_the_limit_is_not_removed() {
     // 細い部分の 2 辺の v の差（幅の上限より大きい）
