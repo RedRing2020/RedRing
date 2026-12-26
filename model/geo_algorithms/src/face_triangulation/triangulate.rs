@@ -453,6 +453,9 @@ impl Mesh {
     /// 許容弦誤差か法線のなす角の上限を超える三角形に足す点の (u, v)（境界の点を角に持つ三角形は、角の境界の点の
     /// 離れの最大に許容弦誤差を足した値まで離れを許す。幅が許される離れより小さい三角形は、法線の角では見ない）
     ///
+    /// 三角形ごとに、離れの最も大きい辺の中点か重心を足す。離れが許される値を超える三角形には、離れが許される値を
+    /// 超えるほかの辺（境界の点を端に持つ辺を除く）の中点も足す。
+    ///
     /// 離れは、境界の浮きを広げた形 `surface` から測る。許容弦誤差を超える離れを受け入れた三角形かどうかは、元の
     /// 曲面から測る（[`Mesh::deviation_from_base`]）。
     fn points_to_add<S: TriangulationSurface>(
@@ -600,6 +603,40 @@ impl Mesh {
             }
             if seen.insert((uv.x().to_bits(), uv.y().to_bits())) {
                 points.push(uv);
+            }
+            if deviated {
+                // 離れの許される値を超える、ほかの辺の中点も足す（境界の辺の帯に入る点と、既にある点は除く）。足す点が
+                // 三角形ごとに 1 つでは、格子の間隔より細い帯で曲がる所で、前の回に足した点の隣の辺を次の回に分ける
+                // 形が続き、1 回に帯の中を少しずつしか進まず、繰り返しの上限に届くため。境界の点を端に持つ辺は除く
+                // （分け続けると、足した点が分けられない境界の辺に寄り、境界の辺に沿う細長い三角形ができて、重心と
+                // 辺の中点で測った離れより、三角形の中の離れが大きくなるため）
+                for corner in 0..3 {
+                    let ends = [handles[corner], handles[(corner + 1) % 3]];
+                    if constrained[corner]
+                        || deviations[corner].length() <= allowed
+                        || ends.iter().any(|&end| {
+                            matches!(self.vertices[end].vertex, FaceVertex::Boundary(_))
+                        })
+                    {
+                        continue;
+                    }
+                    let middle = self.vertices[handles[corner]]
+                        .uv
+                        .midpoint(self.vertices[handles[(corner + 1) % 3]].uv);
+                    if self
+                        .boundary_band(surface, middle, handles, chord_tolerance)?
+                        .is_some()
+                        || matches!(
+                            self.cdt.locate(self.position(middle)),
+                            PositionInTriangulation::OnVertex(_)
+                        )
+                    {
+                        continue;
+                    }
+                    if seen.insert((middle.x().to_bits(), middle.y().to_bits())) {
+                        points.push(middle);
+                    }
+                }
             }
         }
         Ok(points)
