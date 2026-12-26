@@ -501,6 +501,147 @@ fn a_nurbs_side_collapsed_to_a_point_does_not_make_the_grid_fine() {
     }
 }
 
+/// 丸みのある帯の試験の曲面の、帯の長さ（v の向きのまっすぐな部分）
+const FILLET_STRIP_LENGTH: f64 = 1300.0;
+/// 丸みのある帯の試験の曲面の、帯の幅（u の向き）
+const FILLET_STRIP_WIDTH: f64 = 10.0;
+/// 丸みのある帯の試験の曲面の、u の向きのふくらみ（中の 2 列の制御点の高さ）
+const FILLET_STRIP_BULGE: f64 = 0.05;
+/// 丸みのある帯の試験の曲面の、丸みの半径
+const FILLET_RADIUS: f64 = 20.0;
+/// 丸みのある帯の試験の曲面の、丸みの先のまっすぐな部分の長さ
+const FILLET_LEG_LENGTH: f64 = 37.0;
+/// 丸みのある帯の試験の曲面の、丸みの v の範囲
+const FILLET_V_RANGE: (f64, f64) = (0.98, 0.99);
+/// 丸みのある帯の試験の曲面の、丸みの v の範囲を分けるノットの区間の数
+const FILLET_KNOT_SPANS: usize = 4;
+/// 丸みのある帯の試験の面の、丸みの所の境界の点の、曲面からの浮きの最大
+const FILLET_BOUNDARY_LIFT: f64 = 0.004;
+
+/// 帯の断面（v の向き）の、v の値の点の (y, z)。長さ [`FILLET_STRIP_LENGTH`] のまっすぐな部分から、半径
+/// [`FILLET_RADIUS`] の丸みで直角に曲がり、長さ [`FILLET_LEG_LENGTH`] のまっすぐな部分に続く
+fn fillet_profile(v: f64) -> (f64, f64) {
+    let (start, end) = FILLET_V_RANGE;
+    if v <= start {
+        (FILLET_STRIP_LENGTH * v / start, 0.0)
+    } else if v <= end {
+        let angle = (v - start) / (end - start) * FRAC_PI_2;
+        (
+            FILLET_STRIP_LENGTH + FILLET_RADIUS * angle.sin(),
+            FILLET_RADIUS * (1.0 - angle.cos()),
+        )
+    } else {
+        (
+            FILLET_STRIP_LENGTH + FILLET_RADIUS,
+            FILLET_RADIUS + FILLET_LEG_LENGTH * (v - end) / (1.0 - end),
+        )
+    }
+}
+
+/// 長い帯の端に丸みのある、3 次の NURBS 曲面。v の向きは、[`fillet_profile`] の断面の点を制御点にし、丸みの範囲を
+/// [`FILLET_KNOT_SPANS`] のノットの区間に分ける（丸みは、範囲の 1% の幅のノットの区間の中だけにある）
+fn fillet_strip_surface() -> SurfaceRef<f64> {
+    use geo_contracts::NurbsSurface3DConstructor;
+    let (start, end) = FILLET_V_RANGE;
+    let mut v_knots = vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, start];
+    v_knots.extend(
+        (1..FILLET_KNOT_SPANS)
+            .map(|span| start + (end - start) * span as f64 / FILLET_KNOT_SPANS as f64),
+    );
+    v_knots.extend([end, 1.0, 1.0, 1.0, 1.0]);
+    // 制御点は、ノットの平均（グレビルの点）の断面の点に置く
+    let rows: Vec<f64> = (0..v_knots.len() - 4)
+        .map(|row| (v_knots[row + 1] + v_knots[row + 2] + v_knots[row + 3]) / 3.0)
+        .collect();
+    let control_points: Vec<Vec<_>> = (0..4)
+        .map(|column| {
+            let bulge = if column == 1 || column == 2 {
+                FILLET_STRIP_BULGE
+            } else {
+                0.0
+            };
+            rows.iter()
+                .map(|&v| {
+                    let (y, z) = fillet_profile(v);
+                    geo_topology::Point3D::new(
+                        FILLET_STRIP_WIDTH * column as f64 / 3.0,
+                        y,
+                        z + bulge,
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let u_knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    SurfaceRef::Nurbs(
+        geo_topology::TopoNurbsSurface3D::new(3, 3, u_knots, v_knots, &control_points, None)
+            .unwrap(),
+    )
+}
+
+#[test]
+fn a_fillet_narrower_than_the_measuring_grid_does_not_reach_the_pass_limit() {
+    let chord_tolerance = FINE_CHORD_TOLERANCE;
+    let max_angle = Angle::from_degrees(MAX_CHORD_ANGLE_DEGREES);
+    let surface = fillet_strip_surface();
+    let (start, end) = FILLET_V_RANGE;
+    // 面は曲面の全体。u の向きの辺（まっすぐ）は粗く、v の向きの辺は、まっすぐな部分を粗く、丸みを細かく分ける
+    let mut side: Vec<f64> = (0..100).map(|k| start * k as f64 / 100.0).collect();
+    side.extend((0..300).map(|k| start + (end - start) * k as f64 / 300.0));
+    side.extend((0..10).map(|k| end + (1.0 - end) * k as f64 / 10.0));
+    let mut uv: Vec<(f64, f64)> = (0..4).map(|k| (k as f64 / 4.0, 0.0)).collect();
+    uv.extend(side.iter().map(|&v| (1.0, v)));
+    uv.extend((0..4).map(|k| (1.0 - k as f64 / 4.0, 1.0)));
+    uv.extend(side.iter().rev().filter(|&&v| v > 0.0).map(|&v| (0.0, v)));
+    // 丸みの所の境界の点を、曲面から法線の向きに浮かせる（STEP の面の境界の線は、曲面からわずかに離れる）。浮きの
+    // 広がった形の上で、丸みの中の点が 1 回に 1 行ずつしか増えず、繰り返しの上限に届いていた
+    let loops = vec![
+        uv.iter()
+            .enumerate()
+            .map(|(vertex, &(u, v))| {
+                let on_surface = surface.point_at_uv(u, v).unwrap();
+                let lift = if start < v && v < end {
+                    FILLET_BOUNDARY_LIFT * (TAU * (v - start) / (end - start)).sin()
+                } else {
+                    0.0
+                };
+                let normal = surface.normal_at_uv(u, v).unwrap();
+                let normal = normal * (lift / normal.length());
+                LoopPoint {
+                    vertex,
+                    uv: Point2D::new(u, v),
+                    point: Point3D::new(
+                        on_surface.x() + normal.x(),
+                        on_surface.y() + normal.y(),
+                        on_surface.z() + normal.z(),
+                    ),
+                }
+            })
+            .collect::<Vec<_>>(),
+    ];
+    let face = FaceSurface::new(&surface, &loops);
+    // 面の v の刻みは、丸みの曲がりで決まる刻みより粗い（丸みが、曲がりを測る格子の間隔より細い）
+    let (_, step_v) = face.steps(chord_tolerance, max_angle);
+    let speed = FILLET_RADIUS * FRAC_PI_2 / (end - start);
+    let fillet_step =
+        chord_angle_step(FILLET_RADIUS, chord_tolerance, max_angle) * FILLET_RADIUS / speed;
+    assert!(
+        step_v.unwrap() > 2.0 * fillet_step,
+        "step {step_v:?}, fillet step {fillet_step}"
+    );
+    let settings = FaceTriangulationSettings {
+        chord_tolerance,
+        max_angle,
+        max_points: MAX_FACE_POINTS,
+        max_passes: MAX_REFINEMENT_PASSES,
+    };
+    let result = FaceRegion::new(&loops, &face, &settings)
+        .unwrap()
+        .triangulate(&face, &settings)
+        .unwrap();
+    assert_eq!(result.stopped_by, None);
+}
+
 #[test]
 fn a_thin_crossing_is_removed_within_the_tolerance_of_its_own_edges() {
     // 交わった細い部分（平均の幅は約 0.003）は、交わる稜線の許容誤差と許容弦誤差の和（0.011）より細いので捨てる
