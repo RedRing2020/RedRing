@@ -10,23 +10,44 @@ use crate::product_shape::test_fixtures::{
     sliver_face_brep, sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
 };
 
+/// 体積を確かめるときに許す、期待する体積に対する差の比
+const VOLUME_RATIO_TOLERANCE: f64 = 0.02;
+
 /// B-rep の三角形が、どの面も内側に点を足し終えていて、閉じていて外を向き（[`closed_volume`]）、体積が `volume` に
 /// 近いことを確かめる
 fn assert_closed(mesh: &ShellMesh, volume: f64) {
-    assert_closed_apart_from(mesh, volume, &[]);
+    assert_closed_apart_from(mesh, volume, volume * VOLUME_RATIO_TOLERANCE, &[]);
 }
 
-/// [`assert_closed`] と同じことを確かめる。ただし、点 `apexes` の頂点では、頂点の法線と三角形の法線を比べない
-/// （[`closed_volume_apart_from`]）
-fn assert_closed_apart_from(mesh: &ShellMesh, volume: f64, apexes: &[Point3D<f64>]) {
+/// [`assert_closed`] と同じことを確かめる。ただし、体積の差は `allowed` 以下とし、点 `apexes` の頂点では、頂点の
+/// 法線と三角形の法線を比べない（[`closed_volume_apart_from`]）
+fn assert_closed_apart_from(mesh: &ShellMesh, volume: f64, allowed: f64, apexes: &[Point3D<f64>]) {
     for position in 0..mesh.faces.len() {
         mesh.face_within_tolerance(position).unwrap();
     }
     let total = closed_volume_apart_from(mesh, apexes);
     assert!(
-        (total - volume).abs() < volume * 0.02,
-        "volume {total}, expected {volume}"
+        (total - volume).abs() <= allowed,
+        "volume {total}, expected {volume} within {allowed}"
     );
+}
+
+/// B-rep の三角形の面積の和
+fn triangle_area(mesh: &ShellMesh) -> f64 {
+    mesh.faces
+        .iter()
+        .filter_map(|face| face.as_ref().ok())
+        .flat_map(|face| {
+            face.triangles.iter().map(|triangle| {
+                let [p, q, r] =
+                    triangle.map(|corner| mesh.points[face.vertices[corner as usize] as usize]);
+                Vector3D::from_points(p, q)
+                    .cross(Vector3D::from_points(p, r))
+                    .length()
+                    / 2.0
+            })
+        })
+        .sum()
 }
 
 /// B-rep の三角形が閉じていて（どの辺も、2 つの三角形が逆向きに使う）、外を向く（頂点の法線と三角形の法線が同じ
@@ -411,8 +432,10 @@ fn faces_on_nurbs_surfaces_with_sides_degenerating_to_points_meet_the_chord_tole
                 let mesh = triangulate_brep(&brep, chord_tolerance);
                 // 縮退点では、曲面の法線が近づく向きで変わり、頂点の法線（まわりの三角形の法線の平均）が、縮退点と
                 // 1 本の線（縮退点を通る (u, v) の線）の上の 2 点を結ぶ細い三角形の法線と、ほぼ直角になるため、
-                // 縮退点の頂点の法線は比べない
-                assert_closed_apart_from(&mesh, volume, apexes);
+                // 縮退点の頂点の法線は比べない。三角形が曲面から許容弦誤差の中にあれば、体積の差は、許容弦誤差と
+                // 三角形の面積の積を超えない
+                let allowed = chord_tolerance * triangle_area(&mesh);
+                assert_closed_apart_from(&mesh, volume, allowed, apexes);
                 assert_within_tolerance(
                     &mesh,
                     |point| surface_distance(point, initial, at),
