@@ -1,7 +1,8 @@
 //! シェルの B-rep を、隣の面と境界の頂点をそろえた三角形に分ける（設計: TRIMMED_FACE_TESSELLATION_DESIGN.md 4〜8 章）
 //!
 //! 前の段（B-rep の全体）: 稜線を 1 回ずつ点に分け（端は頂点の点）、面ごとにパラメータ曲線で (u, v) の多角形に
-//! し、切れ目を入れた範囲を作って、多角形の辺の交わりを確かめる。交われば、稜線が接する所や、穴のループが外側の
+//! し、切れ目を入れた範囲を作って、多角形の辺の交わりを確かめる。多角形の辺を曲面に写した線が、稜線の 2 点を結ぶ
+//! 弦から曲面に沿って横にずれる稜線の区間は分けて、作り直す。交われば、稜線が接する所や、穴のループが外側の
 //! ループに近づく所で交わった細い部分を除き、交わる辺を含む稜線を細かく分け直して、作り直す（回数の上限まで。
 //! 細い部分を除いても交わりが残る辺の稜線のほかは、稜線の許容誤差より細かくは分け直さない）。
 //!
@@ -170,6 +171,32 @@ fn triangulate_brep_within(
         .iter()
         .map(|&face| prepare_face(brep, face, &edges, &mut points, &settings))
         .collect();
+    // (u, v) の多角形の辺を曲面に写した線が、稜線の 2 点を結ぶ弦から曲面に沿って横にずれる稜線の区間を、母曲線の
+    // パラメータの中点で分け、その稜線を使う面だけを作り直す。分けるたびに区間のパラメータの幅が半分になり、中点が
+    // 区間の内側に入らない区間は分けないので、どの区間も分けられない回で終わる
+    loop {
+        let mut straying: HashMap<EdgeIndex, HashSet<(usize, usize)>> = HashMap::new();
+        for face in prepared.iter().filter_map(|face| face.as_ref().ok()) {
+            for (edge, segment) in straying_segments(brep, face, &edges, settings.chord_tolerance) {
+                straying.entry(edge).or_default().insert(segment);
+            }
+        }
+        if straying.is_empty() {
+            break;
+        }
+        let mut affected = HashSet::new();
+        for (edge, segments) in straying {
+            if edges.split(brep, edge, &segments, &settings, &mut points) {
+                affected.extend(brep.edge(edge).uses().iter().map(|location| location.face));
+            }
+        }
+        if affected.is_empty() {
+            break;
+        }
+        for face in affected {
+            prepared[positions[&face]] = prepare_face(brep, face, &edges, &mut points, &settings);
+        }
+    }
     // 交わる辺を含む稜線を、許容弦誤差を半分にして分け直し、その稜線を使う面だけを作り直す。半分にした許容弦誤差が
     // 稜線の許容誤差より小さくなる稜線は、細い部分を捨てても交わりが残る辺の稜線のほかは、分け直さない（稜線は曲面
     // から稜線の許容誤差まで離れてよいので、それより細かく分けても、パラメータ曲線で写した点が稜線の許容誤差の程度で
@@ -296,11 +323,149 @@ impl EdgePoints {
         }
         self.edges.insert(index, numbered);
     }
+
+    /// 稜線 `edge` の、隣り合う点の組 `segments`（番号の小さい順）の区間を、母曲線のパラメータの中点で分ける。分けた
+    /// 2 つの区間は、稜線を点に分けるときと同じく、許容弦誤差と角度の上限でさらに分ける（中点で分けた区間は、元の
+    /// 区間で測った離れの中に収まるとは限らないため）。中点が区間の内側に入らない区間（パラメータの幅が丸め誤差の
+    /// 程度の区間）は分けない。どれかの区間を分けたかを返す
+    fn split(
+        &mut self,
+        brep: &Brep<f64>,
+        index: EdgeIndex,
+        segments: &HashSet<(usize, usize)>,
+        settings: &FaceTriangulationSettings,
+        points: &mut Points,
+    ) -> bool {
+        let Some(Ok(previous)) = self.edges.get(&index) else {
+            return false;
+        };
+        let edge = brep.edge(index);
+        let mut split = Vec::with_capacity(previous.len() + segments.len());
+        let mut divided = false;
+        for pair in previous.windows(2) {
+            let ((start, a), (end, b)) = (pair[0], pair[1]);
+            split.push((start, a));
+            let segment = (a.min(b), a.max(b));
+            let middle = (start + end) / 2.0;
+            if !segments.contains(&segment) || middle <= start || middle >= end {
+                continue;
+            }
+            // 分けた 2 つの区間の点（それぞれの区間の始めの点を除く）。点に分けられなければ、中点だけを足す
+            let halves = [(start, middle), (middle, end)]
+                .map(|range| discretize_span(edge, range, settings.chord_tolerance).ok());
+            let added: Vec<(f64, Point3D<f64>)> = match halves {
+                [Some(first), Some(second)] => first
+                    .iter()
+                    .skip(1)
+                    .chain(second.iter().skip(1))
+                    .map(|point| (point.parameter, point.point))
+                    .collect(),
+                _ => vec![
+                    (middle, edge.curve().point_at_parameter(middle)),
+                    (end, points.points[b]),
+                ],
+            };
+            self.segments.remove(&segment);
+            let mut from = a;
+            // 終わりの点は、元の区間の終わりの点 `b` を使う
+            for &(parameter, point) in &added[..added.len() - 1] {
+                let index_of_point = points.push(point);
+                self.segments
+                    .insert((from.min(index_of_point), from.max(index_of_point)), index);
+                split.push((parameter, index_of_point));
+                from = index_of_point;
+            }
+            self.segments.insert((from.min(b), from.max(b)), index);
+            divided = true;
+        }
+        split.extend(previous.last().copied());
+        self.edges.insert(index, Ok(split));
+        divided
+    }
+}
+
+/// 面 `face` の (u, v) の多角形の辺のうち、稜線の隣り合う 2 点を結ぶ辺で、(u, v) の中点を曲面に写した点が、2 点を
+/// 結ぶ弦から、曲面に沿う向き（中点の法線に垂直な向き）に、許容弦誤差 `chord_tolerance` と、稜線の許容誤差か両端の
+/// 点の曲面からの離れの大きいほうの和より離れる辺（稜線と、点の番号の組（小さい順））
+///
+/// 境界の辺は三角形に分けるときに分けないので、横にずれた辺のそばの三角形は、点を足すたびに新しい点がその辺へ寄り、
+/// 許容弦誤差を超え続ける（境界の点に残す離れは、法線の向きの成分だけを測るので、横のずれを受け入れない）。両端の
+/// 点が曲面から離れている程度のずれは、分けても小さくならないので除く。周期の継ぎ目をまたぐ辺と、弦が稜線の許容誤差
+/// より短い辺は、分けない
+fn straying_segments(
+    brep: &Brep<f64>,
+    face: &Prepared<'_>,
+    edges: &EdgePoints,
+    chord_tolerance: f64,
+) -> Vec<(EdgeIndex, (usize, usize))> {
+    let surface = brep.face(face.face).surface();
+    let (u_period, v_period) = surface.periods();
+    let across = |period: Option<f64>, from: f64, to: f64| {
+        period.is_some_and(|period| (to - from).abs() > period / 2.0)
+    };
+    let mut straying = Vec::new();
+    for loop_points in &face.loops {
+        for (position, from) in loop_points.iter().enumerate() {
+            let to = &loop_points[(position + 1) % loop_points.len()];
+            let segment = (from.vertex.min(to.vertex), from.vertex.max(to.vertex));
+            let Some(&edge) = edges.segments.get(&segment) else {
+                continue;
+            };
+            let tolerance = brep.edge(edge).tolerance();
+            let chord = Vector3D::from_points(from.point, to.point);
+            if chord.length() <= tolerance
+                || across(u_period, from.uv.x(), to.uv.x())
+                || across(v_period, from.uv.y(), to.uv.y())
+            {
+                continue;
+            }
+            let middle = from.uv.midpoint(to.uv);
+            let Some(on_surface) = surface.point_at_uv(middle.x(), middle.y()) else {
+                continue;
+            };
+            // 中点を写した点から、弦の最も近い点への差
+            let offset = Vector3D::from_points(from.point, on_surface);
+            let along_chord = (offset.dot(chord) / chord.dot(chord)).clamp(0.0, 1.0);
+            let offset = offset - chord * along_chord;
+            let sideways = match surface
+                .normal_at_uv(middle.x(), middle.y())
+                .map(|normal| (normal, normal.length()))
+                .filter(|(_, length)| length.is_finite() && *length > 0.0)
+            {
+                Some((normal, length)) => {
+                    let unit = normal * (1.0 / length);
+                    offset - unit * offset.dot(unit)
+                }
+                None => offset,
+            };
+            let off_surface = [from, to]
+                .iter()
+                .filter_map(|end| {
+                    surface
+                        .point_at_uv(end.uv.x(), end.uv.y())
+                        .map(|point| point.distance_to(end.point))
+                })
+                .fold(tolerance, f64::max);
+            if sideways.length() > chord_tolerance + off_surface {
+                straying.push((edge, segment));
+            }
+        }
+    }
+    straying
 }
 
 /// 稜線 `edge` を、許容弦誤差 `chord_tolerance` で点に分ける（母曲線の区間の小さい端から）
 pub(super) fn discretize_edge(
     edge: &BrepEdge<f64>,
+    chord_tolerance: f64,
+) -> Result<Vec<CurvePoint>, CurveDiscretizationError> {
+    discretize_span(edge, edge.parameter_range(), chord_tolerance)
+}
+
+/// 稜線 `edge` の母曲線の区間 `range` を、許容弦誤差 `chord_tolerance` で点に分ける（区間の小さい端から）
+fn discretize_span(
+    edge: &BrepEdge<f64>,
+    range: (f64, f64),
     chord_tolerance: f64,
 ) -> Result<Vec<CurvePoint>, CurveDiscretizationError> {
     let settings = CurveDiscretizationSettings {
@@ -309,7 +474,6 @@ pub(super) fn discretize_edge(
         max_points: MAX_EDGE_POINTS,
         short_span: SHORT_SPAN_EDGE_TOLERANCES * edge.tolerance(),
     };
-    let range = edge.parameter_range();
     match edge.curve() {
         CurveRef::Line(curve) => curve.discretize(range, &settings),
         CurveRef::Circle(curve) => curve.discretize(range, &settings),
