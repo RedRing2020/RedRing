@@ -2427,6 +2427,12 @@ fn inside_points_near_an_offset_boundary_follow_the_boundary() {
     }
 }
 
+/// [`NarrowBend`] の細かい帯の u の範囲
+const NARROW_BEND_BAND: (f64, f64) = (0.5, 0.51);
+
+/// [`NarrowBend`] の細かい帯の u の向きの刻み（面の全体の刻み）
+const NARROW_BEND_FINE_STEP: f64 = 0.001;
+
 /// 平面に、u の向きの刻みを、u が 0.5〜0.51 の帯だけ細かく（0.001）、ほかは粗く（0.1）返す曲面（v の向きの刻みは
 /// 0.01）。面の全体の刻みは、細かい帯の刻み
 struct NarrowBend;
@@ -2445,10 +2451,14 @@ impl TriangulationSurface for NarrowBend {
         (None, None)
     }
     fn steps(&self, _: f64, _: Angle<f64>) -> (Option<f64>, Option<f64>) {
-        (Some(0.001), Some(0.01))
+        (Some(NARROW_BEND_FINE_STEP), Some(0.01))
     }
     fn local_steps(&self, _: f64, _: Angle<f64>) -> LocalSteps {
-        (vec![(0.0, 0.1), (0.5, 0.001), (0.51, 0.1)], Vec::new())
+        let (start, end) = NARROW_BEND_BAND;
+        (
+            vec![(0.0, 0.1), (start, NARROW_BEND_FINE_STEP), (end, 0.1)],
+            Vec::new(),
+        )
     }
 }
 
@@ -2542,27 +2552,33 @@ fn center_lines_of_a_cylinder_band_cross_the_seam_as_one_line() {
 fn a_grid_within_the_point_limit_follows_the_local_steps_up_to_twice_the_whole_step() {
     // 面の全体の刻みの格子は頂点の数の上限に収まるが、場所ごとの刻みの格子にする。細かい帯の外の刻み（0.1）は、
     // 面の全体の刻み（0.001）の 2 倍までに抑えるので、帯の外の列は、面の全体の刻みの格子の半分ほどになる
-    let settings = settings(0.001);
-    let loops = [rectangle(0, (0.0, 0.0), (1.0, 0.2), 4, false)];
+    /// 面の u の向きの幅
+    const WIDTH: f64 = 1.0;
+    /// 帯の外の幅
+    const OUTSIDE_WIDTH: f64 = WIDTH - (NARROW_BEND_BAND.1 - NARROW_BEND_BAND.0);
+    /// 帯の外の列の数の、面の全体の刻みの格子の列の数に対する比の範囲（刻みが 2 倍なら 0.5）
+    const EXPECTED_RATIO: std::ops::RangeInclusive<f64> = 0.45..=0.55;
+    let settings = settings(NARROW_BEND_FINE_STEP);
+    let loops = [rectangle(0, (0.0, 0.0), (WIDTH, 0.2), 4, false)];
     let result = region(&loops, &NarrowBend, &settings)
         .unwrap()
         .triangulate(&NarrowBend, &settings)
         .unwrap();
-    check(&loops, &result, &NarrowBend, 0.001);
+    check(&loops, &result, &NarrowBend, NARROW_BEND_FINE_STEP);
     let mut columns: Vec<f64> = result
         .added
         .iter()
         .map(|point| point.uv.x())
-        .filter(|&u| !(0.5..=0.51).contains(&u))
+        .filter(|&u| !(NARROW_BEND_BAND.0..=NARROW_BEND_BAND.1).contains(&u))
         .collect();
     columns.sort_by(f64::total_cmp);
     columns.dedup();
-    // 面の全体の刻みの格子の、帯の外の幅 0.99 の列の数（格子の間隔は、刻みに GRID_DIAGONAL_TO_STEP_RATIO / √2 を
-    // 掛けた値）
-    let whole = 0.99 / (0.001 * GRID_DIAGONAL_TO_STEP_RATIO * std::f64::consts::FRAC_1_SQRT_2);
+    // 面の全体の刻みの格子の、帯の外の列の数（格子の間隔は、刻みに GRID_DIAGONAL_TO_STEP_RATIO / √2 を掛けた値）
+    let whole = OUTSIDE_WIDTH
+        / (NARROW_BEND_FINE_STEP * GRID_DIAGONAL_TO_STEP_RATIO * std::f64::consts::FRAC_1_SQRT_2);
     let ratio = columns.len() as f64 / whole;
     assert!(
-        (0.45..=0.55).contains(&ratio),
+        EXPECTED_RATIO.contains(&ratio),
         "{} of {whole}",
         columns.len()
     );
