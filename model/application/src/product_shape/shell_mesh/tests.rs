@@ -903,3 +903,140 @@ fn a_point_on_the_pole_inside_an_edge_becomes_a_pole_line() {
         straight.to_vec()
     );
 }
+
+/// 母線の稜線の試験の面の、x の向きの長さと、柱の断面の y の向きの幅
+const RULED_SIDE: f64 = 10.0;
+/// 母線の稜線の試験の面の、柱の断面（y の向きの放物線）の、真ん中の高さ
+const RULED_HEIGHT: f64 = 2.0;
+/// 母線の稜線の試験の面の、(u, v) の付け方のゆがみ（断面の位置 s = v + a u (1 − u) の a）
+const RULED_SKEW: f64 = 0.15;
+/// 母線の稜線の試験の面の、2 本の母線の断面の位置 s
+const RULED_LINES: [f64; 2] = [0.2, 0.8];
+/// 母線の稜線の試験の面の、稜線の許容誤差（曲がったパラメータ曲線を作れる大きさ）
+const RULED_EDGE_TOLERANCE: f64 = 1.0e-6;
+/// 母線の稜線の試験の面の、B-rep の全体の許容誤差（稜線と頂点の許容誤差の下限）
+const RULED_BREP_TOLERANCE: f64 = 1.0e-9;
+
+/// 母線の稜線の試験の曲面の、u・v のべきの係数（`[a][b]` が u^a v^b の係数）の x・y・z を、4×2 次のベジエの制御点に
+/// 直す（u^a の係数 c は、n 次のベジエの i 番目の制御点に C(i, a) / C(n, a) · c を足す）
+fn ruled_control_points(power: [[[f64; 3]; 3]; 5]) -> Vec<Vec<geo_topology::Point3D<f64>>> {
+    let binomial = |n: usize, k: usize| {
+        (0..k).fold(1.0, |product, j| product * (n - j) as f64 / (j + 1) as f64)
+    };
+    (0..5)
+        .map(|i| {
+            (0..3)
+                .map(|j| {
+                    let mut sum = [0.0; 3];
+                    for (a, row) in power.iter().enumerate().take(i + 1) {
+                        for (b, coefficients) in row.iter().enumerate().take(j + 1) {
+                            let weight =
+                                binomial(i, a) / binomial(4, a) * binomial(j, b) / binomial(2, b);
+                            for (value, coefficient) in sum.iter_mut().zip(coefficients) {
+                                *value += weight * coefficient;
+                            }
+                        }
+                    }
+                    geo_topology::Point3D::new(sum[0], sum[1], sum[2])
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// 試験の B-rep: y の向きに放物線で曲がる柱 (x, 10 s, 4 h s (1 − s))（h は [`RULED_HEIGHT`]）を、x = 10 u、
+/// s = v + a u (1 − u)（a は [`RULED_SKEW`]）で表す 4×2 次の NURBS 曲面の、x が 0〜10、s が [`RULED_LINES`] の間の
+/// 面 1 つ。s が一定の稜線は x の向きの直線（柱の母線）で、パラメータ曲線は v = s − a u (1 − u) に曲がる
+fn skewed_ruled_face_brep() -> Brep<f64> {
+    use geo_contracts::{
+        InfiniteLine3DConstructor, NurbsCurve3DConstructor, NurbsSurface3DConstructor,
+    };
+    use geo_topology::{
+        EdgeUse, TopoInfiniteLine3D, TopoNurbsCurve3D, TopoNurbsSurface3D,
+        TopologyToleranceSettings,
+    };
+    let (a, h) = (RULED_SKEW, 4.0 * RULED_HEIGHT);
+    // z = h (s − s²)、s = v + a u − a u²
+    let mut power = [[[0.0; 3]; 3]; 5];
+    power[1][0][0] = RULED_SIDE;
+    power[0][1][1] = RULED_SIDE;
+    power[1][0][1] = RULED_SIDE * a;
+    power[2][0][1] = -RULED_SIDE * a;
+    for (u, v, value) in [
+        (0, 1, 1.0),
+        (1, 0, a),
+        (2, 0, -a - a * a),
+        (0, 2, -1.0),
+        (1, 1, -2.0 * a),
+        (2, 1, 2.0 * a),
+        (3, 0, 2.0 * a * a),
+        (4, 0, -a * a),
+    ] {
+        power[u][v][2] = h * value;
+    }
+    let knots = |degree: usize| [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+    let surface =
+        TopoNurbsSurface3D::new(4, 2, knots(4), knots(2), &ruled_control_points(power), None)
+            .unwrap();
+    let mut brep = Brep::new(TopologyToleranceSettings::new(RULED_BREP_TOLERANCE)).unwrap();
+    let section = |x: f64, s: f64| geo_topology::Point3D::new(x, RULED_SIDE * s, h * s * (1.0 - s));
+    let [low, high] = RULED_LINES;
+    let corners = [
+        section(0.0, low),
+        section(RULED_SIDE, low),
+        section(RULED_SIDE, high),
+        section(0.0, high),
+    ];
+    let vertices = corners.map(|corner| brep.add_vertex(corner, RULED_EDGE_TOLERANCE).unwrap());
+    // u が一定の稜線は、断面の放物線（s が 0〜1 の 2 次のベジエの、s が 2 本の母線の間の区間）
+    let parabola = |x: f64| {
+        let points = [
+            section(x, 0.0),
+            geo_topology::Point3D::new(x, RULED_SIDE / 2.0, h / 2.0),
+            section(x, 1.0),
+        ];
+        CurveRef::Nurbs(TopoNurbsCurve3D::new(2, knots(2), &points, None).unwrap())
+    };
+    let line = |from: usize, to: usize| {
+        CurveRef::Line(TopoInfiniteLine3D::from_two_points(corners[from], corners[to]).unwrap())
+    };
+    let mut edge = |from: usize, to: usize, curve: CurveRef<f64>, range: (f64, f64)| {
+        brep.add_edge(
+            vertices[from],
+            vertices[to],
+            curve,
+            range,
+            RULED_EDGE_TOLERANCE,
+        )
+        .unwrap()
+    };
+    let edges = [
+        edge(0, 1, line(0, 1), (0.0, RULED_SIDE)),
+        edge(1, 2, parabola(RULED_SIDE), (low, high)),
+        edge(3, 2, line(3, 2), (0.0, RULED_SIDE)),
+        edge(0, 3, parabola(0.0), (low, high)),
+    ];
+    let uses = [(0, true), (1, true), (2, false), (3, false)]
+        .map(|(index, forward)| EdgeUse {
+            edge: edges[index],
+            forward,
+        })
+        .to_vec();
+    brep.add_face(SurfaceRef::Nurbs(surface), true, vec![uses])
+        .unwrap();
+    brep
+}
+
+#[test]
+fn a_straight_edge_whose_parameter_curve_bends_does_not_reach_the_pass_limit() {
+    // 母線の稜線は直線なので両端の 2 点だけに分かれ、(u, v) でまっすぐ結ぶと、曲面の上では弦から曲面に沿って横に
+    // ずれる（ずれは、境界の点に残す離れ（法線の向きの成分）に入らない）。ずれた辺のそばの三角形が、許容弦誤差を
+    // 超え続けていた
+    let brep = skewed_ruled_face_brep();
+    for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
+        let mesh = triangulate_brep(&brep, chord_tolerance);
+        let face = mesh.faces[0].as_ref().unwrap();
+        assert_eq!(face.stopped_by, None, "chord tolerance {chord_tolerance}");
+        assert!(!face.boundary_deviation_accepted);
+    }
+}

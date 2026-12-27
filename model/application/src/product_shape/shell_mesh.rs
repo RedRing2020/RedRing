@@ -1,7 +1,8 @@
 //! シェルの B-rep を、隣の面と境界の頂点をそろえた三角形に分ける（設計: TRIMMED_FACE_TESSELLATION_DESIGN.md 4〜8 章）
 //!
 //! 前の段（B-rep の全体）: 稜線を 1 回ずつ点に分け（端は頂点の点）、面ごとにパラメータ曲線で (u, v) の多角形に
-//! し、切れ目を入れた範囲を作って、多角形の辺の交わりを確かめる。交われば、稜線が接する所や、穴のループが外側の
+//! し、切れ目を入れた範囲を作って、多角形の辺の交わりを確かめる。多角形の辺を曲面に写した線が、稜線の 2 点を結ぶ
+//! 弦から曲面に沿って横にずれる稜線の区間は分けて、作り直す。交われば、稜線が接する所や、穴のループが外側の
 //! ループに近づく所で交わった細い部分を除き、交わる辺を含む稜線を細かく分け直して、作り直す（回数の上限まで。
 //! 細い部分を除いても交わりが残る辺の稜線のほかは、稜線の許容誤差より細かくは分け直さない）。
 //!
@@ -170,6 +171,28 @@ fn triangulate_brep_within(
         .iter()
         .map(|&face| prepare_face(brep, face, &edges, &mut points, &settings))
         .collect();
+    // (u, v) の多角形の辺を曲面に写した線が、稜線の 2 点を結ぶ弦から曲面に沿って横にずれる稜線の区間を、母曲線の
+    // パラメータの中点で分け、その稜線を使う面だけを作り直す。分けた区間の弦は短くなり、稜線の許容誤差より短い区間は
+    // 分けないので、繰り返しは終わる
+    loop {
+        let mut straying: HashMap<EdgeIndex, HashSet<(usize, usize)>> = HashMap::new();
+        for face in prepared.iter().filter_map(|face| face.as_ref().ok()) {
+            for (edge, segment) in straying_segments(brep, face, &edges, settings.chord_tolerance) {
+                straying.entry(edge).or_default().insert(segment);
+            }
+        }
+        if straying.is_empty() {
+            break;
+        }
+        let mut affected = HashSet::new();
+        for (edge, segments) in straying {
+            edges.split(brep, edge, &segments, &mut points);
+            affected.extend(brep.edge(edge).uses().iter().map(|location| location.face));
+        }
+        for face in affected {
+            prepared[positions[&face]] = prepare_face(brep, face, &edges, &mut points, &settings);
+        }
+    }
     // 交わる辺を含む稜線を、許容弦誤差を半分にして分け直し、その稜線を使う面だけを作り直す。半分にした許容弦誤差が
     // 稜線の許容誤差より小さくなる稜線は、細い部分を捨てても交わりが残る辺の稜線のほかは、分け直さない（稜線は曲面
     // から稜線の許容誤差まで離れてよいので、それより細かく分けても、パラメータ曲線で写した点が稜線の許容誤差の程度で
@@ -296,6 +319,106 @@ impl EdgePoints {
         }
         self.edges.insert(index, numbered);
     }
+
+    /// 稜線 `edge` の、隣り合う点の組 `segments`（番号の小さい順）の区間を、母曲線のパラメータの中点で分ける
+    fn split(
+        &mut self,
+        brep: &Brep<f64>,
+        index: EdgeIndex,
+        segments: &HashSet<(usize, usize)>,
+        points: &mut Points,
+    ) {
+        let Some(Ok(previous)) = self.edges.get(&index) else {
+            return;
+        };
+        let curve = brep.edge(index).curve();
+        let mut split = Vec::with_capacity(previous.len() + segments.len());
+        for pair in previous.windows(2) {
+            let ((start, a), (end, b)) = (pair[0], pair[1]);
+            split.push((start, a));
+            let segment = (a.min(b), a.max(b));
+            if segments.contains(&segment) {
+                let middle = (start + end) / 2.0;
+                let point = points.push(curve.point_at_parameter(middle));
+                self.segments.remove(&segment);
+                self.segments.insert((a.min(point), a.max(point)), index);
+                self.segments.insert((point.min(b), point.max(b)), index);
+                split.push((middle, point));
+            }
+        }
+        split.extend(previous.last().copied());
+        self.edges.insert(index, Ok(split));
+    }
+}
+
+/// 面 `face` の (u, v) の多角形の辺のうち、稜線の隣り合う 2 点を結ぶ辺で、(u, v) の中点を曲面に写した点が、2 点を
+/// 結ぶ弦から、曲面に沿う向き（中点の法線に垂直な向き）に、許容弦誤差 `chord_tolerance` と、稜線の許容誤差か両端の
+/// 点の曲面からの離れの大きいほうの和より離れる辺（稜線と、点の番号の組（小さい順））
+///
+/// 境界の辺は三角形に分けるときに分けないので、横にずれた辺のそばの三角形は、点を足すたびに新しい点がその辺へ寄り、
+/// 許容弦誤差を超え続ける（境界の点に残す離れは、法線の向きの成分だけを測るので、横のずれを受け入れない）。両端の
+/// 点が曲面から離れている程度のずれは、分けても小さくならないので除く。周期の継ぎ目をまたぐ辺と、弦が稜線の許容誤差
+/// より短い辺は、分けない
+fn straying_segments(
+    brep: &Brep<f64>,
+    face: &Prepared<'_>,
+    edges: &EdgePoints,
+    chord_tolerance: f64,
+) -> Vec<(EdgeIndex, (usize, usize))> {
+    let surface = brep.face(face.face).surface();
+    let (u_period, v_period) = surface.periods();
+    let across = |period: Option<f64>, from: f64, to: f64| {
+        period.is_some_and(|period| (to - from).abs() > period / 2.0)
+    };
+    let mut straying = Vec::new();
+    for loop_points in &face.loops {
+        for (position, from) in loop_points.iter().enumerate() {
+            let to = &loop_points[(position + 1) % loop_points.len()];
+            let segment = (from.vertex.min(to.vertex), from.vertex.max(to.vertex));
+            let Some(&edge) = edges.segments.get(&segment) else {
+                continue;
+            };
+            let tolerance = brep.edge(edge).tolerance();
+            let chord = Vector3D::from_points(from.point, to.point);
+            if chord.length() <= tolerance
+                || across(u_period, from.uv.x(), to.uv.x())
+                || across(v_period, from.uv.y(), to.uv.y())
+            {
+                continue;
+            }
+            let middle = from.uv.midpoint(to.uv);
+            let Some(on_surface) = surface.point_at_uv(middle.x(), middle.y()) else {
+                continue;
+            };
+            // 中点を写した点から、弦の最も近い点への差
+            let offset = Vector3D::from_points(from.point, on_surface);
+            let along_chord = (offset.dot(chord) / chord.dot(chord)).clamp(0.0, 1.0);
+            let offset = offset - chord * along_chord;
+            let sideways = match surface
+                .normal_at_uv(middle.x(), middle.y())
+                .map(|normal| (normal, normal.length()))
+                .filter(|(_, length)| length.is_finite() && *length > 0.0)
+            {
+                Some((normal, length)) => {
+                    let unit = normal * (1.0 / length);
+                    offset - unit * offset.dot(unit)
+                }
+                None => offset,
+            };
+            let off_surface = [from, to]
+                .iter()
+                .filter_map(|end| {
+                    surface
+                        .point_at_uv(end.uv.x(), end.uv.y())
+                        .map(|point| point.distance_to(end.point))
+                })
+                .fold(tolerance, f64::max);
+            if sideways.length() > chord_tolerance + off_surface {
+                straying.push((edge, segment));
+            }
+        }
+    }
+    straying
 }
 
 /// 稜線 `edge` を、許容弦誤差 `chord_tolerance` で点に分ける（母曲線の区間の小さい端から）
