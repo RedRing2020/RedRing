@@ -1036,6 +1036,7 @@ fn a_straight_edge_whose_parameter_curve_bends_does_not_reach_the_pass_limit() {
     for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
         let mesh = triangulate_brep(&brep, chord_tolerance);
         let face = mesh.faces[0].as_ref().unwrap();
+        assert!(!face.triangles.is_empty());
         assert_eq!(face.stopped_by, None, "chord tolerance {chord_tolerance}");
         assert!(!face.boundary_deviation_accepted);
     }

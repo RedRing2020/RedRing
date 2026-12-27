@@ -172,8 +172,8 @@ fn triangulate_brep_within(
         .map(|&face| prepare_face(brep, face, &edges, &mut points, &settings))
         .collect();
     // (u, v) の多角形の辺を曲面に写した線が、稜線の 2 点を結ぶ弦から曲面に沿って横にずれる稜線の区間を、母曲線の
-    // パラメータの中点で分け、その稜線を使う面だけを作り直す。分けた区間の弦は短くなり、稜線の許容誤差より短い区間は
-    // 分けないので、繰り返しは終わる
+    // パラメータの中点で分け、その稜線を使う面だけを作り直す。分けるたびに区間のパラメータの幅が半分になり、中点が
+    // 区間の内側に入らない区間は分けないので、どの区間も分けられない回で終わる
     loop {
         let mut straying: HashMap<EdgeIndex, HashSet<(usize, usize)>> = HashMap::new();
         for face in prepared.iter().filter_map(|face| face.as_ref().ok()) {
@@ -186,8 +186,12 @@ fn triangulate_brep_within(
         }
         let mut affected = HashSet::new();
         for (edge, segments) in straying {
-            edges.split(brep, edge, &segments, &mut points);
-            affected.extend(brep.edge(edge).uses().iter().map(|location| location.face));
+            if edges.split(brep, edge, &segments, &settings, &mut points) {
+                affected.extend(brep.edge(edge).uses().iter().map(|location| location.face));
+            }
+        }
+        if affected.is_empty() {
+            break;
         }
         for face in affected {
             prepared[positions[&face]] = prepare_face(brep, face, &edges, &mut points, &settings);
@@ -320,34 +324,63 @@ impl EdgePoints {
         self.edges.insert(index, numbered);
     }
 
-    /// 稜線 `edge` の、隣り合う点の組 `segments`（番号の小さい順）の区間を、母曲線のパラメータの中点で分ける
+    /// 稜線 `edge` の、隣り合う点の組 `segments`（番号の小さい順）の区間を、母曲線のパラメータの中点で分ける。分けた
+    /// 2 つの区間は、稜線を点に分けるときと同じく、許容弦誤差と角度の上限でさらに分ける（中点で分けた区間は、元の
+    /// 区間で測った離れの中に収まるとは限らないため）。中点が区間の内側に入らない区間（パラメータの幅が丸め誤差の
+    /// 程度の区間）は分けない。どれかの区間を分けたかを返す
     fn split(
         &mut self,
         brep: &Brep<f64>,
         index: EdgeIndex,
         segments: &HashSet<(usize, usize)>,
+        settings: &FaceTriangulationSettings,
         points: &mut Points,
-    ) {
+    ) -> bool {
         let Some(Ok(previous)) = self.edges.get(&index) else {
-            return;
+            return false;
         };
-        let curve = brep.edge(index).curve();
+        let edge = brep.edge(index);
         let mut split = Vec::with_capacity(previous.len() + segments.len());
+        let mut divided = false;
         for pair in previous.windows(2) {
             let ((start, a), (end, b)) = (pair[0], pair[1]);
             split.push((start, a));
             let segment = (a.min(b), a.max(b));
-            if segments.contains(&segment) {
-                let middle = (start + end) / 2.0;
-                let point = points.push(curve.point_at_parameter(middle));
-                self.segments.remove(&segment);
-                self.segments.insert((a.min(point), a.max(point)), index);
-                self.segments.insert((point.min(b), point.max(b)), index);
-                split.push((middle, point));
+            let middle = (start + end) / 2.0;
+            if !segments.contains(&segment) || middle <= start || middle >= end {
+                continue;
             }
+            // 分けた 2 つの区間の点（それぞれの区間の始めの点を除く）。点に分けられなければ、中点だけを足す
+            let halves = [(start, middle), (middle, end)]
+                .map(|range| discretize_span(edge, range, settings.chord_tolerance).ok());
+            let added: Vec<(f64, Point3D<f64>)> = match halves {
+                [Some(first), Some(second)] => first
+                    .iter()
+                    .skip(1)
+                    .chain(second.iter().skip(1))
+                    .map(|point| (point.parameter, point.point))
+                    .collect(),
+                _ => vec![
+                    (middle, edge.curve().point_at_parameter(middle)),
+                    (end, points.points[b]),
+                ],
+            };
+            self.segments.remove(&segment);
+            let mut from = a;
+            // 終わりの点は、元の区間の終わりの点 `b` を使う
+            for &(parameter, point) in &added[..added.len() - 1] {
+                let index_of_point = points.push(point);
+                self.segments
+                    .insert((from.min(index_of_point), from.max(index_of_point)), index);
+                split.push((parameter, index_of_point));
+                from = index_of_point;
+            }
+            self.segments.insert((from.min(b), from.max(b)), index);
+            divided = true;
         }
         split.extend(previous.last().copied());
         self.edges.insert(index, Ok(split));
+        divided
     }
 }
 
@@ -426,13 +459,21 @@ pub(super) fn discretize_edge(
     edge: &BrepEdge<f64>,
     chord_tolerance: f64,
 ) -> Result<Vec<CurvePoint>, CurveDiscretizationError> {
+    discretize_span(edge, edge.parameter_range(), chord_tolerance)
+}
+
+/// 稜線 `edge` の母曲線の区間 `range` を、許容弦誤差 `chord_tolerance` で点に分ける（区間の小さい端から）
+fn discretize_span(
+    edge: &BrepEdge<f64>,
+    range: (f64, f64),
+    chord_tolerance: f64,
+) -> Result<Vec<CurvePoint>, CurveDiscretizationError> {
     let settings = CurveDiscretizationSettings {
         chord_tolerance,
         max_angle: Angle::from_degrees(MAX_CHORD_ANGLE_DEGREES),
         max_points: MAX_EDGE_POINTS,
         short_span: SHORT_SPAN_EDGE_TOLERANCES * edge.tolerance(),
     };
-    let range = edge.parameter_range();
     match edge.curve() {
         CurveRef::Line(curve) => curve.discretize(range, &settings),
         CurveRef::Circle(curve) => curve.discretize(range, &settings),
