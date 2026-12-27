@@ -2537,3 +2537,33 @@ fn center_lines_of_a_cylinder_band_cross_the_seam_as_one_line() {
     );
     assert_eq!(lines.v_spans, vec![(0.0, 3.0)]);
 }
+
+#[test]
+fn a_grid_within_the_point_limit_follows_the_local_steps_up_to_twice_the_whole_step() {
+    // 面の全体の刻みの格子は頂点の数の上限に収まるが、場所ごとの刻みの格子にする。細かい帯の外の刻み（0.1）は、
+    // 面の全体の刻み（0.001）の 2 倍までに抑えるので、帯の外の列は、面の全体の刻みの格子の半分ほどになる
+    let settings = settings(0.001);
+    let loops = [rectangle(0, (0.0, 0.0), (1.0, 0.2), 4, false)];
+    let result = region(&loops, &NarrowBend, &settings)
+        .unwrap()
+        .triangulate(&NarrowBend, &settings)
+        .unwrap();
+    check(&loops, &result, &NarrowBend, 0.001);
+    let mut columns: Vec<f64> = result
+        .added
+        .iter()
+        .map(|point| point.uv.x())
+        .filter(|&u| !(0.5..=0.51).contains(&u))
+        .collect();
+    columns.sort_by(f64::total_cmp);
+    columns.dedup();
+    // 面の全体の刻みの格子の、帯の外の幅 0.99 の列の数（格子の間隔は、刻みに GRID_DIAGONAL_TO_STEP_RATIO / √2 を
+    // 掛けた値）
+    let whole = 0.99 / (0.001 * GRID_DIAGONAL_TO_STEP_RATIO * std::f64::consts::FRAC_1_SQRT_2);
+    let ratio = columns.len() as f64 / whole;
+    assert!(
+        (0.45..=0.55).contains(&ratio),
+        "{} of {whole}",
+        columns.len()
+    );
+}

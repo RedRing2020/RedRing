@@ -81,7 +81,9 @@ impl FaceRegion {
             added: Vec::with_capacity(self.added.len()),
             scale,
             max_points: settings.max_points,
+            grid: steps.0.is_some() && steps.1.is_some(),
             edge_deviations: HashMap::new(),
+            boundary_edge_deviations: HashMap::new(),
             accepted: HashSet::new(),
             boundary_deviation_accepted: HashSet::new(),
             unrefinable: HashSet::new(),
@@ -217,8 +219,13 @@ struct Mesh {
     added: Vec<AddedPoint>,
     scale: (f64, f64),
     max_points: usize,
+    /// u・v の両方に刻みのある曲面か（格子を置く曲面。[`BOUNDARY_EDGE_DEVIATION_SAMPLES`] で測るか）
+    grid: bool,
     /// 辺の中点の離れ（両端の spade の頂点の番号の、小さいほうから）
     edge_deviations: HashMap<[usize; 2], Vector3D<f64>>,
+    /// 境界の点を端に持つ辺の、中点のほかの点（[`BOUNDARY_EDGE_DEVIATION_SAMPLES`]）の離れの最大（`edge_deviations`
+    /// と同じ番号の組から）
+    boundary_edge_deviations: HashMap<[usize; 2], f64>,
     /// 許容弦誤差と刻みを守っていると確かめた三角形（spade の頂点の番号を小さい順に並べたもの）
     accepted: HashSet<[usize; 3]>,
     /// `accepted` のうち、許容弦誤差を超える離れを、境界の点か制約の辺の離れのために受け入れた三角形
@@ -304,12 +311,13 @@ impl Mesh {
     /// u・v の両方に刻みのある曲面で、範囲の内側に刻みの格子で置く点の (u, v) と、格子を粗くしたか。境界の点と
     /// 制約の辺から、格子の間隔の半分より近い点は置かない（細い三角形を避けるため）
     ///
-    /// 格子は、面の全体を刻み `steps` の間隔にする。その点の数が、頂点の数の上限までの残りを超えるときは、場所ごとの
-    /// 間隔 `local_steps`（u・v の向き。空の向きは `steps`。[`GridSpacing`]）の格子にする（面の一部だけが急に
-    /// 曲がる大きな面で、平らな所まで細かくしない。いつも場所ごとの間隔にしないのは、急に曲がり方の変わる所で、
-    /// 細分化が繰り返しの上限まで点を足し続ける面があるため）。それも超えるときは、u・v の区間の数を減らし
-    /// （[`coarse_grid_counts`]）、残りに収まる粗い格子を、範囲の全体に置く（刻みの格子を途中まで置くと、範囲の
-    /// 一部にだけ点が並ぶため）。
+    /// 格子は、場所ごとの間隔 `local_steps`（u・v の向き。空の向きは `steps`。[`GridSpacing`]）を、その向きの
+    /// `steps` の [`MAX_GRID_CELL_ASPECT_RATIO`] 倍までに抑えた間隔にする（面の一部だけが急に曲がる面で、平らな所まで
+    /// 細かくしない）。抑えるのは、三角形分割の座標（`steps` の間隔で割った (u, v)）の上で、格子のマスを細長くしない
+    /// ため（細長いマスでは、足した点から格子の行を飛ばす辺ができ、細分化が 1 行ずつ進んで繰り返しの上限に届く）。
+    /// その点の数が、頂点の数の上限までの残りを超えるときは、抑えない場所ごとの間隔の格子にする。それも超えるときは、
+    /// u・v の区間の数を減らし（[`coarse_grid_counts`]）、残りに収まる粗い格子を、範囲の全体に置く（刻みの格子を
+    /// 途中まで置くと、範囲の一部にだけ点が並ぶため）。
     fn grid_points(
         &self,
         steps: (Option<f64>, Option<f64>),
@@ -332,9 +340,20 @@ impl Mesh {
         );
         let room = self.max_points.saturating_sub(self.vertices.len());
         let mut counts = (0.0, 0.0);
+        let bounded = |pieces: &[(f64, f64)], step: f64| -> Vec<(f64, f64)> {
+            pieces
+                .iter()
+                .map(|&(value, local)| (value, local.min(step * MAX_GRID_CELL_ASPECT_RATIO)))
+                .collect()
+        };
+        let bounded = (
+            bounded(&local_steps.0, step_u),
+            bounded(&local_steps.1, step_v),
+        );
         let mut spacings = None;
-        for local in [&(Vec::new(), Vec::new()), local_steps] {
-            if spacings.is_some() && local.0.is_empty() && local.1.is_empty() {
+        for (index, local) in [&bounded, local_steps].into_iter().enumerate() {
+            // 抑えても変わらない間隔は、2 度試さない
+            if index > 0 && *local == bounded {
                 break;
             }
             let spacing_u = GridSpacing::new(low.0, high.0, step_u, &local.0);
@@ -518,6 +537,7 @@ impl Mesh {
             let mut deviations = [Vector3D::new(0.0, 0.0, 0.0); 3];
             let mut constrained = [false; 3];
             let mut worst_edge: Option<(f64, Point2D<f64>)> = None;
+            let mut boundary_edge_deviation: f64 = 0.0;
             for corner in 0..3 {
                 let (from, to) = (handles[corner], handles[(corner + 1) % 3]);
                 let (start, end) = (&self.vertices[from], &self.vertices[to]);
@@ -538,6 +558,36 @@ impl Mesh {
                 let length = deviation.length();
                 deviations[corner] = deviation;
                 constrained[corner] = constraint;
+                // 境界の点を端に持つ辺は、中点のほかの点でも測る（[`BOUNDARY_EDGE_DEVIATION_SAMPLES`]）
+                if self.grid
+                    && !constraint
+                    && [start, end]
+                        .iter()
+                        .any(|vertex| matches!(vertex.vertex, FaceVertex::Boundary(_)))
+                {
+                    let sampled = match self.boundary_edge_deviations.get(&edge) {
+                        Some(&sampled) => sampled,
+                        None => {
+                            let mut sampled: f64 = 0.0;
+                            for ratio in BOUNDARY_EDGE_DEVIATION_SAMPLES {
+                                let uv = Point2D::new(
+                                    start.uv.x() + (end.uv.x() - start.uv.x()) * ratio,
+                                    start.uv.y() + (end.uv.y() - start.uv.y()) * ratio,
+                                );
+                                let linear = Point3D::new(
+                                    start.point.x() + (end.point.x() - start.point.x()) * ratio,
+                                    start.point.y() + (end.point.y() - start.point.y()) * ratio,
+                                    start.point.z() + (end.point.z() - start.point.z()) * ratio,
+                                );
+                                sampled =
+                                    sampled.max(self::deviation(surface, uv, linear)?.length());
+                            }
+                            self.boundary_edge_deviations.insert(edge, sampled);
+                            sampled
+                        }
+                    };
+                    boundary_edge_deviation = boundary_edge_deviation.max(sampled);
+                }
                 if constraint {
                     allowed = allowed.max(length);
                     continue;
@@ -553,7 +603,9 @@ impl Mesh {
             let tilted = !narrower_than(corner_points, allowed.max(chord_tolerance + distance))
                 && tilted(surface, centroid, corner_points, min_cosine)
                 && !forced_by_constraint(surface, corners, constrained, max_sine);
-            let largest = centroid_deviation.max(quadratic_maximum(&deviations));
+            let largest = centroid_deviation
+                .max(quadratic_maximum(&deviations))
+                .max(boundary_edge_deviation);
             let deviated = largest > allowed;
             if !tilted && !deviated {
                 // 元の曲面から許容弦誤差を超えて離れる三角形を、境界の浮きか制約の辺の離れのために受け入れた
@@ -849,6 +901,22 @@ fn narrower_than([a, b, c]: [Point3D<f64>; 3], width: f64) -> bool {
         .length();
     doubled_area < width * longest
 }
+
+/// 格子の場所ごとの間隔の、面の全体の刻みに対する比の上限（三角形分割の座標の上の、格子のマスの縦と横の比の上限）
+///
+/// 公開されている STEP の工程の精度（許容弦誤差 0.001）で、3 倍では細分化が繰り返しの上限に届く面が残り、2 倍では
+/// 残らなかった。
+const MAX_GRID_CELL_ASPECT_RATIO: f64 = 2.0;
+
+/// 境界の点を端に持つ、制約でない辺の離れを、中点のほかに測る位置（辺の上の割合）
+///
+/// 境界の辺は分けないので、点の少ない長い境界の辺には、頂点を 1 つだけ内側に置いた細い三角形ができる。その横の辺に
+/// 沿う離れは辺の長さの 3 次の形になり、最大は辺の端から 1/3 ほどの所で、中点の離れの 1.2 倍ほどになる（中点の離れ
+/// から 2 次の形で見積もる三角形の離れでは、許容弦誤差を超える所を見落とす）。測るのは、u・v の両方に刻みのある
+/// 曲面だけとする。一方の向きにまっすぐな曲面（円柱・円錐）では、辺に沿う離れは辺の上の位置にほぼ対称で、中点の
+/// 離れが最大に近い。そうした曲面でも測ると、半径の大きい円柱の面で、境界の点を端に持つ細長い三角形が重心に点を
+/// 足しても同じ形で残り、繰り返しの上限に届いた。
+const BOUNDARY_EDGE_DEVIATION_SAMPLES: [f64; 2] = [1.0 / 3.0, 2.0 / 3.0];
 
 /// 制約の辺の (u, v) の線分を曲面に写した線が、3 次元の弦から離れる距離を測る位置（線分の上の割合）
 const CONSTRAINT_OFFSET_SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
