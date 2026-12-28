@@ -1189,8 +1189,10 @@ fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f6
                 if !(axis.x().is_finite() && axis.y().is_finite() && axis.z().is_finite()) {
                     return Err("brep.face.surface");
                 }
-                // 書いた単位ベクトルを正規化し直さない（保存と読み込みを繰り返しても、値が変わらない）
+                // 書いた単位ベクトルを正規化し直さない（保存と読み込みを繰り返しても、値が変わらない）。長さが
+                // f64 を超える軸は、正規化すると零になるので受け付けない
                 let axis = geo_primitives::Direction3D::from_unit_vector(axis)
+                    .filter(|direction| direction.as_vector().length_squared() > 0.0)
                     .ok_or("brep.face.surface")?;
                 let surface =
                     RevolutionSurface3D::new(curve, point, axis).ok_or("brep.face.surface")?;

@@ -1360,23 +1360,28 @@ fn a_slanted_axis_of_revolution_is_read_back_unchanged() {
 }
 
 #[test]
-fn an_axis_of_revolution_that_is_not_finite_is_rejected() {
+fn an_axis_of_revolution_that_does_not_give_a_direction_is_rejected() {
     use crate::product_shape::test_fixtures::revolved_ring_brep;
-    let mut bytes = shell_bytes_of(revolved_ring_brep(), 90);
+    let written = shell_bytes_of(revolved_ring_brep(), 90);
     // 輪の表では、軸の向き (0, 0, 1) は同じ値の並びの最初
     let axis: Vec<u8> = [0.0_f64, 0.0, 1.0]
         .iter()
         .flat_map(|value| value.to_le_bytes())
         .collect();
-    let at = bytes
+    let at = written
         .windows(axis.len())
         .position(|window| window == axis.as_slice())
         .expect("the axis is written");
-    bytes[at..at + 8].copy_from_slice(&f64::NAN.to_le_bytes());
-    assert_eq!(
-        codec::read_shells(&bytes, section_version(SHEL)).unwrap_err(),
-        "brep.face.surface"
-    );
+    // 有限でない値と、有限でも長さが f64 を超える（正規化すると零になる）値
+    for x in [f64::NAN, f64::MAX] {
+        let mut bytes = written.clone();
+        bytes[at..at + 8].copy_from_slice(&x.to_le_bytes());
+        assert_eq!(
+            codec::read_shells(&bytes, section_version(SHEL)).unwrap_err(),
+            "brep.face.surface",
+            "x = {x}"
+        );
+    }
 }
 
 #[test]
