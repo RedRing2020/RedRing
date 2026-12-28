@@ -204,6 +204,22 @@ fn a_parameter_held_at_the_end_of_the_domain_still_moves_v_to_the_nearest_point(
 
 /// 定義域 [1, 3] の、両端の接線が同じ向き（+y）で折れずに閉じた 3 次の NURBS 曲線（周期 2。0 から始まらない）
 fn closed_nurbs() -> CurveRef<f64> {
+    closed_nurbs_with_knots(vec![
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        5.0 / 3.0,
+        7.0 / 3.0,
+        3.0,
+        3.0,
+        3.0,
+        3.0,
+    ])
+}
+
+/// [`closed_nurbs`] と同じ制御点の、ノット `knots` の曲線
+fn closed_nurbs_with_knots(knots: Vec<f64>) -> CurveRef<f64> {
     let points = [
         (1.0, 0.0),
         (1.0, 1.0),
@@ -214,13 +230,7 @@ fn closed_nurbs() -> CurveRef<f64> {
     ]
     .map(|(x, y)| Point3D::new(x, y, 0.0));
     CurveRef::Nurbs(
-        <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(
-            3,
-            vec![1.0, 1.0, 1.0, 1.0, 5.0 / 3.0, 7.0 / 3.0, 3.0, 3.0, 3.0, 3.0],
-            &points,
-            None,
-        )
-        .unwrap(),
+        <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(3, knots, &points, None).unwrap(),
     )
 }
 
@@ -262,6 +272,24 @@ fn a_surface_with_a_u_period_wraps_u_into_the_curve_domain() {
         (u - 3.2).abs() < PERIODIC_POINT_TOLERANCE && (v - 0.5).abs() < PERIODIC_POINT_TOLERANCE,
         "{u} {v}"
     );
+}
+
+/// 周期に比べて大きく、折り返しの丸めが定義域の下の端を越える u と、その面の定義域の幅
+const FAR_U: f64 = 1.0e6;
+const NARROW_DOMAIN: f64 = 1.0e-9;
+
+#[test]
+fn a_u_far_from_a_narrow_domain_is_wrapped_inside_the_domain() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0]
+        .map(|knot| knot * NARROW_DOMAIN)
+        .to_vec();
+    let surface =
+        ExtrusionSurface3D::new(closed_nurbs_with_knots(knots), Vector3D::new(0.0, 0.0, 1.0))
+            .unwrap()
+            .with_u_period()
+            .unwrap();
+    assert!(surface.point_at_uv(FAR_U, 0.0).is_some());
+    assert!(surface.normal_at_uv(FAR_U, 0.0).is_some());
 }
 
 #[test]

@@ -192,8 +192,9 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
                 let (u_start, u_end) = self.curve.parameter_domain()?;
                 let (period, offset) = (u_end - u_start, u - u_start);
                 let wrapped = u_start + (offset - (offset / period).floor() * period);
-                // 折り返しの丸めで、u_end をわずかに超えることがある
-                Some(wrapped.min(u_end))
+                // 折り返しの丸めで、定義域の端をわずかに越えることがある（u が周期に比べて大きいほど、越える量は
+                // 大きい）
+                Some(wrapped.max(u_start).min(u_end))
             }
             CurveRef::Nurbs(_) => {
                 let (u_start, u_end) = self.curve.parameter_domain()?;
