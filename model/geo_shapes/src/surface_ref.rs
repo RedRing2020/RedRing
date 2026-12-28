@@ -4,7 +4,7 @@
 
 use crate::{
     ConicalSurface3D, CylindricalSurface3D, ExtrusionSurface3D, NurbsSurface3D, Plane3D,
-    SphericalSurface3D, SurfaceSide, TorusSurface3D,
+    RevolutionSurface3D, SphericalSurface3D, SurfaceSide, TorusSurface3D,
 };
 use geo_contracts::{
     ConicalSurface3DEvaluation, ConicalSurface3DProperties, CylindricalSurface3DEvaluation,
@@ -32,15 +32,22 @@ pub enum SurfaceRef<T: Scalar> {
     Nurbs(NurbsSurface3D<T>),
     /// 押し出しの面（u は元の曲線のパラメータ、v は押し出しのベクトルの長さを 1 とする量）
     Extrusion(ExtrusionSurface3D<T>),
+    /// 回転の面（u は軸のまわりの角度、v は元の曲線のパラメータ）
+    Revolution(RevolutionSurface3D<T>),
 }
 
 impl<T: Scalar> SurfaceRef<T> {
-    /// 境界なしで全体を面にできる、閉じた曲面か
+    /// 境界なしで全体を面にできる、閉じた曲面か（回転の面は、v にも周期のあるもの）
     pub fn is_closed(&self) -> bool {
-        matches!(self, Self::Sphere(_) | Self::Torus(_))
+        match self {
+            Self::Sphere(_) | Self::Torus(_) => true,
+            Self::Revolution(surface) => surface.periods().1.is_some(),
+            _ => false,
+        }
     }
 
-    /// パラメータ (u, v) の点（NURBS 曲面・NURBS 曲線の押し出しの面で、周期のない向きの定義域の外なら `None`）
+    /// パラメータ (u, v) の点（NURBS 曲面・NURBS 曲線の押し出しの面と回転の面で、周期のない向きの定義域の外なら
+    /// `None`）
     pub fn point_at_uv(&self, u: T, v: T) -> Option<Point3D<T>> {
         match self {
             Self::Plane(plane) => Some(
@@ -52,6 +59,7 @@ impl<T: Scalar> SurfaceRef<T> {
             Self::Torus(surface) => Some(surface.point_at_uv(u, v)),
             Self::Nurbs(surface) => surface.point_at_uv(u, v),
             Self::Extrusion(surface) => surface.point_at_uv(u, v),
+            Self::Revolution(surface) => surface.point_at_uv(u, v),
         }
     }
 
@@ -66,6 +74,7 @@ impl<T: Scalar> SurfaceRef<T> {
                 None => (Some(T::TAU), Some(T::TAU)),
             },
             Self::Extrusion(surface) => surface.periods(),
+            Self::Revolution(surface) => surface.periods(),
         }
     }
 
@@ -90,8 +99,8 @@ impl<T: Scalar> SurfaceRef<T> {
         }
     }
 
-    /// パラメータ (u, v) の法線（∂u × ∂v の向きの単位ベクトル。円錐の頂点・押し出しの面の縮退する点・NURBS 曲面の
-    /// 定義域の外などで決まらなければ `None`）
+    /// パラメータ (u, v) の法線（∂u × ∂v の向きの単位ベクトル。円錐の頂点・押し出しの面と回転の面の縮退する点・
+    /// NURBS 曲面の定義域の外などで決まらなければ `None`）
     pub fn normal_at_uv(&self, u: T, v: T) -> Option<Vector3D<T>> {
         let direction = match self {
             // 平面の u・v の軸は、直交する単位ベクトル
@@ -113,6 +122,7 @@ impl<T: Scalar> SurfaceRef<T> {
             }
             Self::Nurbs(surface) => surface.normal_at(u, v)?,
             Self::Extrusion(surface) => surface.normal_at_uv(u, v)?,
+            Self::Revolution(surface) => surface.normal_at_uv(u, v)?,
         };
         Some(direction.as_vector())
     }
@@ -250,7 +260,7 @@ impl<T: Scalar> SurfaceRef<T> {
                 };
                 Some((periodic(y.atan2(x)), v))
             }
-            Self::Nurbs(_) | Self::Extrusion(_) => None,
+            Self::Nurbs(_) | Self::Extrusion(_) | Self::Revolution(_) => None,
         }
     }
 }

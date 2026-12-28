@@ -18,13 +18,15 @@
 //!   - B-rep の表: 全体の許容誤差 `f64`、頂点の数 `u32` と頂点ごとに点 `f64`×3・許容誤差 `f64`、稜線の数 `u32` と
 //!     稜線ごとに曲線の種類 `u8`（1: 直線、2: 円、3: 楕円、4: NURBS 曲線）と `geo_io::binary_geometry` の曲線・区間
 //!     `f64`×2・始点と終点の頂点の番号 `u32`×2・許容誤差 `f64`、面の数 `u32` と面ごとに曲面の種類 `u8`（1: 平面、
-//!     2: 円柱、3: 円錐、4: 球、5: トーラス、6: NURBS 曲面、7: 押し出しの面（版 2 から））と曲面（NURBS 曲面は、
-//!     曲面と周期の印 `u8`（0: なし、1: u、2: v。版 3 から）。押し出しの面は、稜線と同じ曲線の種類 `u8` と曲線・
-//!     押し出しのベクトル `f64`×3・u の周期の印 `u8`（0: なし、1: 元の NURBS 曲線の定義域の長さの周期。版 3 から））・
+//!     2: 円柱、3: 円錐、4: 球、5: トーラス、6: NURBS 曲面、7: 押し出しの面（版 2 から）、8: 回転の面（版 3 から））と
+//!     曲面（NURBS 曲面は、曲面と周期の印 `u8`（0: なし、1: u、2: v。版 3 から）。押し出しの面は、稜線と同じ曲線の
+//!     種類 `u8` と曲線・押し出しのベクトル `f64`×3・u の周期の印 `u8`（0: なし、1: 元の NURBS 曲線の定義域の長さの
+//!     周期。版 3 から）。回転の面は、稜線と同じ曲線の種類 `u8` と曲線・軸の点 `f64`×3・軸の向き `f64`×3・v の周期の
+//!     印 `u8`（0: なし、1: 元の NURBS 曲線の定義域の長さの周期））・
 //!     向き `u8`（1: 曲面の法線と同じ）・ループの数 `u32` とループごとに稜線の使用の数 `u32` と使用（稜線の番号
 //!     `u32`・稜線の向きに沿うか `u8`）、シェルの数 `u32` とシェルごとに面の数 `u32` と面の番号 `u32`、立体の数
 //!     `u32` と立体ごとにシェルの数 `u32` とシェルの番号 `u32`。番号は表の中の位置。版 1 の区画は、並びが同じで、
-//!     押し出しの面がないもの。版 1・2 の区画は、周期の印がないもの（周期のない曲面として読む）
+//!     押し出しの面がないもの。版 1・2 の区画は、周期の印と回転の面がないもの（周期のない曲面として読む）
 //!   - シェル: エンティティの ID、B-rep の表の番号 `u32`（同じ表を持つシェルは同じ表を指す）、配置（有無と、4×4 の
 //!     行列の `f64`×16。行の順。配置のあるシェルはルートの形状のシェル、ないシェルは定義のシェル（`INST` の中の
 //!     定義が番号で指す））、面の数 `u32` と面の ID（B-rep の面の順）、元の要素（有無と、ファイルの名前（文字列）・
@@ -78,7 +80,7 @@ use geo_io::binary_geometry::{
     write_circle, write_cone, write_cylinder, write_ellipse, write_line, write_nurbs_curve,
     write_nurbs_surface, write_plane, write_sphere, write_torus, write_triangle_mesh,
 };
-use geo_shapes::{CurveRef, ExtrusionSurface3D, SurfaceRef};
+use geo_shapes::{CurveRef, ExtrusionSurface3D, RevolutionSurface3D, SurfaceRef};
 use geo_topology::{BrepRecords, EdgeRecord, FaceRecord, Point3D, Vector3D, VertexRecord};
 use uuid::Uuid;
 
@@ -785,6 +787,13 @@ const SHELL_EXTRUSION_PERIOD_VERSION: u16 = 3;
 /// 曲線の型が周期を決めるので、いつも周期なしと書く
 const EXTRUSION_PERIOD_NONE: u8 = 0;
 const EXTRUSION_PERIOD_U: u8 = 1;
+const SURFACE_REVOLUTION: u8 = 8;
+/// 回転の面を書く区画 `SHEL` の版（版 3 を書くアプリを出す前に足したので、版 3 のまま）
+const SHELL_REVOLUTION_VERSION: u16 = 3;
+/// 回転の面の v の周期の印（周期なし・元の NURBS 曲線の定義域の長さの周期）。円・楕円の回転の面は、曲線の型が
+/// 周期を決めるので、いつも周期なしと書く
+const REVOLUTION_PERIOD_NONE: u8 = 0;
+const REVOLUTION_PERIOD_V: u8 = 1;
 
 /// 配置（4×4 の行列の `f64`×16。行の順）を書く
 fn write_placement(out: &mut ByteWriter, placement: &SimilarityTransform3D<f64>) {
@@ -937,6 +946,28 @@ pub(super) fn write_brep(
                     EXTRUSION_PERIOD_U
                 } else {
                     EXTRUSION_PERIOD_NONE
+                });
+            }
+            SurfaceRef::Revolution(revolution) => {
+                out.u8(SURFACE_REVOLUTION);
+                write_curve(out, revolution.curve())?;
+                let (point, axis) = (revolution.axis_point(), revolution.axis().as_vector());
+                for value in [
+                    point.x(),
+                    point.y(),
+                    point.z(),
+                    axis.x(),
+                    axis.y(),
+                    axis.z(),
+                ] {
+                    out.f64(value);
+                }
+                let periodic = matches!(revolution.curve(), CurveRef::Nurbs(_))
+                    && revolution.periods().1.is_some();
+                out.u8(if periodic {
+                    REVOLUTION_PERIOD_V
+                } else {
+                    REVOLUTION_PERIOD_NONE
                 });
             }
         }
@@ -1147,6 +1178,26 @@ fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f6
                     EXTRUSION_PERIOD_NONE => surface,
                     EXTRUSION_PERIOD_U => {
                         surface.with_u_period().ok_or("brep.face.surface.period")?
+                    }
+                    _ => return Err("brep.face.surface.period"),
+                })
+            }
+            SURFACE_REVOLUTION if version >= SHELL_REVOLUTION_VERSION => {
+                let curve = read_curve(cursor, "brep.face.surface")?;
+                let point = Point3D::new(cursor.f64()?, cursor.f64()?, cursor.f64()?);
+                let axis = geo_primitives::Direction3D::from_vector(Vector3D::new(
+                    cursor.f64()?,
+                    cursor.f64()?,
+                    cursor.f64()?,
+                ))
+                .ok_or("brep.face.surface")?;
+                let surface =
+                    RevolutionSurface3D::new(curve, point, axis).ok_or("brep.face.surface")?;
+                // 印が元の曲線の形に合うかは、表を戻す処理が確かめる
+                SurfaceRef::Revolution(match cursor.u8()? {
+                    REVOLUTION_PERIOD_NONE => surface,
+                    REVOLUTION_PERIOD_V => {
+                        surface.with_v_period().ok_or("brep.face.surface.period")?
                     }
                     _ => return Err("brep.face.surface.period"),
                 })

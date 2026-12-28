@@ -3,13 +3,15 @@
 //! 配置を正規直交の座標系にし、直線・円・楕円・平面・円柱・円錐・球・トーラスを解析的な型（形を変えない）、
 //! B-spline を `geo_nurbs` の型（両端を固定していないものは、同じ形の固定したものに直す）にする。放物線・
 //! 双曲線は、稜線の区間が決まったときに NURBS にするため、円錐曲線として返す。押し出しの面は、平面・円柱に
-//! なるものはその型、ほかは元の曲線と押し出しのベクトルで持つ型にする（7.2）。回転・オフセットの面は、7 章の
-//! 範囲だけを読む。読めない幾何は、理由を記録して、ほかを読み続ける。
+//! なるものはその型、ほかは元の曲線と押し出しのベクトルで持つ型にする（7.2）。回転の面は、円柱・円錐・球・
+//! トーラスになるものはその型、ほかは元の曲線と軸で持つ型にする（7.2）。オフセットの面は、7 章の範囲だけを読む。読めない幾何は、理由を記録して、ほかを読み続ける。
 
+mod bezier;
 mod bspline;
 mod conic;
 mod extrusion;
 mod placement;
+mod revolution;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +27,7 @@ use geo_contracts::{
 };
 use geo_core::{Direction3D, Point3D, Vector3D};
 use geo_nurbs::SurfaceSide;
-use geo_shapes::{CurveRef, ExtrusionSurface3D, SurfaceRef};
+use geo_shapes::{CurveRef, ExtrusionSurface3D, RevolutionSurface3D, SurfaceRef};
 use geo_topology::{
     TopoCircle3D, TopoConicalSurface3D, TopoCylindricalSurface3D, TopoEllipse3D,
     TopoInfiniteLine3D, TopoPlane3D, TopoSphericalSurface3D, TopoTorusSurface3D,
@@ -93,8 +95,9 @@ pub enum GeometryError {
     /// 設計書 7 章の範囲の外の押し出し・回転・オフセットの面と、隣り合う 2 辺か 3 辺以上が 1 点に縮退する NURBS
     /// 曲面（設計書 5.5.2）
     Unsupported,
-    /// 押し出しの面で、押し出しのベクトルが元の曲線の接線と平行になる点がある（法線が決まらない）。NURBS 曲面
-    /// では、1 つの向きの線がどれも 1 点に縮退する（曲面が曲線になる）
+    /// 押し出しの面で、押し出しのベクトルが元の曲線の接線と平行になる点がある（法線が決まらない）。回転の面で、
+    /// 元の曲線が軸に触れるか、接線が回す向きと平行になる点がある。NURBS 曲面では、1 つの向きの線がどれも 1 点に
+    /// 縮退する（曲面が曲線になる）
     DegenerateSurface,
     /// 曲面の上の曲線・オフセットの面が、たどると自分を指している
     CyclicReference,
@@ -614,7 +617,8 @@ impl<'a> Converter<'a> {
     }
 
     /// 回転の面: 軸に平行な直線は円柱、軸と交わる直線は円錐、軸を含む平面の上で中心が軸の上の円は球、
-    /// 軸を含む平面の上の円はトーラス（ほかは範囲の外）
+    /// 軸を含む平面の上の円はトーラス。ほかの円・楕円・NURBS 曲線は、元の曲線と軸で持つ型にする（7.2。直線の
+    /// ほかの形と、放物線・双曲線は範囲の外）
     ///
     /// 型の曲面は外向きの法線で作る。STEP の回転の面の法線（回る向き × 曲線の接線）と、回した曲線の点で比べ、
     /// 逆なら `Sense::Reversed` にする。中心が軸の上の円を回した球は、面ごとに決まる（`Sense::PerFace`）。
@@ -718,7 +722,7 @@ impl<'a> Converter<'a> {
                         .abs()
                         > distance
                 {
-                    return Err(GeometryError::Unsupported);
+                    return self.general_revolution(CurveRef::Circle(circle), origin, k);
                 }
                 // 法線を比べる、軸から最も離れた円の点（円の中心から、軸から離れる向き、または円の基準の方向）
                 let (center_foot, radial) = foot(circle.center());
@@ -774,8 +778,55 @@ impl<'a> Converter<'a> {
                     sense: sense_of(step.dot(sample - circle.center()) < 0.0),
                 })
             }
-            _ => Err(GeometryError::Unsupported),
+            Curve::Base(curve) => self.general_revolution(curve, origin, k),
+            Curve::Conic(_) => Err(GeometryError::Unsupported),
         }
+    }
+
+    /// 円柱・円錐・球・トーラスにならない回転の面を、元の曲線 `curve` と軸（点 `origin` と向き `k`）で持つ型にする
+    ///
+    /// 型の法線は STEP の回転の面の法線と同じ向き。元の曲線の端が軸の上にある面（極を持つ面）は、まだ読まない
+    /// （範囲の外）。軸に触れるか、接線が回す向きと平行になる点のある面は、縮退するとして外す。折れずに閉じた
+    /// NURBS 曲線の面は、v に周期を持たせる（7.2.8）。
+    fn general_revolution(
+        &self,
+        curve: CurveRef<f64>,
+        origin: Point3D<f64>,
+        k: Direction3D<f64>,
+    ) -> Result<Surface, GeometryError> {
+        let (distance, angle) = (
+            self.tolerances.distance_tolerance,
+            self.tolerances.angle_tolerance,
+        );
+        let surface =
+            RevolutionSurface3D::new(curve, origin, k).ok_or(GeometryError::Unsupported)?;
+        // 元の曲線の端が軸の上にあるか（円・楕円は端がない）
+        let on_axis = |point: Point3D<f64>| {
+            let offset = point - origin;
+            (offset - k.as_vector() * offset.dot(k.as_vector())).length() <= distance
+        };
+        if let CurveRef::Nurbs(_) = surface.curve()
+            && let Some((start, end)) = surface.curve().parameter_domain()
+            && (on_axis(surface.curve().point_at_parameter(start))
+                || on_axis(surface.curve().point_at_parameter(end)))
+        {
+            return Err(GeometryError::Unsupported);
+        }
+        if revolution::degenerates(surface.curve(), origin, k.as_vector(), distance, angle) {
+            return Err(GeometryError::DegenerateSurface);
+        }
+        let surface = match surface.curve() {
+            CurveRef::Nurbs(nurbs)
+                if nurbs.closed_without_crease(distance, Angle::from_radians(angle)) =>
+            {
+                surface.with_v_period().ok_or(GeometryError::InvalidShape)?
+            }
+            _ => surface,
+        };
+        Ok(Surface {
+            surface: SurfaceRef::Revolution(surface),
+            sense: Sense::Same,
+        })
     }
 }
 
@@ -834,7 +885,9 @@ fn offset(surface: SurfaceRef<f64>, distance: f64) -> Result<SurfaceRef<f64>, Ge
             )
             .ok_or_else(invalid)?,
         ),
-        SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => return Err(GeometryError::Unsupported),
+        SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_) => {
+            return Err(GeometryError::Unsupported);
+        }
     })
 }
 

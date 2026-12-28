@@ -155,7 +155,9 @@ impl<T: Scalar> ParameterCurve<T> {
     ) -> Option<(Self, T)> {
         let candidate = match surface {
             SurfaceRef::Plane(plane) => Self::on_plane(plane, curve)?,
-            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => return None,
+            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_) => {
+                return None;
+            }
             _ => Self::line_in_uv(surface, curve, range)?,
         };
         let deviation = (0..=SAMPLE_SEGMENTS).try_fold(T::ZERO, |deviation, index| {

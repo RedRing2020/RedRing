@@ -309,6 +309,54 @@ fn a_band_on_a_periodic_nurbs_surface_is_triangulated() {
     }
 }
 
+/// 曲線 `curve` の定義域 [0, 1] を `count` に分けた点を結んだ折れ線で、xz 平面の上の (x, z) について、
+/// ∮ `integrand`(a, b) を足したもの（a・b は隣り合う点）
+fn profile_sum(
+    curve: &geo_shapes::CurveRef<f64>,
+    integrand: impl Fn(Point3D<f64>, Point3D<f64>) -> f64,
+) -> f64 {
+    let count = 100_000;
+    let at = |index: usize| curve.point_at_parameter(index as f64 / count as f64);
+    (0..count)
+        .map(|index| integrand(at(index), at(index + 1)))
+        .sum()
+}
+
+#[test]
+fn a_closed_surface_of_revolution_is_triangulated() {
+    use crate::product_shape::test_fixtures::{RING_OFFSET, revolved_ring_brep};
+    use geo_contracts::NurbsCurve3DConstructor;
+    let points: Vec<_> = TUBE_PROFILE
+        .iter()
+        .map(|&[x, y]| Point3D::new(x + RING_OFFSET, 0.0, y))
+        .collect();
+    let profile = geo_shapes::CurveRef::Nurbs(
+        geo_topology::TopoNurbsCurve3D::new(3, TUBE_KNOTS.to_vec(), &points, None).unwrap(),
+    );
+    // パップスの定理: 体積 = 2π ∬ x dA。グリーンの定理で ∬ x dA = ½ ∮ x² dz（折れ線の区間ごとに正確に積分する）
+    let moment = profile_sum(&profile, |a, b| {
+        (a.x() * a.x() + a.x() * b.x() + b.x() * b.x()) / 3.0 * (b.z() - a.z())
+    }) / 2.0;
+    let volume = 2.0 * PI * moment;
+    // 細かい許容弦誤差は、大きな輪では三角形が多く時間がかかるので、帯の面の試験で確かめる
+    let mesh = triangulate_brep(&revolved_ring_brep(), COARSE_CHORD_TOLERANCE);
+    assert_closed(&mesh, volume);
+}
+
+#[test]
+fn a_band_on_a_surface_of_revolution_is_triangulated() {
+    use crate::product_shape::test_fixtures::{revolved_vase_brep, vase_profile};
+    // 体積 = π ∫ x² dz（折れ線の区間ごとに正確に積分する）
+    let volume = PI
+        * profile_sum(&vase_profile(), |a, b| {
+            (a.x() * a.x() + a.x() * b.x() + b.x() * b.x()) / 3.0 * (b.z() - a.z())
+        });
+    for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
+        let mesh = triangulate_brep(&revolved_vase_brep(), chord_tolerance);
+        assert_closed(&mesh, volume);
+    }
+}
+
 #[test]
 fn a_band_on_an_extrusion_with_a_u_period_is_triangulated() {
     let volume = tube_profile_area() * TUBE_HEIGHT;

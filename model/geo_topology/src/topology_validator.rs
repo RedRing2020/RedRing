@@ -208,8 +208,9 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
     }
     match surface {
         // u・v の両方に周期があり、どちらの側も有限の面になる。まわる向きが打ち消し合えばよい（管が軸と
-        // 交わるトーラスは、v に周期がなく両側に極があるので、球と同じに確かめる）
-        SurfaceRef::Torus(_) if surface.periods().1.is_some() => {
+        // 交わるトーラスは、v に周期がなく両側に極があるので、球と同じに確かめる。回転の面は、v にも周期のある
+        // ものがトーラスと同じ）
+        SurfaceRef::Torus(_) | SurfaceRef::Revolution(_) if surface.periods().1.is_some() => {
             let sum_u = windings
                 .iter()
                 .fold(T::ZERO, |sum, winding| sum + winding.0);
@@ -218,12 +219,14 @@ fn is_face_oriented<T: Scalar>(brep: &Brep<T>, index: FaceIndex) -> bool {
                 .fold(T::ZERO, |sum, winding| sum + winding.1);
             sum_u == T::ZERO && sum_v == T::ZERO
         }
-        // 押し出しの面で周期をまわるループは、u に周期のあるもの（円柱と同じ規則）
+        // 押し出しの面で周期をまわるループは、u に周期のあるもの（円柱と同じ規則）。v に周期のない回転の面は、
+        // 極を持たないので、円柱と同じ規則
         SurfaceRef::Cylinder(_)
         | SurfaceRef::Cone(_)
         | SurfaceRef::Sphere(_)
         | SurfaceRef::Torus(_)
-        | SurfaceRef::Extrusion(_) => {
+        | SurfaceRef::Extrusion(_)
+        | SurfaceRef::Revolution(_) => {
             match windings.as_slice() {
                 // 帯: u の正の向きにまわるループ（面はその上）が、負の向きにまわるループより下
                 [first, second] => {

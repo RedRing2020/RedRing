@@ -531,7 +531,10 @@ impl<T: Scalar> Brep<T> {
             ));
             curves.push(curve);
         }
-        if matches!(surface, SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_)) {
+        if matches!(
+            surface,
+            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_)
+        ) {
             self.check_parameter_curve_joints(surface, uses, &curves)?;
         }
         Ok(curves)

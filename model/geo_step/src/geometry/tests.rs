@@ -1257,3 +1257,132 @@ fn an_extrusion_of_a_curve_closed_without_a_crease_has_a_u_period() {
     // 折れて閉じた曲線の面は、周期のない面のまま
     assert_eq!(periods(creased_surface), (None, None));
 }
+
+/// 4 つの制御点の 3 次の B-spline（両端を固定。定義域 [0, 1]）の記録を足し、その番号
+fn cubic_spline(builder: &mut Builder, control_points: [[f64; 3]; 4]) -> u64 {
+    let points: Vec<u64> = control_points
+        .iter()
+        .map(|&[x, y, z]| builder.point(x, y, z))
+        .collect();
+    builder.add(Record::BSplineCurve(BSplineCurve {
+        degree: 3,
+        control_points: points,
+        closed: Some(false),
+        multiplicities: vec![4, 4],
+        knots: vec![0.0, 1.0],
+        weights: None,
+    }))
+}
+
+#[test]
+fn a_revolution_of_another_curve_has_its_own_type() {
+    let mut builder = Builder::new();
+    let up = builder.direction(0.0, 0.0, 1.0);
+    let origin = builder.point(0.0, 0.0, 0.0);
+    let z_axis = builder.add(Record::Axis {
+        location: origin,
+        axis: Some(up),
+    });
+    // xz 平面の上の、軸から離れた曲線
+    let profile = cubic_spline(
+        &mut builder,
+        [
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 1.0],
+            [2.5, 0.0, 2.0],
+            [3.0, 0.0, 3.0],
+        ],
+    );
+    // 始まりの端が軸の上（極）
+    let to_pole = cubic_spline(
+        &mut builder,
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.5],
+            [2.0, 0.0, 1.0],
+            [2.0, 0.0, 2.0],
+        ],
+    );
+    // 軸をまたぐ
+    let across = cubic_spline(
+        &mut builder,
+        [
+            [2.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [-1.0, 0.0, 2.0],
+            [-2.0, 0.0, 3.0],
+        ],
+    );
+    // 軸を含まない平面 x = 5 の上の円（回す向きと平行にならない）と、軸に垂直な平面 z = 0 の上の円（接線が回す
+    // 向きと平行になる点がある）
+    let upright_frame = builder.placement([5.0, 2.0, 0.0], Some([1.0, 0.0, 0.0]), None);
+    let upright = builder.add(Record::Circle {
+        placement: upright_frame,
+        radius: 1.0,
+    });
+    let flat_frame = builder.placement([5.0, 0.0, 0.0], Some([0.0, 0.0, 1.0]), None);
+    let flat = builder.add(Record::Circle {
+        placement: flat_frame,
+        radius: 1.0,
+    });
+    // xy 平面の上の折れずに閉じた曲線を、xy 平面の上の y の向きの軸 x = −10 のまわりに回す
+    let closed = closed_spline(
+        &mut builder,
+        &[
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ],
+    );
+    let y = builder.direction(0.0, 1.0, 0.0);
+    let side_origin = builder.point(-10.0, 0.0, 0.0);
+    let y_axis = builder.add(Record::Axis {
+        location: side_origin,
+        axis: Some(y),
+    });
+    let surfaces = [
+        (profile, z_axis),
+        (to_pole, z_axis),
+        (across, z_axis),
+        (upright, z_axis),
+        (flat, z_axis),
+        (closed, y_axis),
+    ]
+    .map(|(curve, axis)| builder.add(Record::SurfaceOfRevolution { curve, axis }));
+    let geometries = builder.convert();
+    let [profile, to_pole, across, upright, flat, closed] = surfaces;
+
+    let SurfaceRef::Revolution(revolution) = &geometries.surfaces[&profile].surface else {
+        panic!("a surface of revolution: {:?}", geometries.skipped);
+    };
+    // 型の法線は STEP の法線と同じ向き。u = 0 は元の曲線
+    assert!(matches!(geometries.surfaces[&profile].sense, Sense::Same));
+    assert_eq!(revolution.periods(), (Some(std::f64::consts::TAU), None));
+    let start = revolution.point_at_uv(0.0, 0.0).unwrap();
+    assert!(start.distance_to(Point3D::new(2.0, 0.0, 0.0)) < TOLERANCE);
+    // 極を持つ面はまだ読まず、軸をまたぐ面と、接線が回す向きと平行になる面は縮退する
+    assert_eq!(
+        reason(&geometries, to_pole),
+        Some(GeometryError::Unsupported)
+    );
+    assert_eq!(
+        reason(&geometries, across),
+        Some(GeometryError::DegenerateSurface)
+    );
+    assert_eq!(
+        reason(&geometries, flat),
+        Some(GeometryError::DegenerateSurface)
+    );
+    // 円の回転の面は、u・v とも 2π の周期を持つ閉じた曲面
+    let tau = Some(std::f64::consts::TAU);
+    assert_eq!(geometries.surfaces[&upright].surface.periods(), (tau, tau));
+    assert!(geometries.surfaces[&upright].surface.is_closed());
+    // 折れずに閉じた NURBS 曲線の面は、v に定義域の長さの周期を持つ
+    assert_eq!(
+        geometries.surfaces[&closed].surface.periods(),
+        (tau, Some(3.0))
+    );
+}

@@ -316,6 +316,20 @@ impl<'a, T: Scalar> Mapper<'a, T> {
                 let (u, v) = surface.parameter_for_point_from(point, start, self.tolerance)?;
                 return Some(Point2D::new(u, v));
             }
+            SurfaceRef::Revolution(surface) => {
+                let start = match start {
+                    Some(start) => start,
+                    None => {
+                        let segments = match surface.curve() {
+                            CurveRef::Nurbs(nurbs) => grid_segments(nurbs.control_point_count()),
+                            _ => MAX_GRID_SEGMENTS,
+                        };
+                        surface.initial_parameter_for_point(point, segments)?
+                    }
+                };
+                let (u, v) = surface.parameter_for_point_from(point, start, self.tolerance)?;
+                return Some(Point2D::new(u, v));
+            }
             _ => {}
         }
         let (u, v) = self.surface.uv_of(point)?;
@@ -346,7 +360,8 @@ impl<'a, T: Scalar> Mapper<'a, T> {
 
     /// NURBS 曲面では、(u, v) を定義域に収めた値（Bezier は制御点の凸包の中にあるので、中の制御点を収めれば、
     /// 定義域の端の近くを通る稜線でも、Bezier が定義域の外に出ない。周期のある向きは収めない）。NURBS 曲線の押し出しの面では、u だけを
-    /// 元の曲線の定義域に収める（v には限りがない。u に周期を持たせた面では、u も収めない）。ほかの曲面では、そのまま
+    /// 元の曲線の定義域に収める（v には限りがない。u に周期を持たせた面では、u も収めない）。NURBS 曲線の回転の
+    /// 面では、v だけを同じく収める（u には周期がある。v に周期を持たせた面では、v も収めない）。ほかの曲面では、そのまま
     fn inside(&self, uv: Point2D<T>) -> Point2D<T> {
         match self.surface {
             SurfaceRef::Nurbs(surface) => {
@@ -368,6 +383,16 @@ impl<'a, T: Scalar> Mapper<'a, T> {
                         .parameter_domain()
                         .expect("a NURBS curve has a domain");
                     Point2D::new(uv.x().max(u_start).min(u_end), uv.y())
+                }
+                _ => uv,
+            },
+            SurfaceRef::Revolution(surface) => match surface.curve() {
+                CurveRef::Nurbs(_) if surface.periods().1.is_none() => {
+                    let (v_start, v_end) = surface
+                        .curve()
+                        .parameter_domain()
+                        .expect("a NURBS curve has a domain");
+                    Point2D::new(uv.x(), uv.y().max(v_start).min(v_end))
                 }
                 _ => uv,
             },
