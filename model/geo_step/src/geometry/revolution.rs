@@ -138,11 +138,12 @@ impl Axis {
                 .map(|vector| vector.length())
                 .fold(0.0, f64::max)
         };
-        let scale = self.angle * upper(&around) * upper(&numerator);
+        let (around_upper, numerator_upper) = (upper(&around), upper(&numerator));
         // 接線か回す向きが区間の全体で 0
-        if scale <= 0.0 {
+        if around_upper <= 0.0 || numerator_upper <= 0.0 {
             return Some(true);
         }
+        let scale = self.angle * around_upper * numerator_upper;
         let crosses = cross_product(&around, &numerator);
         if hull_distance_lower_bound(&crosses) > scale {
             return Some(false);

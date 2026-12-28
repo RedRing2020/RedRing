@@ -1185,12 +1185,13 @@ fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f6
             SURFACE_REVOLUTION if version >= SHELL_REVOLUTION_VERSION => {
                 let curve = read_curve(cursor, "brep.face.surface")?;
                 let point = Point3D::new(cursor.f64()?, cursor.f64()?, cursor.f64()?);
-                let axis = geo_primitives::Direction3D::from_vector(Vector3D::new(
-                    cursor.f64()?,
-                    cursor.f64()?,
-                    cursor.f64()?,
-                ))
-                .ok_or("brep.face.surface")?;
+                let axis = Vector3D::new(cursor.f64()?, cursor.f64()?, cursor.f64()?);
+                if !(axis.x().is_finite() && axis.y().is_finite() && axis.z().is_finite()) {
+                    return Err("brep.face.surface");
+                }
+                // 書いた単位ベクトルを正規化し直さない（保存と読み込みを繰り返しても、値が変わらない）
+                let axis = geo_primitives::Direction3D::from_unit_vector(axis)
+                    .ok_or("brep.face.surface")?;
                 let surface =
                     RevolutionSurface3D::new(curve, point, axis).ok_or("brep.face.surface")?;
                 // 印が元の曲線の形に合うかは、表を戻す処理が確かめる

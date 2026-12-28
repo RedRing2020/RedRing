@@ -45,6 +45,14 @@ fn a_profile_away_from_the_axis_does_not_degenerate() {
         [3.0, 0.0, 3.0],
     ];
     assert!(!degenerates_around_z(&cubic(profile, None)));
+    // 角度の許容誤差が 0 でも、接線と回す向きが 0 でなければ縮退としない
+    assert!(!degenerates(
+        &cubic(profile, None),
+        origin(),
+        z(),
+        DISTANCE,
+        0.0
+    ));
     assert!(!degenerates_around_z(&cubic(
         profile,
         Some(vec![1.0, 0.7, 1.4, 1.0])
