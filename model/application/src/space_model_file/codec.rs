@@ -777,6 +777,12 @@ const SHELL_NURBS_PERIOD_VERSION: u16 = 3;
 const NURBS_PERIOD_NONE: u8 = 0;
 const NURBS_PERIOD_U: u8 = 1;
 const NURBS_PERIOD_V: u8 = 2;
+/// 押し出しの面の u の周期の印を書く区画 `SHEL` の版（版 3 を書くアプリを出す前に足したので、版 3 のまま）
+const SHELL_EXTRUSION_PERIOD_VERSION: u16 = 3;
+/// 押し出しの面の u の周期の印（周期なし・元の NURBS 曲線の定義域の長さの周期）。円・楕円の押し出しの面は、
+/// 曲線の型が周期を決めるので、いつも周期なしと書く
+const EXTRUSION_PERIOD_NONE: u8 = 0;
+const EXTRUSION_PERIOD_U: u8 = 1;
 
 /// 配置（4×4 の行列の `f64`×16。行の順）を書く
 fn write_placement(out: &mut ByteWriter, placement: &SimilarityTransform3D<f64>) {
@@ -923,6 +929,13 @@ pub(super) fn write_brep(
                 out.f64(vector.x());
                 out.f64(vector.y());
                 out.f64(vector.z());
+                let periodic = matches!(extrusion.curve(), CurveRef::Nurbs(_))
+                    && extrusion.periods().0.is_some();
+                out.u8(if periodic {
+                    EXTRUSION_PERIOD_U
+                } else {
+                    EXTRUSION_PERIOD_NONE
+                });
             }
         }
         out.bool(face.same_sense);
@@ -1121,9 +1134,20 @@ fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f6
             SURFACE_EXTRUSION if version >= SHELL_EXTRUSION_VERSION => {
                 let curve = read_curve(cursor, "brep.face.surface")?;
                 let vector = Vector3D::new(cursor.f64()?, cursor.f64()?, cursor.f64()?);
-                SurfaceRef::Extrusion(
-                    ExtrusionSurface3D::new(curve, vector).ok_or("brep.face.surface")?,
-                )
+                let surface = ExtrusionSurface3D::new(curve, vector).ok_or("brep.face.surface")?;
+                // 印が元の曲線の形に合うかは、表を戻す処理が確かめる
+                let period = if version >= SHELL_EXTRUSION_PERIOD_VERSION {
+                    cursor.u8()?
+                } else {
+                    EXTRUSION_PERIOD_NONE
+                };
+                SurfaceRef::Extrusion(match period {
+                    EXTRUSION_PERIOD_NONE => surface,
+                    EXTRUSION_PERIOD_U => {
+                        surface.with_u_period().ok_or("brep.face.surface.period")?
+                    }
+                    _ => return Err("brep.face.surface.period"),
+                })
             }
             _ => return Err("brep.face.surface"),
         };

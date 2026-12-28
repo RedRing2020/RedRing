@@ -112,9 +112,10 @@ impl<T: Scalar> Brep<T> {
     /// 区間と、稜線をパラメータ曲線で表せるかまで。稜線の端と頂点の一致・ループのつながりは確かめないので、
     /// 表の確かめ（`validate`）は呼び出し元が行う（取り出した表が確かめに合わなければ、戻した表も合わない）。
     ///
-    /// 面を足す前に、周期を持つ NURBS 曲面が、1 つの向きにだけ周期を持ち、その向きに折れずに閉じているかを
-    /// `period_tolerances` の距離・角度で確かめる（型は形の判定をしないため。周期を決めたときと同じ許容誤差を
-    /// 渡せば、同じ曲面は同じ結果になる）。
+    /// 面を足す前に、周期を持つ NURBS 曲面が、1 つの向きにだけ周期を持ち、その向きに折れずに閉じているかと、
+    /// u に周期を持たせた押し出しの面の元の NURBS 曲線が折れずに閉じているかを、`period_tolerances` の距離・
+    /// 角度で確かめる（型は形の判定をしないため。周期を決めたときと同じ許容誤差を渡せば、同じ曲面は同じ結果に
+    /// なる）。
     ///
     /// # Errors
     ///
@@ -153,6 +154,15 @@ impl<T: Scalar> Brep<T> {
                 if !fits {
                     return Err(BrepError::InvalidPeriod);
                 }
+            }
+            // 周期を持たせた押し出しの面は、元の NURBS 曲線が折れずに閉じているか確かめる（円・楕円の周期は
+            // 曲線の型が決める）
+            if let SurfaceRef::Extrusion(surface) = &face.surface
+                && let CurveRef::Nurbs(curve) = surface.curve()
+                && surface.periods().0.is_some()
+                && !curve.closed_without_crease(distance, angle)
+            {
+                return Err(BrepError::InvalidPeriod);
             }
             let loops = face
                 .loops

@@ -209,3 +209,52 @@ fn test_distance_to_point() {
     assert!(distance <= sampled + tolerance);
     assert!(distance >= sampled - tolerance);
 }
+
+/// 端の接線の角の許容誤差（読み込みが使う標準の角度。共有の角度の定数より緩い）
+const END_ANGLE: f64 = 1.0e-4;
+
+/// cos が f64 で 1 に丸まるほど小さい、端の接線の角の許容誤差（cos の丸めは 1e-8 ほどから）
+const TINY_END_ANGLE: f64 = 1.0e-10;
+
+/// 両端の接線が同じ向き（+y）の、折れずに閉じた xy の断面の制御点
+const SMOOTH_LOOP: [(f64, f64); 6] = [
+    (1.0, 0.0),
+    (1.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, -1.0),
+    (1.0, -1.0),
+    (1.0, 0.0),
+];
+
+/// 制御点 `points` の、両端を固定した 3 次の曲線
+fn cubic_through(points: &[(f64, f64)]) -> NurbsCurve3D<f64> {
+    let points: Vec<Point3D<f64>> = points
+        .iter()
+        .map(|&(x, y)| Point3D::new(x, y, 0.0))
+        .collect();
+    NurbsCurve3D::new(3, clamped_knot_vector(3, points.len()), &points, None).unwrap()
+}
+
+#[test]
+fn a_curve_closed_without_a_crease_is_detected() {
+    let tolerance = TOLERANCE_F64;
+    let angle = geo_contracts::Angle::from_radians(END_ANGLE);
+    assert!(cubic_through(&SMOOTH_LOOP).closed_without_crease(tolerance, angle));
+    // 角度の許容誤差がごく小さくても（cos が 1 に丸まる大きさ）、滑らかな両端は閉じている
+    assert!(cubic_through(&SMOOTH_LOOP).closed_without_crease(
+        tolerance,
+        geo_contracts::Angle::from_radians(TINY_END_ANGLE)
+    ));
+    // 終わりの接線が (1, 1) の向きで、始まりの +y と違う（両端で折れる）
+    let mut creased = SMOOTH_LOOP;
+    creased[4] = (0.0, -1.0);
+    assert!(!cubic_through(&creased).closed_without_crease(tolerance, angle));
+    // 両端が重ならない
+    let mut open = SMOOTH_LOOP;
+    open[5] = (1.0, -0.5);
+    assert!(!cubic_through(&open).closed_without_crease(tolerance, angle));
+    // 端の 2 つの制御点が重なる（端の接線が決まらない）
+    let mut stalled = SMOOTH_LOOP;
+    stalled[1] = stalled[0];
+    assert!(!cubic_through(&stalled).closed_without_crease(tolerance, angle));
+}

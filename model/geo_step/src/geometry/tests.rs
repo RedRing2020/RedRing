@@ -1208,3 +1208,52 @@ fn b_spline_surfaces_with_collapsed_sides_are_kept_or_skipped_by_their_form() {
         Some(GeometryError::DegenerateSurface)
     );
 }
+
+/// xy の閉じた 3 次の B-spline（両端の制御点が重なる。定義域 [0, 3]）の記録を足し、その番号
+fn closed_spline(builder: &mut Builder, control_points: &[(f64, f64)]) -> u64 {
+    let points: Vec<u64> = control_points
+        .iter()
+        .map(|&(x, y)| builder.point(x, y, 0.0))
+        .collect();
+    builder.add(Record::BSplineCurve(BSplineCurve {
+        degree: 3,
+        control_points: points,
+        closed: Some(true),
+        multiplicities: vec![4, 1, 1, 4],
+        knots: vec![0.0, 1.0, 2.0, 3.0],
+        weights: None,
+    }))
+}
+
+#[test]
+fn an_extrusion_of_a_curve_closed_without_a_crease_has_a_u_period() {
+    // 両端の接線が同じ向き（+y）の、折れずに閉じた断面
+    const SMOOTH: [(f64, f64); 6] = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let mut builder = Builder::new();
+    let smooth = closed_spline(&mut builder, &SMOOTH);
+    // 終わりの接線が (1, 1) の向きで、始まりの +y と違う（両端で折れる）
+    let mut creased_points = SMOOTH;
+    creased_points[4] = (0.0, -1.0);
+    let creased = closed_spline(&mut builder, &creased_points);
+    let up = builder.direction(0.0, 0.0, 1.0);
+    let vector = builder.add(Record::Vector {
+        direction: up,
+        magnitude: 2.0,
+    });
+    let [smooth_surface, creased_surface] = [smooth, creased]
+        .map(|curve| builder.add(Record::SurfaceOfLinearExtrusion { curve, vector }));
+    let geometries = builder.convert();
+
+    let periods = |id: u64| geometries.surfaces[&id].surface.periods();
+    // 周期は、元の曲線の定義域の長さ
+    assert_eq!(periods(smooth_surface), (Some(3.0), None));
+    // 折れて閉じた曲線の面は、周期のない面のまま
+    assert_eq!(periods(creased_surface), (None, None));
+}

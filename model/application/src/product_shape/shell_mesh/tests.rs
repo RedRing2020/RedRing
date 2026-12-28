@@ -6,8 +6,9 @@ use crate::product_shape::test_fixtures::{
     BUMP_HEIGHT, EXTRUSION, TUBE_HEIGHT, TUBE_KNOTS, TUBE_PROFILE, bump_brep, cone_brep, cube_brep,
     cylinder_brep, cylinder_with_retraced_edges_brep, degenerate_fan_brep, degenerate_lens_brep,
     disk_with_near_hole_brep, extruded_arch_brep, extruded_ellipse_brep,
-    holes_near_each_other_brep, periodic_nurbs_tube_brep, plate_with_hole_brep, seamed_sphere_brep,
-    sliver_face_brep, sphere_brep, sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
+    holes_near_each_other_brep, periodic_extrusion_tube_brep, periodic_nurbs_tube_brep,
+    plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
+    sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
 };
 
 /// 体積を確かめるときに許す、期待する体積に対する差の比
@@ -304,6 +305,15 @@ fn a_band_on_a_periodic_nurbs_surface_is_triangulated() {
     let volume = tube_profile_area() * TUBE_HEIGHT;
     for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
         let mesh = triangulate_brep(&periodic_nurbs_tube_brep(), chord_tolerance);
+        assert_closed(&mesh, volume);
+    }
+}
+
+#[test]
+fn a_band_on_an_extrusion_with_a_u_period_is_triangulated() {
+    let volume = tube_profile_area() * TUBE_HEIGHT;
+    for chord_tolerance in [COARSE_CHORD_TOLERANCE, FINE_CHORD_TOLERANCE] {
+        let mesh = triangulate_brep(&periodic_extrusion_tube_brep(), chord_tolerance);
         assert_closed(&mesh, volume);
     }
 }

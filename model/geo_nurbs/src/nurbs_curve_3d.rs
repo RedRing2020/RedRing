@@ -4,6 +4,7 @@
 //! フラット配列による高効率メモリ配置で制御点、重み、ノットベクトルを管理します。
 
 mod bounds;
+mod closure;
 mod extensions;
 #[cfg(test)]
 mod tests;
