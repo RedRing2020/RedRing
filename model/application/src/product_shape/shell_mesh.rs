@@ -1168,8 +1168,35 @@ impl<'a> FaceSurface<'a> {
                 let ((u_min, u_max), (v_min, v_max)) = nurbs.parameter_domain();
                 BendMeasure::new(surface, (u_min, v_min), (u_max, v_max))
             }
-            // 押し出しの面は閉じた曲面でないので、いつもループがある
-            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => {
+            // 両方の向きに閉じた回転の面は、穴のループだけの面もあるので、u・v とも 1 周の範囲で測る
+            SurfaceRef::Revolution(revolution) if surface.is_closed() => {
+                let (Some(u_period), Some(v_period)) = revolution.periods() else {
+                    unreachable!("a closed surface of revolution has both periods");
+                };
+                let (u_start, v_start) = loops
+                    .iter()
+                    .flatten()
+                    .fold((f64::INFINITY, f64::INFINITY), |(u, v), point| {
+                        (u.min(point.uv.x()), v.min(point.uv.y()))
+                    });
+                let domain_start = revolution
+                    .curve()
+                    .parameter_domain()
+                    .map_or(0.0, |(start, _)| start);
+                let u_start = if u_start.is_finite() { u_start } else { 0.0 };
+                let v_start = if v_start.is_finite() {
+                    v_start
+                } else {
+                    domain_start
+                };
+                BendMeasure::new(
+                    surface,
+                    (u_start, v_start),
+                    (u_start + u_period, v_start + v_period),
+                )
+            }
+            // 押し出しの面と、v に周期のない回転の面は閉じた曲面でないので、いつもループがある
+            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_) => {
                 let (u_low, u_high) = loops
                     .iter()
                     .flatten()
@@ -1210,7 +1237,7 @@ impl TriangulationSurface for FaceSurface<'_> {
         let step = |radius: f64| Some(chord_angle_step(radius, chord_tolerance, max_angle));
         match self.surface {
             SurfaceRef::Plane(_) => (None, None),
-            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) => {
+            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_) => {
                 self.measure.as_ref().map_or((None, None), |measure| {
                     let (u, v) = measure.steps(chord_tolerance, max_angle);
                     (Some(u), Some(v))

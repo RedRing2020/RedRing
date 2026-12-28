@@ -92,6 +92,27 @@ impl<T: Scalar> CurveRef<T> {
             }
         }
     }
+
+    /// パラメータ `t` を定義域に収めた値（NURBS 曲線の定義域の端のわずかなはみ出しより外なら `None`。
+    /// `periodic` なら、NURBS 曲線の `t` を定義域に折り返す。円・楕円・直線は、そのまま）
+    pub(crate) fn inside_domain(&self, t: T, periodic: bool) -> Option<T> {
+        if !t.is_finite() {
+            return None;
+        }
+        let Self::Nurbs(_) = self else {
+            return Some(t);
+        };
+        let (start, end) = self.parameter_domain()?;
+        if periodic {
+            let (period, offset) = (end - start, t - start);
+            let wrapped = start + (offset - (offset / period).floor() * period);
+            // 折り返しの丸めで、定義域の端をわずかに越えることがある（t が周期に比べて大きいほど、越える量は
+            // 大きい）
+            return Some(wrapped.max(start).min(end));
+        }
+        let tolerance = Self::nurbs_parameter_tolerance_for_domain(start, end);
+        (t >= start - tolerance && t <= end + tolerance).then(|| t.max(start).min(end))
+    }
 }
 
 /// NURBS 曲線のパラメータ `t` を定義域に収めた値（定義域の端のわずかなはみ出しより外ではパニックする）

@@ -3,6 +3,7 @@ use geo_contracts::{
     Circle3DConstructor, Ellipse3DConstructor, NurbsCurve3DConstructor, NurbsCurve3DEvaluation,
 };
 use geo_core::{Direction3D, Point3D};
+use geo_nurbs::NurbsCurve3D;
 use geo_primitives::{Circle3D, Ellipse3D};
 
 const ANGLE: f64 = 1.0e-8;

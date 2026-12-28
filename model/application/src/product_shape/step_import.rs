@@ -921,6 +921,7 @@ fn control_points(brep: &Brep<f64>) -> usize {
         .map(|face| match &face.surface {
             SurfaceRef::Nurbs(surface) => surface.u_count() * surface.v_count(),
             SurfaceRef::Extrusion(surface) => curve_points(surface.curve()),
+            SurfaceRef::Revolution(surface) => curve_points(surface.curve()),
             _ => 0,
         })
         .sum();

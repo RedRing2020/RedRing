@@ -1268,6 +1268,160 @@ fn extrusion_period_flag_position(bytes: &[u8]) -> usize {
     at + vector.len()
 }
 
+/// B-rep `brep` を持つ、シェル 1 つの区画を書いた値（面の ID は `first_id` から）
+fn shell_bytes_of(brep: geo_topology::Brep<f64>, first_id: u128) -> Vec<u8> {
+    let mut shells = extrusion_shells();
+    shells.truncate(1);
+    shells[0].brep = Arc::new(brep);
+    let face_count = shells[0].brep.records().faces.len();
+    shells[0].face_ids = (0..face_count)
+        .map(|index| FaceId::from_uuid(uuid(first_id + index as u128)))
+        .collect();
+    codec::write_shells(&shells).unwrap()
+}
+
+#[test]
+fn surfaces_of_revolution_are_written_and_read_back() {
+    use crate::product_shape::test_fixtures::{revolved_ring_brep, revolved_vase_brep};
+    use geo_shapes::SurfaceRef;
+    let tau = Some(std::f64::consts::TAU);
+    for (brep, first_id, period) in [
+        (revolved_vase_brep(), 80, None),
+        (revolved_ring_brep(), 90, Some(1.0)),
+    ] {
+        let bytes = shell_bytes_of(brep, first_id);
+        let read = codec::read_shells(&bytes, section_version(SHEL)).unwrap();
+        assert!(read[0].brep.validate().is_valid());
+        let periods: Vec<_> = read[0]
+            .brep
+            .records()
+            .faces
+            .iter()
+            .filter_map(|face| match &face.surface {
+                SurfaceRef::Revolution(surface) => Some(surface.periods()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(periods, vec![(tau, period)]);
+        assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+        // 版 2 の区画に回転の面の種類があれば、壊れたファイル
+        assert_eq!(
+            codec::read_shells(&bytes, 2).unwrap_err(),
+            "brep.face.surface"
+        );
+    }
+}
+
+/// B-rep `brep` を持つシェル 1 つの区画の値で、表を、面の曲面を `change` で変えた表に入れ替えたもの
+fn shell_bytes_with_surfaces(
+    brep: geo_topology::Brep<f64>,
+    first_id: u128,
+    change: impl Fn(&geo_shapes::SurfaceRef<f64>) -> Option<geo_shapes::SurfaceRef<f64>>,
+) -> Vec<u8> {
+    let records = brep.records();
+    let mut changed = records.clone();
+    for face in &mut changed.faces {
+        if let Some(surface) = change(&face.surface) {
+            face.surface = surface;
+        }
+    }
+    let brep_bytes = |records: &geo_topology::BrepRecords<f64>| {
+        let mut out = ByteWriter::default();
+        codec::write_brep(&mut out, records).unwrap();
+        out.into_bytes()
+    };
+    let (plain, changed) = (brep_bytes(&records), brep_bytes(&changed));
+    let mut bytes = shell_bytes_of(brep, first_id);
+    let at = bytes
+        .windows(plain.len())
+        .position(|window| window == plain.as_slice())
+        .expect("the B-rep is written");
+    bytes.splice(at..at + plain.len(), changed);
+    bytes
+}
+
+#[test]
+fn a_slanted_axis_of_revolution_is_read_back_unchanged() {
+    use crate::product_shape::test_fixtures::revolved_ring_brep;
+    use geo_shapes::{RevolutionSurface3D, SurfaceRef};
+    // 正規化した (1, 1, 7) は、正規化し直すと最後の桁が変わる
+    let slanted =
+        geo_primitives::Direction3D::from_vector(geo_topology::Vector3D::new(1.0, 1.0, 7.0))
+            .unwrap();
+    let bytes = shell_bytes_with_surfaces(revolved_ring_brep(), 90, |surface| match surface {
+        SurfaceRef::Revolution(surface) => Some(SurfaceRef::Revolution(
+            RevolutionSurface3D::new(surface.curve().clone(), surface.axis_point(), slanted)?
+                .with_v_period()?,
+        )),
+        _ => None,
+    });
+    let read = codec::read_shells(&bytes, section_version(SHEL)).unwrap();
+    assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+}
+
+#[test]
+fn an_axis_of_revolution_that_does_not_give_a_direction_is_rejected() {
+    use crate::product_shape::test_fixtures::revolved_ring_brep;
+    let written = shell_bytes_of(revolved_ring_brep(), 90);
+    // 輪の表では、軸の向き (0, 0, 1) は同じ値の並びの最初
+    let axis: Vec<u8> = [0.0_f64, 0.0, 1.0]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let at = written
+        .windows(axis.len())
+        .position(|window| window == axis.as_slice())
+        .expect("the axis is written");
+    // 有限でない値と、有限でも長さが f64 を超える（正規化すると零になる）値
+    for x in [f64::NAN, f64::MAX] {
+        let mut bytes = written.clone();
+        bytes[at..at + 8].copy_from_slice(&x.to_le_bytes());
+        assert_eq!(
+            codec::read_shells(&bytes, section_version(SHEL)).unwrap_err(),
+            "brep.face.surface",
+            "x = {x}"
+        );
+    }
+}
+
+#[test]
+fn a_period_mark_that_does_not_fit_the_curve_of_revolution_is_rejected() {
+    use crate::product_shape::test_fixtures::{revolved_ring_brep, revolved_vase_brep};
+    // 回転の面だけの表（輪）では、周期の印は、軸の向き (0, 0, 1) の後（同じ値の並びの最初。シェルの配置の行列は
+    // 表の後）
+    let axis: Vec<u8> = [0.0_f64, 0.0, 1.0]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let flag_of = |bytes: &[u8]| {
+        bytes
+            .windows(axis.len())
+            .position(|window| window == axis.as_slice())
+            .expect("the axis is written")
+            + axis.len()
+    };
+    let mut ring = shell_bytes_of(revolved_ring_brep(), 90);
+    let flag = flag_of(&ring);
+    assert_eq!(ring[flag], 1);
+    // 知らない印
+    ring[flag] = 2;
+    assert_eq!(
+        codec::read_shells(&ring, section_version(SHEL)).unwrap_err(),
+        "brep.face.surface.period"
+    );
+    // 開いた曲線の面（壺）に周期の印 1 を書いたファイルは、表を戻す処理が開かない
+    let bytes = shell_bytes_with_surfaces(revolved_vase_brep(), 80, |surface| match surface {
+        geo_shapes::SurfaceRef::Revolution(surface) => Some(geo_shapes::SurfaceRef::Revolution(
+            surface.clone().with_v_period()?,
+        )),
+        _ => None,
+    });
+    assert_eq!(
+        codec::read_shells(&bytes, section_version(SHEL)).unwrap_err(),
+        "brep"
+    );
+}
+
 #[test]
 fn a_face_on_a_periodic_nurbs_surface_is_not_written_to_the_face_section() {
     let mut faces = face_records();

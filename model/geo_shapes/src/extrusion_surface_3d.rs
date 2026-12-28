@@ -184,26 +184,7 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
     /// u を元の曲線の定義域に収めた値（NURBS 曲線の定義域の端のわずかなはみ出しより外なら `None`。周期を
     /// 持たせた面では、u を定義域に折り返す。円・楕円・直線は、そのまま）
     fn inside_domain(&self, u: T) -> Option<T> {
-        if !u.is_finite() {
-            return None;
-        }
-        match &self.curve {
-            CurveRef::Nurbs(_) if self.u_periodic => {
-                let (u_start, u_end) = self.curve.parameter_domain()?;
-                let (period, offset) = (u_end - u_start, u - u_start);
-                let wrapped = u_start + (offset - (offset / period).floor() * period);
-                // 折り返しの丸めで、定義域の端をわずかに越えることがある（u が周期に比べて大きいほど、越える量は
-                // 大きい）
-                Some(wrapped.max(u_start).min(u_end))
-            }
-            CurveRef::Nurbs(_) => {
-                let (u_start, u_end) = self.curve.parameter_domain()?;
-                let tolerance = CurveRef::<T>::nurbs_parameter_tolerance_for_domain(u_start, u_end);
-                (u >= u_start - tolerance && u <= u_end + tolerance)
-                    .then(|| u.max(u_start).min(u_end))
-            }
-            _ => Some(u),
-        }
+        self.curve.inside_domain(u, self.u_periodic)
     }
 }
 

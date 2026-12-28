@@ -898,6 +898,107 @@ pub(crate) fn periodic_extrusion_tube_brep() -> Brep<f64> {
     tube_brep(geo_shapes::SurfaceRef::Extrusion(surface))
 }
 
+/// [`revolved_ring_brep`] の、軸（z 軸）から `TUBE_PROFILE` の断面の原点までの距離
+pub(crate) const RING_OFFSET: f64 = 30.0;
+
+/// 試験の B-rep: `TUBE_PROFILE` の断面を xz 平面に置き（x を `RING_OFFSET` だけずらす）、z 軸のまわりに回した、
+/// v に周期を持たせた回転の面の輪（ループのない 1 つの面）
+pub(crate) fn revolved_ring_brep() -> Brep<f64> {
+    use geo_contracts::NurbsCurve3DConstructor;
+    let points: Vec<_> = TUBE_PROFILE
+        .iter()
+        .map(|&[x, y]| geo_topology::Point3D::new(x + RING_OFFSET, 0.0, y))
+        .collect();
+    let profile =
+        geo_topology::TopoNurbsCurve3D::new(3, TUBE_KNOTS.to_vec(), &points, None).unwrap();
+    let surface = geo_shapes::RevolutionSurface3D::new(
+        geo_shapes::CurveRef::Nurbs(profile),
+        geo_topology::Point3D::new(0.0, 0.0, 0.0),
+        up(),
+    )
+    .unwrap()
+    .with_v_period()
+    .unwrap();
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let face = brep
+        .add_face(
+            geo_shapes::SurfaceRef::Revolution(surface),
+            true,
+            Vec::new(),
+        )
+        .unwrap();
+    let shell = brep.add_shell(vec![face]).unwrap();
+    brep.add_solid(vec![shell]).unwrap();
+    brep
+}
+
+/// [`revolved_vase_brep`] の断面の、xz 平面の 3 次の B-spline の制御点（x, z。両端の x は `VASE_RADIUS`）
+pub(crate) const VASE_PROFILE: [[f64; 2]; 4] = [[5.0, 0.0], [9.0, 3.0], [3.0, 7.0], [5.0, 10.0]];
+/// [`revolved_vase_brep`] の上下の口の半径と、高さ
+pub(crate) const VASE_RADIUS: f64 = 5.0;
+pub(crate) const VASE_HEIGHT: f64 = 10.0;
+
+/// `VASE_PROFILE` の断面の曲線（定義域 [0, 1]）
+pub(crate) fn vase_profile() -> geo_shapes::CurveRef<f64> {
+    use geo_contracts::NurbsCurve3DConstructor;
+    let points: Vec<_> = VASE_PROFILE
+        .iter()
+        .map(|&[x, z]| geo_topology::Point3D::new(x, 0.0, z))
+        .collect();
+    geo_shapes::CurveRef::Nurbs(
+        geo_topology::TopoNurbsCurve3D::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            &points,
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// 試験の B-rep: `VASE_PROFILE` の断面を z 軸のまわりに回した回転の面（u: 軸のまわりの角度、v: 断面）の帯と、
+/// 上下の平面のふたで閉じた立体
+pub(crate) fn revolved_vase_brep() -> Brep<f64> {
+    let surface = geo_shapes::RevolutionSurface3D::new(
+        vase_profile(),
+        geo_topology::Point3D::new(0.0, 0.0, 0.0),
+        up(),
+    )
+    .unwrap();
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let bottom = circle_edge(&mut brep, [0.0, 0.0, 0.0], VASE_RADIUS);
+    let top = circle_edge(&mut brep, [0.0, 0.0, VASE_HEIGHT], VASE_RADIUS);
+    let faces = vec![
+        brep.add_face(
+            geo_shapes::SurfaceRef::Revolution(surface),
+            true,
+            vec![vec![edge_use(bottom, true)], vec![edge_use(top, false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            horizontal_plane(0.0, false),
+            true,
+            vec![vec![edge_use(bottom, false)]],
+        )
+        .unwrap(),
+        brep.add_face(
+            horizontal_plane(VASE_HEIGHT, true),
+            true,
+            vec![vec![edge_use(top, true)]],
+        )
+        .unwrap(),
+    ];
+    let shell = brep.add_shell(faces).unwrap();
+    brep.add_solid(vec![shell]).unwrap();
+    assert!(brep.is_shell_closed(shell));
+    brep
+}
+
+/// z の正の向き
+fn up() -> geo_primitives::Direction3D<f64> {
+    geo_primitives::Direction3D::from_vector(geo_topology::Vector3D::new(0.0, 0.0, 1.0)).unwrap()
+}
+
 /// 筒の曲面 `side`（下の断面の曲線が v = 0、上が v の大きい側）の帯と、上下の平面のふたで閉じた立体
 fn tube_brep(side: geo_shapes::SurfaceRef<f64>) -> Brep<f64> {
     let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
