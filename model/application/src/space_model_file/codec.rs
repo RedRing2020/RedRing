@@ -18,11 +18,13 @@
 //!   - B-rep の表: 全体の許容誤差 `f64`、頂点の数 `u32` と頂点ごとに点 `f64`×3・許容誤差 `f64`、稜線の数 `u32` と
 //!     稜線ごとに曲線の種類 `u8`（1: 直線、2: 円、3: 楕円、4: NURBS 曲線）と `geo_io::binary_geometry` の曲線・区間
 //!     `f64`×2・始点と終点の頂点の番号 `u32`×2・許容誤差 `f64`、面の数 `u32` と面ごとに曲面の種類 `u8`（1: 平面、
-//!     2: 円柱、3: 円錐、4: 球、5: トーラス、6: NURBS 曲面、7: 押し出しの面（版 2 から））と曲面（押し出しの面は、
-//!     稜線と同じ曲線の種類 `u8` と曲線・押し出しのベクトル `f64`×3）・向き `u8`（1: 曲面の法線と同じ）・ループの数
-//!     `u32` とループごとに稜線の使用の数 `u32` と使用（稜線の番号 `u32`・稜線の向きに沿うか `u8`）、シェルの数
-//!     `u32` とシェルごとに面の数 `u32` と面の番号 `u32`、立体の数 `u32` と立体ごとにシェルの数 `u32` とシェルの
-//!     番号 `u32`。番号は表の中の位置。版 1 の区画は、並びが同じで、押し出しの面がないもの
+//!     2: 円柱、3: 円錐、4: 球、5: トーラス、6: NURBS 曲面、7: 押し出しの面（版 2 から））と曲面（NURBS 曲面は、
+//!     曲面と周期の印 `u8`（0: なし、1: u、2: v。版 3 から）。押し出しの面は、稜線と同じ曲線の種類 `u8` と曲線・
+//!     押し出しのベクトル `f64`×3・u の周期の印 `u8`（0: なし、1: 元の NURBS 曲線の定義域の長さの周期。版 3 から））・
+//!     向き `u8`（1: 曲面の法線と同じ）・ループの数 `u32` とループごとに稜線の使用の数 `u32` と使用（稜線の番号
+//!     `u32`・稜線の向きに沿うか `u8`）、シェルの数 `u32` とシェルごとに面の数 `u32` と面の番号 `u32`、立体の数
+//!     `u32` と立体ごとにシェルの数 `u32` とシェルの番号 `u32`。番号は表の中の位置。版 1 の区画は、並びが同じで、
+//!     押し出しの面がないもの。版 1・2 の区画は、周期の印がないもの（周期のない曲面として読む）
 //!   - シェル: エンティティの ID、B-rep の表の番号 `u32`（同じ表を持つシェルは同じ表を指す）、配置（有無と、4×4 の
 //!     行列の `f64`×16。行の順。配置のあるシェルはルートの形状のシェル、ないシェルは定義のシェル（`INST` の中の
 //!     定義が番号で指す））、面の数 `u32` と面の ID（B-rep の面の順）、元の要素（有無と、ファイルの名前（文字列）・
@@ -777,6 +779,12 @@ const SHELL_NURBS_PERIOD_VERSION: u16 = 3;
 const NURBS_PERIOD_NONE: u8 = 0;
 const NURBS_PERIOD_U: u8 = 1;
 const NURBS_PERIOD_V: u8 = 2;
+/// 押し出しの面の u の周期の印を書く区画 `SHEL` の版（版 3 を書くアプリを出す前に足したので、版 3 のまま）
+const SHELL_EXTRUSION_PERIOD_VERSION: u16 = 3;
+/// 押し出しの面の u の周期の印（周期なし・元の NURBS 曲線の定義域の長さの周期）。円・楕円の押し出しの面は、
+/// 曲線の型が周期を決めるので、いつも周期なしと書く
+const EXTRUSION_PERIOD_NONE: u8 = 0;
+const EXTRUSION_PERIOD_U: u8 = 1;
 
 /// 配置（4×4 の行列の `f64`×16。行の順）を書く
 fn write_placement(out: &mut ByteWriter, placement: &SimilarityTransform3D<f64>) {
@@ -923,6 +931,13 @@ pub(super) fn write_brep(
                 out.f64(vector.x());
                 out.f64(vector.y());
                 out.f64(vector.z());
+                let periodic = matches!(extrusion.curve(), CurveRef::Nurbs(_))
+                    && extrusion.periods().0.is_some();
+                out.u8(if periodic {
+                    EXTRUSION_PERIOD_U
+                } else {
+                    EXTRUSION_PERIOD_NONE
+                });
             }
         }
         out.bool(face.same_sense);
@@ -1121,9 +1136,20 @@ fn read_brep(cursor: &mut ByteReader<'_>, version: u16) -> Result<BrepRecords<f6
             SURFACE_EXTRUSION if version >= SHELL_EXTRUSION_VERSION => {
                 let curve = read_curve(cursor, "brep.face.surface")?;
                 let vector = Vector3D::new(cursor.f64()?, cursor.f64()?, cursor.f64()?);
-                SurfaceRef::Extrusion(
-                    ExtrusionSurface3D::new(curve, vector).ok_or("brep.face.surface")?,
-                )
+                let surface = ExtrusionSurface3D::new(curve, vector).ok_or("brep.face.surface")?;
+                // 印が元の曲線の形に合うかは、表を戻す処理が確かめる
+                let period = if version >= SHELL_EXTRUSION_PERIOD_VERSION {
+                    cursor.u8()?
+                } else {
+                    EXTRUSION_PERIOD_NONE
+                };
+                SurfaceRef::Extrusion(match period {
+                    EXTRUSION_PERIOD_NONE => surface,
+                    EXTRUSION_PERIOD_U => {
+                        surface.with_u_period().ok_or("brep.face.surface.period")?
+                    }
+                    _ => return Err("brep.face.surface.period"),
+                })
             }
             _ => return Err("brep.face.surface"),
         };

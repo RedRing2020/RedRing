@@ -13,6 +13,8 @@ use geo_nurbs::constants::NEWTON_MAX_ITER;
 pub struct ExtrusionSurface3D<T: Scalar> {
     curve: CurveRef<T>,
     extrusion: Vector3D<T>,
+    /// u に周期（元の NURBS 曲線の定義域の長さ）を持つか
+    u_periodic: bool,
 }
 
 impl<T: Scalar> ExtrusionSurface3D<T> {
@@ -23,7 +25,23 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
     pub fn new(curve: CurveRef<T>, extrusion: Vector3D<T>) -> Option<Self> {
         let finite =
             extrusion.x().is_finite() && extrusion.y().is_finite() && extrusion.z().is_finite();
-        (finite && extrusion.length() > T::ZERO).then_some(Self { curve, extrusion })
+        (finite && extrusion.length() > T::ZERO).then_some(Self {
+            curve,
+            extrusion,
+            u_periodic: false,
+        })
+    }
+
+    /// u に周期（元の曲線の定義域の長さ）を持たせた面（元の曲線が NURBS 曲線でなければ `None`）
+    ///
+    /// 元の曲線が折れずに閉じているかは確かめない（`NurbsCurve3D::closed_without_crease` で確かめた曲線の面に
+    /// 持たせる）。周期を持たせると、点・法線は u を定義域に折り返して評価し、点の (u, v) を詰める処理は u を
+    /// 定義域に収めない。
+    pub fn with_u_period(self) -> Option<Self> {
+        matches!(self.curve, CurveRef::Nurbs(_)).then_some(Self {
+            u_periodic: true,
+            ..self
+        })
     }
 
     /// 元の曲線
@@ -36,7 +54,7 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
         self.extrusion
     }
 
-    /// パラメータ (u, v) の点（元の曲線が NURBS 曲線で、u が定義域の外なら `None`）
+    /// パラメータ (u, v) の点（元の曲線が周期を持たない NURBS 曲線で、u が定義域の外なら `None`）
     pub fn point_at_uv(&self, u: T, v: T) -> Option<Point3D<T>> {
         let u = self.inside_domain(u)?;
         Some(self.curve.point_at_parameter(u) + self.extrusion * v)
@@ -57,17 +75,24 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
         Direction3D::from_vector(cross)
     }
 
-    /// u・v の周期（u は元の曲線の周期。v には周期がない）
+    /// u・v の周期（u は元の曲線の周期か、周期を持たせた面では元の曲線の定義域の長さ。v には周期がない）
     pub fn periods(&self) -> (Option<T>, Option<T>) {
-        (self.curve.period(), None)
+        let u = if self.u_periodic {
+            self.curve
+                .parameter_domain()
+                .map(|(u_start, u_end)| u_end - u_start)
+        } else {
+            self.curve.period()
+        };
+        (u, None)
     }
 
     /// 点 `point` に近い曲面の上の点の (u, v)（`start` から、ガウス・ニュートン法で詰める局所的な最近点）
     ///
     /// 止め方は NURBS 曲面の `parameter_for_point_from` と同じ。1 回に動く量を曲面の上の長さにした値が
-    /// `tolerance` 以下になるか、繰り返しの上限で止める。元の曲線が NURBS 曲線なら、u を定義域に収める（円・楕円の
-    /// u と、v には限りがないので収めない）。偏導関数が平行な点では、u だけを動かす。`start` が有限の値でなければ
-    /// `None`。
+    /// `tolerance` 以下になるか、繰り返しの上限で止める。元の曲線が周期を持たない NURBS 曲線なら、u を定義域に
+    /// 収める（円・楕円と周期を持たせた面の u と、v には限りがないので収めない）。偏導関数が平行な点では、u だけを動かす。`start` が有限の値でないか、
+    /// 詰める途中で u が有限の値でなくなれば `None`。
     pub fn parameter_for_point_from(
         &self,
         point: Point3D<T>,
@@ -78,7 +103,7 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
             return None;
         }
         let domain = match self.curve {
-            CurveRef::Nurbs(_) => self.curve.parameter_domain(),
+            CurveRef::Nurbs(_) if !self.u_periodic => self.curve.parameter_domain(),
             _ => None,
         };
         let clamp = |u: T| domain.map_or(u, |(u_start, u_end)| u.max(u_start).min(u_end));
@@ -87,8 +112,10 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
         let vv = partial_v.dot(partial_v);
         let parallel = default_parallel_cross_error_tolerance::<T>();
         for _ in 0..NEWTON_MAX_ITER {
-            let partial_u = self.curve.derivative_at_parameter(u);
-            let offset = point - (self.curve.point_at_parameter(u) + partial_v * v);
+            // 周期を持たせた面では、u を定義域に折り返して曲線を評価する（ほかの面の u は収めてある）
+            let at = self.inside_domain(u)?;
+            let partial_u = self.curve.derivative_at_parameter(at);
+            let offset = point - (self.curve.point_at_parameter(at) + partial_v * v);
             let uu = partial_u.dot(partial_u);
             let cross = partial_u.cross(partial_v);
             let (du, dv) = if cross.length() > parallel * partial_u.length() * partial_v.length() {
@@ -108,7 +135,8 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
             let dv = if next_u == u + du {
                 dv
             } else {
-                let offset = point - (self.curve.point_at_parameter(next_u) + partial_v * v);
+                let offset = point
+                    - (self.curve.point_at_parameter(self.inside_domain(next_u)?) + partial_v * v);
                 partial_v.dot(offset) / vv
             };
             let moved = (partial_u * (next_u - u) + partial_v * dv).length();
@@ -153,13 +181,21 @@ impl<T: Scalar> ExtrusionSurface3D<T> {
         best.map(|(_, uv)| uv)
     }
 
-    /// u を元の曲線の定義域に収めた値（NURBS 曲線の定義域の端のわずかなはみ出しより外なら `None`。円・楕円・
-    /// 直線は、そのまま）
+    /// u を元の曲線の定義域に収めた値（NURBS 曲線の定義域の端のわずかなはみ出しより外なら `None`。周期を
+    /// 持たせた面では、u を定義域に折り返す。円・楕円・直線は、そのまま）
     fn inside_domain(&self, u: T) -> Option<T> {
         if !u.is_finite() {
             return None;
         }
         match &self.curve {
+            CurveRef::Nurbs(_) if self.u_periodic => {
+                let (u_start, u_end) = self.curve.parameter_domain()?;
+                let (period, offset) = (u_end - u_start, u - u_start);
+                let wrapped = u_start + (offset - (offset / period).floor() * period);
+                // 折り返しの丸めで、定義域の端をわずかに越えることがある（u が周期に比べて大きいほど、越える量は
+                // 大きい）
+                Some(wrapped.max(u_start).min(u_end))
+            }
             CurveRef::Nurbs(_) => {
                 let (u_start, u_end) = self.curve.parameter_domain()?;
                 let tolerance = CurveRef::<T>::nurbs_parameter_tolerance_for_domain(u_start, u_end);

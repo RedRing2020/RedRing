@@ -2061,3 +2061,54 @@ fn a_wavy_band_on_a_periodic_nurbs_surface_is_checked_the_same_however_its_loops
         }
     }
 }
+
+/// 閉じた断面 `profile`（ノット `knots`）の曲線を z の向きに 1 押し出した面（`periodic` なら u に周期を持たせる）と、
+/// 断面の下と上の曲線
+fn extrusion_of(
+    profile: &[Point3D<f64>],
+    knots: &[f64],
+    periodic: bool,
+) -> (
+    SurfaceRef<f64>,
+    TopoNurbsCurve3D<f64>,
+    TopoNurbsCurve3D<f64>,
+) {
+    let (_, bottom, top) = extruded(profile, knots);
+    let surface = geo_shapes::ExtrusionSurface3D::new(
+        CurveRef::Nurbs(bottom.clone()),
+        geo_core::Vector3D::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let surface = if periodic {
+        surface.with_u_period().unwrap()
+    } else {
+        surface
+    };
+    (SurfaceRef::Extrusion(surface), bottom, top)
+}
+
+#[test]
+fn a_band_on_an_extrusion_with_a_u_period_is_read_without_a_seam_edge() {
+    let (profile, knots) = closed_profile();
+    let mut brep = Brep::new(tolerances()).unwrap();
+    let (surface, bottom, top) = extrusion_of(&profile, &knots, false);
+    let (bottom, top, _) = closed_sections(&mut brep, bottom, top);
+    let band = vec![vec![forward(bottom)], vec![backward(top)]];
+    // 周期のない面では、1 周する稜線の (u, v) が定義域の端で切れ、パラメータ曲線がつながらない
+    assert!(brep.add_face(surface, true, band.clone()).is_err());
+    let (surface, _, _) = extrusion_of(&profile, &knots, true);
+    let face = brep.add_face(surface, true, band).unwrap();
+    assert!(brep.is_face_oriented(face));
+    let restored = Brep::from_records(brep.records(), &ToleranceSettings::standard()).unwrap();
+    assert_same_table(&brep, &restored);
+
+    // 両端で折れて閉じる断面の曲線の面に持たせた周期は、戻さない
+    let mut creased = profile;
+    creased[4] = Point3D::new(0.0, -1.0, 0.0);
+    let mut records = brep.records();
+    records.faces[0].surface = extrusion_of(&creased, &knots, true).0;
+    assert_eq!(
+        Brep::from_records(records, &ToleranceSettings::standard()).err(),
+        Some(BrepError::InvalidPeriod)
+    );
+}

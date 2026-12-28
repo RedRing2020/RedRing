@@ -591,6 +591,19 @@ impl<'a> Converter<'a> {
                 if extrusion::degenerates(surface.curve(), extrusion, angle) {
                     return Err(GeometryError::DegenerateSurface);
                 }
+                // 折れずに閉じた NURBS 曲線の面は、u に周期を持たせる。折れて閉じた曲線の面は、周期のない面の
+                // まま（BREP_AND_STEP_IMPORT_DESIGN.md 7.2.8）
+                let surface = match surface.curve() {
+                    CurveRef::Nurbs(nurbs)
+                        if nurbs.closed_without_crease(
+                            self.tolerances.distance_tolerance,
+                            Angle::from_radians(angle),
+                        ) =>
+                    {
+                        surface.with_u_period().ok_or(GeometryError::InvalidShape)?
+                    }
+                    _ => surface,
+                };
                 Ok(Surface {
                     surface: SurfaceRef::Extrusion(surface),
                     sense: Sense::Same,

@@ -1213,6 +1213,62 @@ fn nurbs_surface_periods_are_written_and_read_back() {
 }
 
 #[test]
+fn extrusion_periods_are_written_and_read_back() {
+    use crate::product_shape::test_fixtures::periodic_extrusion_tube_brep;
+    use geo_shapes::SurfaceRef;
+    let mut shells = extrusion_shells();
+    shells.truncate(1);
+    shells[0].brep = Arc::new(periodic_extrusion_tube_brep());
+    let face_count = shells[0].brep.records().faces.len();
+    shells[0].face_ids = (0..face_count)
+        .map(|index| FaceId::from_uuid(uuid(70 + index as u128)))
+        .collect();
+    let bytes = codec::write_shells(&shells).unwrap();
+    let read = codec::read_shells(&bytes, section_version(SHEL)).unwrap();
+    assert!(read[0].brep.validate().is_valid());
+    let periods: Vec<_> = read[0]
+        .brep
+        .records()
+        .faces
+        .iter()
+        .filter_map(|face| match &face.surface {
+            SurfaceRef::Extrusion(surface) => Some(surface.periods()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(periods, vec![(Some(1.0), None)]);
+    assert_eq!(codec::write_shells(&read).unwrap(), bytes);
+
+    // 楕円の押し出しの面（周期を曲線の型が決める）に周期の印 1 を書いたファイルと、知らない印のファイルは開かない
+    let ellipse = extrusion_shells().split_off(1);
+    let mut bytes = codec::write_shells(&ellipse).unwrap();
+    let flag = extrusion_period_flag_position(&bytes);
+    assert_eq!(bytes[flag], 0);
+    for flag_value in [1, 2] {
+        bytes[flag] = flag_value;
+        assert_eq!(
+            codec::read_shells(&bytes, section_version(SHEL)).unwrap_err(),
+            "brep.face.surface.period"
+        );
+    }
+}
+
+/// 楕円の押し出しの面のシェルの区画 `bytes` の、押し出しの面の周期の印の位置（押し出しのベクトルの後。同じ値は上の
+/// 断面の楕円の中心にも書くが、面は稜線の後に書くので、最後に出てくるもの）
+fn extrusion_period_flag_position(bytes: &[u8]) -> usize {
+    use crate::product_shape::test_fixtures::EXTRUSION;
+    let vector: Vec<u8> = EXTRUSION
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let at = bytes
+        .windows(vector.len())
+        .rposition(|window| window == vector.as_slice())
+        .expect("the extrusion vector is written");
+    at + vector.len()
+}
+
+#[test]
 fn a_face_on_a_periodic_nurbs_surface_is_not_written_to_the_face_section() {
     let mut faces = face_records();
     faces[1].geometry = Arc::new(ProductFaceGeometry::Surface(

@@ -201,3 +201,110 @@ fn a_parameter_held_at_the_end_of_the_domain_still_moves_v_to_the_nearest_point(
         assert!(u.abs() < 1.0e-12 && (v + 0.05).abs() < 1.0e-12);
     }
 }
+
+/// 定義域 [1, 3] の、両端の接線が同じ向き（+y）で折れずに閉じた 3 次の NURBS 曲線（周期 2。0 から始まらない）
+fn closed_nurbs() -> CurveRef<f64> {
+    closed_nurbs_with_knots(vec![
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        5.0 / 3.0,
+        7.0 / 3.0,
+        3.0,
+        3.0,
+        3.0,
+        3.0,
+    ])
+}
+
+/// [`closed_nurbs`] と同じ制御点の、ノット `knots` の曲線
+fn closed_nurbs_with_knots(knots: Vec<f64>) -> CurveRef<f64> {
+    let points = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ]
+    .map(|(x, y)| Point3D::new(x, y, 0.0));
+    CurveRef::Nurbs(
+        <NurbsCurve3D<f64> as NurbsCurve3DConstructor<f64>>::new(3, knots, &points, None).unwrap(),
+    )
+}
+
+/// 周期の分だけ離れた (u, v) の点が同じか・詰めた (u, v) が元の点に戻るかを比べる許容誤差
+const PERIODIC_POINT_TOLERANCE: f64 = 1.0e-12;
+
+/// 点の (u, v) を詰めるときの許容誤差
+const PARAMETER_SEARCH_TOLERANCE: f64 = 1.0e-12;
+
+#[test]
+fn a_surface_with_a_u_period_wraps_u_into_the_curve_domain() {
+    let extrusion = Vector3D::new(0.5, -0.3, 4.0);
+    let surface = ExtrusionSurface3D::new(closed_nurbs(), extrusion)
+        .unwrap()
+        .with_u_period()
+        .unwrap();
+    assert_eq!(surface.periods(), (Some(2.0), None));
+    for (u, v) in [(1.5, 0.3), (2.9, -1.2), (1.0, 0.7)] {
+        let point = surface.point_at_uv(u, v).unwrap();
+        let normal = surface.normal_at_uv(u, v).unwrap();
+        for shifted in [u + 2.0, u - 2.0, u + 4.0] {
+            assert!(
+                surface.point_at_uv(shifted, v).unwrap().distance_to(point)
+                    < PERIODIC_POINT_TOLERANCE
+            );
+            let shifted_normal = surface.normal_at_uv(shifted, v).unwrap();
+            assert!(
+                (shifted_normal.as_vector() - normal.as_vector()).length()
+                    < PERIODIC_POINT_TOLERANCE
+            );
+        }
+    }
+    // 定義域の外の u から詰めても、u を定義域に収めず、前の点とつながった値にする
+    let point = surface.point_at_uv(1.2, 0.5).unwrap();
+    let (u, v) = surface
+        .parameter_for_point_from(point, (3.1, 0.4), PARAMETER_SEARCH_TOLERANCE)
+        .unwrap();
+    assert!(
+        (u - 3.2).abs() < PERIODIC_POINT_TOLERANCE && (v - 0.5).abs() < PERIODIC_POINT_TOLERANCE,
+        "{u} {v}"
+    );
+}
+
+/// 周期に比べて大きく、折り返しの丸めが定義域の下の端を越える u と、その面の定義域の幅
+const FAR_U: f64 = 1.0e6;
+const NARROW_DOMAIN: f64 = 1.0e-9;
+
+#[test]
+fn a_u_far_from_a_narrow_domain_is_wrapped_inside_the_domain() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0]
+        .map(|knot| knot * NARROW_DOMAIN)
+        .to_vec();
+    let surface =
+        ExtrusionSurface3D::new(closed_nurbs_with_knots(knots), Vector3D::new(0.0, 0.0, 1.0))
+            .unwrap()
+            .with_u_period()
+            .unwrap();
+    assert!(surface.point_at_uv(FAR_U, 0.0).is_some());
+    assert!(surface.normal_at_uv(FAR_U, 0.0).is_some());
+}
+
+#[test]
+fn a_u_period_is_given_only_to_a_nurbs_curve_extrusion() {
+    let extrusion = Vector3D::new(0.0, 0.0, 1.0);
+    for curve in [circle(), ellipse()] {
+        assert!(
+            ExtrusionSurface3D::new(curve, extrusion)
+                .unwrap()
+                .with_u_period()
+                .is_none()
+        );
+    }
+    // 周期を持たせない面は、今までどおり定義域の外の u を評価しない
+    let surface = ExtrusionSurface3D::new(closed_nurbs(), extrusion).unwrap();
+    assert_eq!(surface.periods(), (None, None));
+    assert!(surface.point_at_uv(3.5, 0.0).is_none());
+}

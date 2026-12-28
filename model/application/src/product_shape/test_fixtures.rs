@@ -847,38 +847,30 @@ pub(crate) const TUBE_KNOTS: [f64; 10] =
 /// [`periodic_nurbs_tube_brep`] の高さ
 pub(crate) const TUBE_HEIGHT: f64 = 10.0;
 
+/// `TUBE_PROFILE` の断面の、高さ `z` の 3 次の B-spline
+fn tube_section(z: f64) -> geo_topology::TopoNurbsCurve3D<f64> {
+    use geo_contracts::NurbsCurve3DConstructor;
+    let points: Vec<_> = TUBE_PROFILE
+        .iter()
+        .map(|&[x, y]| geo_topology::Point3D::new(x, y, z))
+        .collect();
+    geo_topology::TopoNurbsCurve3D::new(3, TUBE_KNOTS.to_vec(), &points, None).unwrap()
+}
+
 /// 試験の B-rep: `TUBE_PROFILE` の断面を z = 0 から `TUBE_HEIGHT` まで押し出した NURBS 曲面（u: 断面、v: 高さ）の
 /// 筒と、上下の平面のふたで閉じた立体
 ///
 /// 筒の曲面は u に周期を持ち、面は、継ぎ目の稜線のない帯（上下の断面の曲線の、1 周する 2 つのループ）にする。
 pub(crate) fn periodic_nurbs_tube_brep() -> Brep<f64> {
-    use geo_contracts::{NurbsCurve3DConstructor, NurbsSurface3DConstructor};
-    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
-    let section = |z: f64| -> Vec<geo_topology::Point3D<f64>> {
-        TUBE_PROFILE
-            .iter()
-            .map(|&[x, y]| geo_topology::Point3D::new(x, y, z))
-            .collect()
-    };
-    let mut closed_edge = |z: f64| {
-        let points = section(z);
-        let vertex = brep.add_vertex(points[0], BREP_TOLERANCE).unwrap();
-        let curve =
-            geo_topology::TopoNurbsCurve3D::new(3, TUBE_KNOTS.to_vec(), &points, None).unwrap();
-        brep.add_edge(
-            vertex,
-            vertex,
-            geo_shapes::CurveRef::Nurbs(curve),
-            (0.0, 1.0),
-            BREP_TOLERANCE,
-        )
-        .unwrap()
-    };
-    let (bottom, top) = (closed_edge(0.0), closed_edge(TUBE_HEIGHT));
-    let control_points: Vec<Vec<_>> = section(0.0)
-        .into_iter()
-        .zip(section(TUBE_HEIGHT))
-        .map(|(low, high)| vec![low, high])
+    use geo_contracts::{NurbsCurve3DProperties, NurbsSurface3DConstructor};
+    let (bottom, top) = (tube_section(0.0), tube_section(TUBE_HEIGHT));
+    let control_points: Vec<Vec<_>> = (0..bottom.control_point_count())
+        .map(|index| {
+            vec![
+                bottom.control_point(index).unwrap(),
+                top.control_point(index).unwrap(),
+            ]
+        })
         .collect();
     let surface = geo_topology::TopoNurbsSurface3D::new(
         3,
@@ -890,9 +882,46 @@ pub(crate) fn periodic_nurbs_tube_brep() -> Brep<f64> {
     )
     .unwrap()
     .with_periods(true, false);
+    tube_brep(geo_shapes::SurfaceRef::Nurbs(surface))
+}
+
+/// 試験の B-rep: [`periodic_nurbs_tube_brep`] の筒を、`TUBE_PROFILE` の断面の曲線を z の向きに `TUBE_HEIGHT` だけ
+/// 押し出した、u に周期を持たせた押し出しの面（u: 断面、v: 高さ）にしたもの
+pub(crate) fn periodic_extrusion_tube_brep() -> Brep<f64> {
+    let surface = geo_shapes::ExtrusionSurface3D::new(
+        geo_shapes::CurveRef::Nurbs(tube_section(0.0)),
+        geo_topology::Vector3D::new(0.0, 0.0, TUBE_HEIGHT),
+    )
+    .unwrap()
+    .with_u_period()
+    .unwrap();
+    tube_brep(geo_shapes::SurfaceRef::Extrusion(surface))
+}
+
+/// 筒の曲面 `side`（下の断面の曲線が v = 0、上が v の大きい側）の帯と、上下の平面のふたで閉じた立体
+fn tube_brep(side: geo_shapes::SurfaceRef<f64>) -> Brep<f64> {
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let mut closed_edge = |z: f64| {
+        let curve = tube_section(z);
+        let vertex = brep
+            .add_vertex(
+                geo_topology::Point3D::new(TUBE_PROFILE[0][0], TUBE_PROFILE[0][1], z),
+                BREP_TOLERANCE,
+            )
+            .unwrap();
+        brep.add_edge(
+            vertex,
+            vertex,
+            geo_shapes::CurveRef::Nurbs(curve),
+            (0.0, 1.0),
+            BREP_TOLERANCE,
+        )
+        .unwrap()
+    };
+    let (bottom, top) = (closed_edge(0.0), closed_edge(TUBE_HEIGHT));
     let faces = vec![
         brep.add_face(
-            geo_shapes::SurfaceRef::Nurbs(surface),
+            side,
             true,
             vec![vec![edge_use(bottom, true)], vec![edge_use(top, false)]],
         )
