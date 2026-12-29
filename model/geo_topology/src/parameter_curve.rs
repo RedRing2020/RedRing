@@ -84,7 +84,7 @@ impl<T: Scalar> ParameterCurve<T> {
         range: (T, T),
         tolerance: T,
     ) -> Option<(Self, T)> {
-        match Self::exact_candidate(surface, curve, range) {
+        match Self::exact_candidate(surface, curve, range, tolerance) {
             Some((candidate, deviation)) if deviation <= tolerance => Some((candidate, deviation)),
             _ => fitting::fit(surface, curve, range, tolerance),
         }
@@ -134,7 +134,8 @@ impl<T: Scalar> ParameterCurve<T> {
     /// 曲面 `surface` の上で、母曲線 `curve` の区間 `range` を正確に表すパラメータ曲線
     ///
     /// 平面の上の直線・円・楕円・平面の中の NURBS 曲線と、円柱・円錐・球・トーラスの上で (u, v) の直線に
-    /// なる曲線（母線・軸に垂直な円・経線・緯線）を作る。作った曲線を曲面の上で評価した点が、区間の中の点で
+    /// なる曲線（母線・軸に垂直な円・経線・緯線）と、押し出しの面・回転の面の上で (u, v) の直線になる曲線（押し出しの
+    /// 向きの直線・元の曲線を動かした曲線・軸のまわりの円・元の曲線を回した曲線）を作る。作った曲線を曲面の上で評価した点が、区間の中の点で
     /// 母曲線から `tolerance` より離れれば `None`（正確な形にならない組）。
     pub(crate) fn exact(
         surface: &SurfaceRef<T>,
@@ -142,23 +143,33 @@ impl<T: Scalar> ParameterCurve<T> {
         range: (T, T),
         tolerance: T,
     ) -> Option<Self> {
-        Self::exact_candidate(surface, curve, range)
+        Self::exact_candidate(surface, curve, range, tolerance)
             .and_then(|(candidate, deviation)| (deviation <= tolerance).then_some(candidate))
     }
 
     /// 正確な形の候補と、区間を分けた点で測ったずれの最大（候補を作れない・評価できない・ずれが有限の値で
     /// なければ `None`）
+    ///
+    /// 押し出しの面・回転の面の上では、ずれが標準の距離の許容誤差を超える直線は候補にしない。元の曲線と形が同じ
+    /// でもパラメータの進み方が違う稜線は、直線にすると点が曲線に沿ってずれ、当てはめた曲線より粗くなるため。点の
+    /// (u, v) は、その許容誤差と `tolerance` の小さいほうを目安に詰めて求める。
     fn exact_candidate(
         surface: &SurfaceRef<T>,
         curve: &CurveRef<T>,
         range: (T, T),
+        tolerance: T,
     ) -> Option<(Self, T)> {
-        let candidate = match surface {
-            SurfaceRef::Plane(plane) => Self::on_plane(plane, curve)?,
-            SurfaceRef::Nurbs(_) | SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_) => {
-                return None;
+        let (candidate, limit) = match surface {
+            SurfaceRef::Plane(plane) => (Self::on_plane(plane, curve)?, None),
+            SurfaceRef::Nurbs(_) => return None,
+            SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_) => {
+                let limit = geo_contracts::default_distance_tolerance::<T>();
+                (
+                    fitting::line_in_uv(surface, curve, range, tolerance.min(limit))?,
+                    Some(limit),
+                )
             }
-            _ => Self::line_in_uv(surface, curve, range)?,
+            _ => (Self::line_in_uv(surface, curve, range)?, None),
         };
         let deviation = (0..=SAMPLE_SEGMENTS).try_fold(T::ZERO, |deviation, index| {
             let t = sample(range, index);
@@ -168,6 +179,9 @@ impl<T: Scalar> ParameterCurve<T> {
             let distance = point.distance_to(curve.point_at_parameter(t));
             distance.is_finite().then(|| deviation.max(distance))
         })?;
+        if limit.is_some_and(|limit| deviation > limit) {
+            return None;
+        }
         Some((candidate, deviation))
     }
 

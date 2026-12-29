@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     Point3D, TopoCircle3D, TopoConicalSurface3D, TopoCylindricalSurface3D, TopoEllipse3D,
-    TopoInfiniteLine3D, TopoNurbsSurface3D, TopoSphericalSurface3D, TopoTorusSurface3D, Vector3D,
+    TopoInfiniteLine3D, TopoNurbsCurve3D, TopoNurbsSurface3D, TopoSphericalSurface3D,
+    TopoTorusSurface3D, Vector3D,
 };
 use geo_contracts::{
     Angle, Circle3DConstructor, ConicalSurface3DConstructor, CylindricalSurface3DConstructor,
@@ -306,4 +307,147 @@ fn the_surface_deviation_is_the_largest_distance_from_the_surface() {
     let deviation = ParameterCurve::surface_deviation(&cylinder, &curve, (0.0, PI)).unwrap();
     assert!(deviation < 1.0e-12, "{deviation}");
     assert!(ParameterCurve::exact(&cylinder, &curve, (0.0, PI), TOLERANCE).is_none());
+}
+
+/// 制御点 `points` の、両端を固定した 3 次の NURBS 曲線（定義域 [0, 1]）
+fn cubic(points: [Point3D<f64>; 4]) -> TopoNurbsCurve3D<f64> {
+    TopoNurbsCurve3D::new(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &points,
+        None,
+    )
+    .unwrap()
+}
+
+/// 曲がった元の曲線（xy 平面の 3 次の NURBS 曲線）
+fn bent_profile() -> [Point3D<f64>; 4] {
+    [
+        Point3D::new(0.0, 0.0, 0.0),
+        Point3D::new(1.0, 2.0, 0.0),
+        Point3D::new(3.0, -1.0, 0.0),
+        Point3D::new(4.0, 1.0, 0.0),
+    ]
+}
+
+/// (u, v) の直線 `curve` の、u と v の向き
+fn line_direction(curve: &ParameterCurve<f64>) -> Vector2D<f64> {
+    match curve {
+        ParameterCurve::Line { direction, .. } => *direction,
+        _ => panic!("the parameter curve should be a line: {curve:?}"),
+    }
+}
+
+#[test]
+fn rulings_and_moved_profiles_on_an_extrusion_are_lines_in_uv() {
+    let vector = Vector3D::new(0.5, 0.0, 3.0);
+    let surface = SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(CurveRef::Nurbs(cubic(bent_profile())), vector)
+            .unwrap(),
+    );
+    // 押し出しの向きの直線（u が一定）
+    let start = surface.point_at_uv(0.3, 0.0).unwrap();
+    let ruling = TopoInfiniteLine3D::from_two_points(start, start + vector).unwrap();
+    let range = (0.0, vector.length());
+    let curve = assert_on_surface(&surface, &CurveRef::Line(ruling), range);
+    assert!(line_direction(&curve).x().abs() < TOLERANCE);
+    // 元の曲線を押し出しの向きに動かした曲線（v が一定）
+    let moved = bent_profile().map(|point| point + vector * 0.4);
+    let curve = assert_on_surface(&surface, &CurveRef::Nurbs(cubic(moved)), (0.0, 1.0));
+    assert!(line_direction(&curve).y().abs() < TOLERANCE);
+}
+
+#[test]
+fn parallels_and_turned_profiles_on_a_revolution_are_lines_in_uv() {
+    let profile = [
+        Point3D::new(2.0, 0.0, 0.0),
+        Point3D::new(3.0, 0.0, 1.0),
+        Point3D::new(2.5, 0.0, 2.0),
+        Point3D::new(3.0, 0.0, 3.0),
+    ];
+    let up = direction(0.0, 0.0, 1.0);
+    let surface = SurfaceRef::Revolution(
+        geo_shapes::RevolutionSurface3D::new(
+            CurveRef::Nurbs(cubic(profile)),
+            Point3D::new(0.0, 0.0, 0.0),
+            up,
+        )
+        .unwrap(),
+    );
+    // 軸のまわりの円（v が一定。円の角度 0 の向きは、元の曲線から 45° 回した向き）
+    let on_profile = surface.point_at_uv(0.0, 0.6).unwrap();
+    let circle = TopoCircle3D::from_frame(
+        Point3D::new(0.0, 0.0, on_profile.z()),
+        up,
+        direction(1.0, 1.0, 0.0),
+        on_profile.x(),
+    )
+    .unwrap();
+    let curve = assert_on_surface(&surface, &CurveRef::Circle(circle), (0.0, PI));
+    assert!(line_direction(&curve).y().abs() < TOLERANCE);
+    // 元の曲線を軸のまわりに回した曲線（u が一定）
+    let (sin, cos) = 0.7_f64.sin_cos();
+    let turned = profile.map(|point| Point3D::new(point.x() * cos, point.x() * sin, point.z()));
+    let curve = assert_on_surface(&surface, &CurveRef::Nurbs(cubic(turned)), (0.0, 1.0));
+    assert!(line_direction(&curve).x().abs() < TOLERANCE);
+}
+
+#[test]
+fn a_curve_across_an_extrusion_is_fitted() {
+    // 平らな押し出しの面（xz 平面）の上の円は、(u, v) の直線にならず、当てはめで作る
+    let profile = [
+        Point3D::new(0.0, 0.0, 0.0),
+        Point3D::new(1.0, 0.0, 0.0),
+        Point3D::new(2.0, 0.0, 0.0),
+        Point3D::new(3.0, 0.0, 0.0),
+    ];
+    let surface = SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(
+            CurveRef::Nurbs(cubic(profile)),
+            Vector3D::new(0.0, 0.0, 4.0),
+        )
+        .unwrap(),
+    );
+    let circle =
+        TopoCircle3D::new(Point3D::new(1.5, 0.0, 2.0), direction(0.0, 1.0, 0.0), 1.0).unwrap();
+    let circle = CurveRef::Circle(circle);
+    let range = (0.0, PI);
+    assert!(ParameterCurve::exact(&surface, &circle, range, TOLERANCE).is_none());
+    assert!(matches!(
+        ParameterCurve::new(&surface, &circle, range, TOLERANCE),
+        Some(ParameterCurve::Nurbs(_))
+    ));
+}
+
+#[test]
+fn a_moved_profile_that_runs_at_another_pace_is_fitted() {
+    // 粗い目安（直線のずれは、これに収まる）
+    const COARSE_TOLERANCE: f64 = 1.0e-2;
+    // x 軸の線分を z の向きに押し出した平らな面の上で、z = 2 の線分を、制御点の間隔をわずかにずらした 3 次の
+    // NURBS 曲線にしたもの。形は元の曲線を動かした線分と同じで、u は母曲線のパラメータの 1 次式にならない
+    let surface = SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(
+            CurveRef::Line(
+                TopoInfiniteLine3D::from_two_points(
+                    Point3D::new(0.0, 0.0, 0.0),
+                    Point3D::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+            ),
+            Vector3D::new(0.0, 0.0, 4.0),
+        )
+        .unwrap(),
+    );
+    let edge = CurveRef::Nurbs(cubic([
+        Point3D::new(0.0, 0.0, 2.0),
+        Point3D::new(1.001, 0.0, 2.0),
+        Point3D::new(2.001, 0.0, 2.0),
+        Point3D::new(3.0, 0.0, 2.0),
+    ]));
+    let range = (0.0, 1.0);
+    assert!(ParameterCurve::exact(&surface, &edge, range, COARSE_TOLERANCE).is_none());
+    let (curve, deviation) =
+        ParameterCurve::with_deviation(&surface, &edge, range, COARSE_TOLERANCE).unwrap();
+    assert!(matches!(curve, ParameterCurve::Nurbs(_)));
+    assert!(deviation < TOLERANCE, "deviation {deviation}");
 }
