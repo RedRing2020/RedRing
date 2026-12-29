@@ -1,4 +1,5 @@
-//! 正確な形にならない組と、NURBS 曲面・押し出しの面の上の、パラメータ曲線の当てはめ
+//! 正確な形にならない組と、NURBS 曲面・押し出しの面・回転の面の上の、パラメータ曲線の当てはめ（押し出しの面・
+//! 回転の面の上の正確な形の直線の候補も、ここで点を写して作る）
 //!
 //! 母曲線の区間を小区間に分け、小区間ごとに、両端と 1/3・2/3 の 4 点を曲面に写した (u, v) を通る 3 次の
 //! Bezier にする。写した点と、小区間の中の 3 点（4 点を通す 3 次の補間の誤差の主な項が大きくなる、
@@ -92,6 +93,55 @@ pub(super) fn start_options<T: Scalar>(
     tolerance: T,
 ) -> Vec<Point2D<T>> {
     Mapper::new(surface, curve, tolerance).start_options(range)
+}
+
+/// 押し出しの面・回転の面 `surface` の上で、母曲線 `curve` の区間 `range` の中の点の (u, v) を通る直線（区間を
+/// `SAMPLE_SEGMENTS` に分けた中の点を、前の点から順に `tolerance` を目安に詰めて写し、初めと終わりの点を、母曲線
+/// のパラメータの 1 次式で結ぶ。両端の点は、円柱などの直線と同じく使わない。写せなければ `None`）
+///
+/// 直線になるかは確かめない。呼び出し元が、曲面の上で評価したずれで確かめる。`tolerance` は、受け入れるずれの
+/// 上限以下にする（詰めきらない点から引いた直線は、正確な直線でも上限を超えることがあるため）。
+pub(super) fn line_in_uv<T: Scalar>(
+    surface: &SurfaceRef<T>,
+    curve: &CurveRef<T>,
+    range: (T, T),
+    tolerance: T,
+) -> Option<ParameterCurve<T>> {
+    let mapper = Mapper::new(surface, curve, tolerance);
+    let mut first: Option<(T, Point2D<T>)> = None;
+    let mut last: Option<(T, Point2D<T>)> = None;
+    for index in 1..SAMPLE_SEGMENTS {
+        let t = sample(range, index);
+        let uv = mapper.uv(t, last.map(|(_, uv)| uv))?;
+        first.get_or_insert((t, uv));
+        last = Some((t, uv));
+    }
+    let ((t_first, uv_first), (t_last, uv_last)) = (first?, last?);
+    let direction = (uv_last - uv_first) * (T::ONE / (t_last - t_first));
+    Some(ParameterCurve::Line {
+        origin: uv_first + direction * (-t_first),
+        direction,
+    })
+}
+
+/// 押し出しの面・回転の面の上の直線の候補のずれを測る、母曲線 `curve` の区間 `range` のパラメータ（初めの小区間
+/// の境と、小区間ごとの、当てはめでずれを測る中の点。当てはめと同じ所で測り、直線を当てはめより粗く確かめない
+/// ため）
+pub(super) fn check_parameters<T: Scalar>(curve: &CurveRef<T>, range: (T, T)) -> Vec<T> {
+    let breaks = initial_breaks(curve, range);
+    let offset = 5.0_f64.sqrt() / 6.0;
+    let fractions = [1.0 / 3.0, 0.5 - offset, 0.5, 0.5 + offset, 2.0 / 3.0];
+    let mut parameters = vec![range.0];
+    for pair in breaks.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        parameters.extend(
+            fractions
+                .iter()
+                .map(|&fraction| start + (end - start) * T::from_f64(fraction)),
+        );
+        parameters.push(end);
+    }
+    parameters
 }
 
 /// `mapper` で点を曲面に写して当てはめた、区間 `range` のパラメータ曲線と、ずれの最大（`fit` を見る）
