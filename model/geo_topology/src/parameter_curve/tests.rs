@@ -451,3 +451,43 @@ fn a_moved_profile_that_runs_at_another_pace_is_fitted() {
     assert!(matches!(curve, ParameterCurve::Nurbs(_)));
     assert!(deviation < TOLERANCE, "deviation {deviation}");
 }
+
+#[test]
+fn a_curve_that_bulges_between_the_samples_is_fitted() {
+    // x 軸の線分を z の向きに押し出した平らな面の上の、z = 0 の線分に、区間を 8 等分した点の間（t = 0.04〜0.08）
+    // で z の向きに突き出す折れ線を足した、次数 1 の NURBS 曲線。8 等分した点はどれも z = 0 の線分の上にある
+    let surface = SurfaceRef::Extrusion(
+        geo_shapes::ExtrusionSurface3D::new(
+            CurveRef::Line(
+                TopoInfiniteLine3D::from_two_points(
+                    Point3D::new(0.0, 0.0, 0.0),
+                    Point3D::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+            ),
+            Vector3D::new(0.0, 0.0, 4.0),
+        )
+        .unwrap(),
+    );
+    let edge = CurveRef::Nurbs(
+        TopoNurbsCurve3D::new(
+            1,
+            vec![0.0, 0.0, 0.04, 0.06, 0.08, 1.0, 1.0],
+            &[
+                Point3D::new(0.0, 0.0, 0.0),
+                Point3D::new(0.04, 0.0, 0.0),
+                Point3D::new(0.06, 0.0, 1.0),
+                Point3D::new(0.08, 0.0, 0.0),
+                Point3D::new(1.0, 0.0, 0.0),
+            ],
+            None,
+        )
+        .unwrap(),
+    );
+    let range = (0.0, 1.0);
+    assert!(ParameterCurve::exact(&surface, &edge, range, TOLERANCE).is_none());
+    let (curve, deviation) =
+        ParameterCurve::with_deviation(&surface, &edge, range, TOLERANCE).unwrap();
+    assert!(matches!(curve, ParameterCurve::Nurbs(_)));
+    assert!(deviation < TOLERANCE, "deviation {deviation}");
+}

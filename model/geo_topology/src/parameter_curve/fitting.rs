@@ -124,6 +124,26 @@ pub(super) fn line_in_uv<T: Scalar>(
     })
 }
 
+/// 押し出しの面・回転の面の上の直線の候補のずれを測る、母曲線 `curve` の区間 `range` のパラメータ（初めの小区間
+/// の境と、小区間ごとの、当てはめでずれを測る中の点。当てはめと同じ所で測り、直線を当てはめより粗く確かめない
+/// ため）
+pub(super) fn check_parameters<T: Scalar>(curve: &CurveRef<T>, range: (T, T)) -> Vec<T> {
+    let breaks = initial_breaks(curve, range);
+    let offset = 5.0_f64.sqrt() / 6.0;
+    let fractions = [1.0 / 3.0, 0.5 - offset, 0.5, 0.5 + offset, 2.0 / 3.0];
+    let mut parameters = vec![range.0];
+    for pair in breaks.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        parameters.extend(
+            fractions
+                .iter()
+                .map(|&fraction| start + (end - start) * T::from_f64(fraction)),
+        );
+        parameters.push(end);
+    }
+    parameters
+}
+
 /// `mapper` で点を曲面に写して当てはめた、区間 `range` のパラメータ曲線と、ずれの最大（`fit` を見る）
 ///
 /// 初めの点の (u, v) は、`first` があればそれにし、なければ写して求める。

@@ -150,6 +150,8 @@ impl<T: Scalar> ParameterCurve<T> {
     /// 正確な形の候補と、区間を分けた点で測ったずれの最大（候補を作れない・評価できない・ずれが有限の値で
     /// なければ `None`）
     ///
+    /// 押し出しの面・回転の面の上では、当てはめと同じ所（区間を分けた点と NURBS 曲線のノットで分けた小区間ごとの
+    /// 点）でずれを測る。区間を分けた点だけでは、点の間で膨らむ稜線も直線になるため。
     /// 押し出しの面・回転の面の上では、ずれが標準の距離の許容誤差を超える直線は候補にしない。元の曲線と形が同じ
     /// でもパラメータの進み方が違う稜線は、直線にすると点が曲線に沿ってずれ、当てはめた曲線より粗くなるため。点の
     /// (u, v) は、その許容誤差と `tolerance` の小さいほうを目安に詰めて求める。
@@ -159,20 +161,25 @@ impl<T: Scalar> ParameterCurve<T> {
         range: (T, T),
         tolerance: T,
     ) -> Option<(Self, T)> {
-        let (candidate, limit) = match surface {
-            SurfaceRef::Plane(plane) => (Self::on_plane(plane, curve)?, None),
+        let samples = || {
+            (0..=SAMPLE_SEGMENTS)
+                .map(|index| sample(range, index))
+                .collect()
+        };
+        let (candidate, limit, parameters): (_, _, Vec<T>) = match surface {
+            SurfaceRef::Plane(plane) => (Self::on_plane(plane, curve)?, None, samples()),
             SurfaceRef::Nurbs(_) => return None,
             SurfaceRef::Extrusion(_) | SurfaceRef::Revolution(_) => {
                 let limit = geo_contracts::default_distance_tolerance::<T>();
                 (
                     fitting::line_in_uv(surface, curve, range, tolerance.min(limit))?,
                     Some(limit),
+                    fitting::check_parameters(curve, range),
                 )
             }
-            _ => (Self::line_in_uv(surface, curve, range)?, None),
+            _ => (Self::line_in_uv(surface, curve, range)?, None, samples()),
         };
-        let deviation = (0..=SAMPLE_SEGMENTS).try_fold(T::ZERO, |deviation, index| {
-            let t = sample(range, index);
+        let deviation = parameters.into_iter().try_fold(T::ZERO, |deviation, t| {
             let uv = candidate.point_at(t)?;
             let point = surface.point_at_uv(uv.x(), uv.y())?;
             // 有限の値でない距離（評価できない候補）は、候補にしない
