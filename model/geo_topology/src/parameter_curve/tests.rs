@@ -454,6 +454,8 @@ fn a_moved_profile_that_runs_at_another_pace_is_fitted() {
 
 #[test]
 fn a_curve_that_bulges_between_the_samples_is_fitted() {
+    // 突き出した頂点のパラメータ
+    const APEX: f64 = 0.06;
     // x 軸の線分を z の向きに押し出した平らな面の上の、z = 0 の線分に、区間を 8 等分した点の間（t = 0.04〜0.08）
     // で z の向きに突き出す折れ線を足した、次数 1 の NURBS 曲線。8 等分した点はどれも z = 0 の線分の上にある
     let surface = SurfaceRef::Extrusion(
@@ -472,11 +474,11 @@ fn a_curve_that_bulges_between_the_samples_is_fitted() {
     let edge = CurveRef::Nurbs(
         TopoNurbsCurve3D::new(
             1,
-            vec![0.0, 0.0, 0.04, 0.06, 0.08, 1.0, 1.0],
+            vec![0.0, 0.0, 0.04, APEX, 0.08, 1.0, 1.0],
             &[
                 Point3D::new(0.0, 0.0, 0.0),
                 Point3D::new(0.04, 0.0, 0.0),
-                Point3D::new(0.06, 0.0, 1.0),
+                Point3D::new(APEX, 0.0, 1.0),
                 Point3D::new(0.08, 0.0, 0.0),
                 Point3D::new(1.0, 0.0, 0.0),
             ],
@@ -490,4 +492,9 @@ fn a_curve_that_bulges_between_the_samples_is_fitted() {
         ParameterCurve::with_deviation(&surface, &edge, range, TOLERANCE).unwrap();
     assert!(matches!(curve, ParameterCurve::Nurbs(_)));
     assert!(deviation < TOLERANCE, "deviation {deviation}");
+    // 当てはめた曲線は、突き出した頂点を通る
+    let apex = curve.point_at(APEX).unwrap();
+    let on_surface = surface.point_at_uv(apex.x(), apex.y()).unwrap();
+    let distance = on_surface.distance_to(edge.point_at_parameter(APEX));
+    assert!(distance < TOLERANCE, "distance {distance}");
 }
