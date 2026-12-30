@@ -241,6 +241,18 @@ impl FaceRegion {
         })
     }
 
+    /// 範囲の多角形の点の v の最小と最大（点がなければ `None`）
+    pub fn v_range(&self) -> Option<(f64, f64)> {
+        let (low, high) = self
+            .polygons
+            .iter()
+            .flatten()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
+                (low.min(point.uv.y()), high.max(point.uv.y()))
+            });
+        (low <= high).then_some((low, high))
+    }
+
     /// 多角形の辺どうしが交わるか（両端が境界の点の辺のほか、切れ目・極の線と、交わりで分けた辺も含む）
     ///
     /// 交わるかは、[`FaceRegion::crossing_edges`] と同じに決める。
