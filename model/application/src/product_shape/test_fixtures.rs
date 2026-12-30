@@ -383,7 +383,7 @@ pub(crate) fn torus_brep() -> Brep<f64> {
 /// 半分と内側の半分（鞍の形の所だけの面）の 2 つの面に分けたもの
 pub(crate) fn split_torus_brep() -> Brep<f64> {
     use geo_contracts::TorusSurface3DConstructor;
-    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(1.0e-9)).unwrap();
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
     let bottom = circle_edge(&mut brep, [0.0, 0.0, -5.0], 20.0);
     let top = circle_edge(&mut brep, [0.0, 0.0, 5.0], 20.0);
     let torus = || {
@@ -1125,8 +1125,8 @@ pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
     brep
 }
 
-/// 細い面・極を越える球の面・周期のある NURBS 曲面の筒の試験の B-rep の、B-rep の全体の許容誤差（稜線と頂点の
-/// 許容誤差の下限。稜線ごとの許容誤差は、形ごとに別に決める）
+/// 細い面・極を越える球の面・周期のある NURBS 曲面の筒・2 つの面に分けたトーラスの試験の B-rep の、B-rep の全体の
+/// 許容誤差（稜線と頂点の許容誤差の下限。稜線ごとの許容誤差は、形ごとに別に決める）
 const BREP_TOLERANCE: f64 = 1.0e-9;
 
 /// 試験の B-rep: z = 0 の平面の上の、直線の稜線で (0, −1)・(5, −0.25)・(9, 0.003)・(10, 0)・(9, −0.003)・
