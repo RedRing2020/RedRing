@@ -379,6 +379,44 @@ pub(crate) fn torus_brep() -> Brep<f64> {
     brep
 }
 
+/// 試験の B-rep: 中心の円の半径 20・管の半径 5 のトーラスを、管のいちばん上と下の円（z = ±5・半径 20）で、外側の
+/// 半分と内側の半分（鞍の形の所だけの面）の 2 つの面に分けたもの
+pub(crate) fn split_torus_brep() -> Brep<f64> {
+    use geo_contracts::TorusSurface3DConstructor;
+    let mut brep = Brep::new(geo_topology::TopologyToleranceSettings::new(BREP_TOLERANCE)).unwrap();
+    let bottom = circle_edge(&mut brep, [0.0, 0.0, -5.0], 20.0);
+    let top = circle_edge(&mut brep, [0.0, 0.0, 5.0], 20.0);
+    let torus = || {
+        geo_shapes::SurfaceRef::Torus(
+            geo_topology::TopoTorusSurface3D::new_standard(
+                geo_topology::Point3D::new(0.0, 0.0, 0.0),
+                20.0,
+                5.0,
+            )
+            .unwrap(),
+        )
+    };
+    // 外から見て面が左に来る向き（外側の半分は、下の円が z のまわりの反時計回り）
+    let outer = brep
+        .add_face(
+            torus(),
+            true,
+            vec![vec![edge_use(bottom, true)], vec![edge_use(top, false)]],
+        )
+        .unwrap();
+    let inner = brep
+        .add_face(
+            torus(),
+            true,
+            vec![vec![edge_use(top, true)], vec![edge_use(bottom, false)]],
+        )
+        .unwrap();
+    let shell = brep.add_shell(vec![outer, inner]).unwrap();
+    brep.add_solid(vec![shell]).unwrap();
+    assert!(brep.is_shell_closed(shell));
+    brep
+}
+
 /// 試験の B-rep: 40 × 30 × 10 の板に、中心 (20, 15)・半径 5 の穴を z の方向に開けたもの
 pub(crate) fn plate_with_hole_brep() -> Brep<f64> {
     use geo_contracts::CylindricalSurface3DConstructor;
@@ -1087,8 +1125,8 @@ pub(crate) fn lifted_square_brep(height: f64, tolerance: f64) -> Brep<f64> {
     brep
 }
 
-/// 細い面・極を越える球の面・周期のある NURBS 曲面の筒の試験の B-rep の、B-rep の全体の許容誤差（稜線と頂点の
-/// 許容誤差の下限。稜線ごとの許容誤差は、形ごとに別に決める）
+/// 細い面・極を越える球の面・周期のある NURBS 曲面の筒・2 つの面に分けたトーラスの試験の B-rep の、B-rep の全体の
+/// 許容誤差（稜線と頂点の許容誤差の下限。稜線ごとの許容誤差は、形ごとに別に決める）
 const BREP_TOLERANCE: f64 = 1.0e-9;
 
 /// 試験の B-rep: z = 0 の平面の上の、直線の稜線で (0, −1)・(5, −0.25)・(9, 0.003)・(10, 0)・(9, −0.003)・

@@ -33,6 +33,20 @@ use geo_topology::{Brep, BrepEdge, EdgeIndex, FaceIndex, VertexIndex};
 /// 曲線を点に分けるとき・曲面を三角形に分けるときの、隣り合う弦のなす角の上限（度）。許容弦誤差が大きいときに、
 /// 小さな円が多角形に見えすぎないようにする
 const MAX_CHORD_ANGLE_DEGREES: f64 = 20.0;
+/// 鞍の形の所だけのトーラスの面（面の中のどこでもガウス曲率が 0 以下。[`SADDLE_CONVEX_BEND_RATIO`]）で、u・v の
+/// 刻みを決める許容弦誤差の、許容弦誤差に対する倍率（設計書 6.3）
+///
+/// 2 つの向きの曲がりが逆向きの所では、三角形と曲面の離れのいちばん大きい所が三角形の辺の上にあり、格子のマスの
+/// 対角線の離れも、縦と横の辺の離れより大きくならない。同じ側に曲がる所に合わせた格子（対角線の離れが辺の 2 倍
+/// になる）の倍の許容弦誤差で刻んでも、離れは許容弦誤差を超えない
+const SADDLE_CHORD_TOLERANCE_RATIO: f64 = 2.0;
+/// 鞍の形の所だけとみなすトーラスの面で、同じ側に曲がる所（ガウス曲率が正の所）の、u の向きの離れを決める半径の、
+/// 面の中の最大に対する比の上限（設計書 6.3）
+///
+/// [`SADDLE_CHORD_TOLERANCE_RATIO`] 倍の許容弦誤差で刻んだ格子は、同じ側に曲がる所で、マスの対角線の離れが許容弦
+/// 誤差の 0.9 × (1 + 比) 倍ほどになるので、許容弦誤差を超えない 0.1 とする。境界の円が、管のいちばん上や下から
+/// わずかに外側にずれた面（パラメータ曲線の誤差の程度）も、鞍の形の面として扱うため
+const SADDLE_CONVEX_BEND_RATIO: f64 = 0.1;
 /// 1 本の稜線から作る点の数の上限
 const MAX_EDGE_POINTS: usize = 100_000;
 /// 稜線を点に分けるとき、角度の上限で分けない短い所の長さ（隣り合う 2 つの弦の長さの和）の、稜線の許容誤差に対する
@@ -637,13 +651,22 @@ fn prepare_face<'a>(
             loops.push(loop_points);
         }
     }
-    let surface = FaceSurface::new(surface, &loops);
+    let mut surface = FaceSurface::new(surface, &loops);
     // どのループも面積のない面は、三角形を持たない（ループのない面は、閉じた曲面の全体）
     let mut region = if loops.is_empty() && !brep.face(face).loops().is_empty() {
         None
     } else {
         Some(FaceRegion::new(&loops, &surface, settings).map_err(ShellFaceError::Triangulation)?)
     };
+    // トーラスの面は、範囲の v の範囲で刻みを決め直し、刻みが変われば範囲を作り直す（切れ目の点と三角形分割の
+    // 座標は、範囲を作るときの刻みで決まるため）
+    if let Some(built) = &region
+        && surface.fit_torus(built.v_range())
+    {
+        region = Some(
+            FaceRegion::new(&loops, &surface, settings).map_err(ShellFaceError::Triangulation)?,
+        );
+    }
     let has_crossings = region.as_ref().is_some_and(FaceRegion::has_crossings);
     let crossing = match &region {
         Some(region) if has_crossings => region.crossing_edges(),
@@ -965,6 +988,11 @@ struct FaceSurface<'a> {
     poles: (Option<f64>, Option<f64>),
     /// 円錐の面の中の半径の絶対値の最大（頂点の先の、半径が負の側も含む）
     cone_radius: f64,
+    /// トーラスの面の中で、u の向きの弦の、曲面の法線の向きの離れを決める半径の最大（軸からの距離と |cos v| の積。
+    /// 外側の赤道を含む面は R + r）
+    torus_u_radius: f64,
+    /// トーラスの面を、鞍の形の所だけとみなすか（[`torus_bend`]）
+    torus_saddle: bool,
     /// NURBS 曲面・押し出しの面の面の中で測った、u・v の向きの曲がり
     measure: Option<BendMeasure>,
 }
@@ -1163,6 +1191,13 @@ impl<'a> FaceSurface<'a> {
             }
             _ => 0.0,
         };
+        // トーラスの面は、範囲を作った後に決め直す（[`FaceSurface::fit_torus`]）。それまでは 1 周の面と同じにする
+        let (torus_u_radius, torus_saddle) = match surface {
+            SurfaceRef::Torus(torus) => {
+                torus_bend(torus.major_radius(), torus.minor_radius(), None)
+            }
+            _ => (0.0, false),
+        };
         let measure = match surface {
             SurfaceRef::Nurbs(nurbs) if loops.is_empty() => {
                 let ((u_min, u_max), (v_min, v_max)) = nurbs.parameter_domain();
@@ -1211,9 +1246,64 @@ impl<'a> FaceSurface<'a> {
             surface,
             poles,
             cone_radius,
+            torus_u_radius,
+            torus_saddle,
             measure,
         }
     }
+}
+
+impl FaceSurface<'_> {
+    /// トーラスの面の刻みを、切れ目を入れた範囲の v の範囲 `v_range`（`None` は範囲の点がない）で決め直し、刻みが
+    /// 変わったかを返す（トーラスでない面は変えない）
+    ///
+    /// ループの点の v の範囲は、v の周期をまわる帯の面などで、面の側と逆の側を囲むことがあるので、範囲の多角形で
+    /// 決める。
+    fn fit_torus(&mut self, v_range: Option<(f64, f64)>) -> bool {
+        let SurfaceRef::Torus(torus) = self.surface else {
+            return false;
+        };
+        let fitted = torus_bend(torus.major_radius(), torus.minor_radius(), v_range);
+        let changed = fitted != (self.torus_u_radius, self.torus_saddle);
+        (self.torus_u_radius, self.torus_saddle) = fitted;
+        changed
+    }
+}
+
+/// 中心の円の半径 `major`・管の半径 `minor` のトーラスの、v の範囲 `v_range`（面の全体を囲む範囲。`None` は 1 周）
+/// の面の、u の向きの離れを決める半径の最大と、鞍の形の所だけとみなすか（設計書 6.3）
+///
+/// v の所の u の向きの弦は、半径が軸からの距離 `R + r cos v` の円の弦で、曲面の法線の向きの離れは、その円の弓形の
+/// 高さの |cos v| 倍になる。半径の最大は、`c = cos v` の 2 次式 `|R + r c| |c|` の、範囲の両端と頂点
+/// （`c = −R / 2r`）での値の最大。ガウス曲率は `c (R + r c)` と同じ符号で、この値が正の所の半径は `c (R + r c)`
+/// そのもの。`c (R + r c)` は `c` の下に凸の 2 次式なので、範囲の中の最大は両端の値の大きいほうになる。それが、
+/// 半径の最大の [`SADDLE_CONVEX_BEND_RATIO`] 倍以下なら、鞍の形の所だけとみなす。
+fn torus_bend(major: f64, minor: f64, v_range: Option<(f64, f64)>) -> (f64, bool) {
+    let Some((low, high)) = v_range else {
+        return ((major + minor).abs(), false);
+    };
+    let tau = std::f64::consts::TAU;
+    let pi = std::f64::consts::PI;
+    // 範囲の中の cos v の最小と最大（範囲が 2πk か π + 2πk を含めば、-1 か 1）
+    let ends = [low.cos(), high.cos()];
+    let mut c_min = ends[0].min(ends[1]);
+    let mut c_max = ends[0].max(ends[1]);
+    if high - low >= tau || (low / tau).ceil() * tau <= high {
+        c_max = 1.0;
+    }
+    if high - low >= tau || ((low - pi) / tau).ceil() * tau + pi <= high {
+        c_min = -1.0;
+    }
+    let radius = |c: f64| (major + minor * c).abs() * c.abs();
+    let vertex = -major / (2.0 * minor);
+    let mut u_radius = radius(c_min).max(radius(c_max));
+    if minor > 0.0 && (c_min..=c_max).contains(&vertex) {
+        u_radius = u_radius.max(radius(vertex));
+    }
+    let convex = |c: f64| c * (major + minor * c);
+    let saddle =
+        minor > 0.0 && convex(c_min).max(convex(c_max)) <= u_radius * SADDLE_CONVEX_BEND_RATIO;
+    (u_radius, saddle)
 }
 
 impl TriangulationSurface for FaceSurface<'_> {
@@ -1246,10 +1336,15 @@ impl TriangulationSurface for FaceSurface<'_> {
             SurfaceRef::Cylinder(cylinder) => (step(cylinder.radius()), None),
             SurfaceRef::Cone(_) => (step(self.cone_radius), None),
             SurfaceRef::Sphere(sphere) => (step(sphere.radius()), step(sphere.radius())),
-            SurfaceRef::Torus(torus) => (
-                step(torus.major_radius() + torus.minor_radius()),
-                step(torus.minor_radius()),
-            ),
+            SurfaceRef::Torus(torus) => {
+                let tolerance = if self.torus_saddle {
+                    chord_tolerance * SADDLE_CHORD_TOLERANCE_RATIO
+                } else {
+                    chord_tolerance
+                };
+                let step = |radius: f64| Some(chord_angle_step(radius, tolerance, max_angle));
+                (step(self.torus_u_radius), step(torus.minor_radius()))
+            }
         }
     }
 

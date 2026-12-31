@@ -8,7 +8,7 @@ use crate::product_shape::test_fixtures::{
     disk_with_near_hole_brep, extruded_arch_brep, extruded_ellipse_brep,
     holes_near_each_other_brep, periodic_extrusion_tube_brep, periodic_nurbs_tube_brep,
     plate_with_hole_brep, seamed_sphere_brep, sliver_face_brep, sphere_brep,
-    sphere_patch_over_pole_brep, thin_tip_brep, torus_brep,
+    sphere_patch_over_pole_brep, split_torus_brep, thin_tip_brep, torus_brep,
 };
 
 /// 体積を確かめるときに許す、期待する体積に対する差の比
@@ -240,6 +240,73 @@ fn sphere_and_torus_shells_meet_the_machining_tolerance() {
 #[ignore = "許容弦誤差 0.0001 で、トーラスの面が 122 万点ほどになる（確かめも含めて、リリースのビルドで 15 秒ほど）。cargo test --release -- --ignored で確かめる"]
 fn sphere_and_torus_shells_meet_the_finest_machining_tolerance() {
     assert_sphere_and_torus(0.0001);
+}
+
+/// トーラスを外側の半分と、鞍の形の所だけの内側の半分の 2 つの面に分けた B-rep も、閉じていて、三角形の内側でも
+/// 許容弦誤差を守る。内側の半分だけを、内側の赤道の円の半径と、許容弦誤差の [`SADDLE_CHORD_TOLERANCE_RATIO`] 倍で
+/// 刻む（2 つの面のループの点は、どちらも v が π/2〜3π/2 を囲むので、範囲の多角形で決める）
+#[test]
+fn a_torus_split_into_outer_and_saddle_halves_meets_the_machining_tolerance() {
+    const CHORD_TOLERANCE: f64 = 0.001;
+    // 内側の半分の三角形の数の、外側の半分に対する比の上限。刻みの式からの見積もりは
+    // √(15 / 25) × √(1 / 2) ≈ 0.39 で、外側の半分も鞍の形の面とすると 1 ほど、内側の半分を同じ側に曲がる面とすると
+    // 0.77 ほどになる
+    const MAX_INNER_TO_OUTER_TRIANGLES: f64 = 0.5;
+    let mesh = triangulate_brep(&split_torus_brep(), CHORD_TOLERANCE);
+    let triangles = |position: usize| mesh.faces[position].as_ref().unwrap().triangles.len() as f64;
+    let (outer, inner) = (triangles(0), triangles(1));
+    assert!(
+        inner < outer * MAX_INNER_TO_OUTER_TRIANGLES,
+        "{inner} / {outer}"
+    );
+    assert_closed(&mesh, 2.0 * PI * PI * 20.0 * 25.0);
+    assert_within_tolerance(
+        &mesh,
+        |point| ((point.x().hypot(point.y()) - 20.0).hypot(point.z()) - 5.0).abs(),
+        CHORD_TOLERANCE,
+    );
+}
+
+/// トーラスの面の、u の向きの離れを決める半径と、鞍の形の所だけかは、面の v の範囲で決まる
+#[test]
+fn the_torus_bend_follows_the_v_range_of_the_face() {
+    const MAJOR: f64 = 20.0;
+    const MINOR: f64 = 5.0;
+    const SPINDLE_MAJOR: f64 = 2.0;
+    // 1 周と、外側の赤道を含む面は、軸からいちばん遠い円の半径
+    assert_eq!(torus_bend(MAJOR, MINOR, None), (MAJOR + MINOR, false));
+    assert_eq!(
+        torus_bend(MAJOR, MINOR, Some((-FRAC_PI_2, FRAC_PI_2))),
+        (MAJOR + MINOR, false)
+    );
+    // 内側の半分（周期の分ずらした範囲も同じ）は、内側の赤道の円の半径で、鞍の形の所だけ
+    for shift in [0.0, TAU, -TAU] {
+        let (radius, saddle) =
+            torus_bend(MAJOR, MINOR, Some((FRAC_PI_2 + shift, 1.5 * PI + shift)));
+        assert!(
+            (radius - (MAJOR - MINOR)).abs() <= f64::EPSILON * MAJOR,
+            "{radius}"
+        );
+        assert!(saddle);
+    }
+    // 管のいちばん上の 4 分の 1（v が 0〜π/2）は外側の赤道を含む。π/2〜π は鞍の形の所だけ
+    assert!(!torus_bend(MAJOR, MINOR, Some((0.0, FRAC_PI_2))).1);
+    assert!(torus_bend(MAJOR, MINOR, Some((FRAC_PI_2, PI))).1);
+    // 境界の円が管のいちばん上からわずかに外側にずれた面も、鞍の形の所だけとみなす
+    const SLIGHT_SHIFT: f64 = 1.0e-6;
+    assert!(torus_bend(MAJOR, MINOR, Some((FRAC_PI_2 - SLIGHT_SHIFT, PI))).1);
+    // 中心の円の半径が管の半径より小さいトーラスでは、|R + r c| |c| の最大が範囲の内側（c = −R / 2r）にありうる。
+    // 管が軸と交わる所（c = −R / r）までの範囲は鞍の形の所だけで、軸を越えた先は同じ側に曲がる
+    let axis_crossing = (-SPINDLE_MAJOR / MINOR).acos();
+    let (radius, saddle) = torus_bend(SPINDLE_MAJOR, MINOR, Some((FRAC_PI_2, axis_crossing)));
+    let vertex = -SPINDLE_MAJOR / (2.0 * MINOR);
+    let expected = (SPINDLE_MAJOR + MINOR * vertex).abs() * vertex.abs();
+    assert!(
+        (radius - expected).abs() <= f64::EPSILON * MINOR,
+        "{radius}"
+    );
+    assert!(saddle);
+    assert!(!torus_bend(SPINDLE_MAJOR, MINOR, Some((FRAC_PI_2, PI))).1);
 }
 
 /// 試験の B-rep の NURBS 曲面の山 (10 u, 10 v, 9 h u (1 − u) v (1 − v)) への、点 `point` からの最短距離（底の平面
