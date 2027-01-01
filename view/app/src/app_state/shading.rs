@@ -237,8 +237,8 @@ impl AppState {
 
     /// 別のスレッドで作っていたシェーディングの三角形を作り終えていれば、シェーディングを出して描き直す。面の表示の
     /// 許容誤差を変えて作っていたなら、前の値の三角形を放して差し替える（取り消したときは、前の表示のままにし、変えた
-    /// 面の表示の許容誤差の設定を前の値に戻す。形状を読み込んでいる間は受け取らず、読み込んだ形状を加えた後に作り
-    /// 直した三角形を待つ）
+    /// 面の表示の許容誤差の設定を前の値に戻す。作っている間に別の値を適用していたら、作った三角形は使わない。形状を
+    /// 読み込んでいる間は受け取らず、読み込んだ形状を加えた後に作り直した三角形を待つ）
     pub(super) fn finish_shading_preparation(&mut self) {
         if self.shape_import.is_some() {
             return;
@@ -260,6 +260,19 @@ impl AppState {
             self.release_cancelled_shading_meshes(running.chord_tolerance);
             self.restore_graphics_settings_before_apply();
             tracing::info!(elapsed_ms, "shading preparation cancelled");
+            return;
+        }
+        let shown = self.document.display_settings().chord_tolerance;
+        if running.chord_tolerance != shown
+            && running.chord_tolerance != self.app_settings.product_shape_display().chord_tolerance
+        {
+            // 作っている間に別の値を適用したので、古い値の三角形は使わない。新しい値で作り直す間は、取り消したときに
+            // 戻す値を残す
+            self.release_cancelled_shading_meshes(running.chord_tolerance);
+            if !self.face_chord_tolerance_pending() {
+                self.graphics_before_apply = None;
+            }
+            tracing::info!(elapsed_ms, "shading preparation superseded");
             return;
         }
         self.graphics_before_apply = None;
@@ -305,7 +318,7 @@ impl AppState {
         // 戻した稜線の表示の許容誤差とツールパスの曲線の細かさで、線を描き直す
         self.apply_display_tolerances();
         if curve_changed {
-            self.refresh_operation_toolpath_lines();
+            self.redraw_cutting_animation();
         }
     }
 

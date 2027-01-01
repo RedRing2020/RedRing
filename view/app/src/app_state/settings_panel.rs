@@ -118,7 +118,7 @@ impl AppState {
         self.toolpath_visualization_settings.curve_discretization = settings.curve;
         self.apply_display_tolerances();
         if settings.curve != before.curve {
-            self.refresh_operation_toolpath_lines();
+            self.redraw_cutting_animation();
         }
         let rebuild_deferred = self.app_settings.product_shape_display().shading
             && self.face_chord_tolerance_pending();
