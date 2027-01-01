@@ -117,6 +117,9 @@ impl AppState {
         self.save_app_settings();
         self.toolpath_visualization_settings.curve_discretization = settings.curve;
         self.apply_display_tolerances();
+        if settings.curve != before.curve {
+            self.refresh_operation_toolpath_lines();
+        }
         let rebuild_deferred = self.app_settings.product_shape_display().shading
             && self.face_chord_tolerance_pending();
         if self.face_chord_tolerance_preparing() || rebuild_deferred {

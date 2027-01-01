@@ -187,21 +187,21 @@ impl AppState {
     /// シェーディングを出している間に、設定の面の表示の許容誤差の三角形を、別のスレッドで作り始める（作り終えるまで、
     /// 前の三角形のまま表示する。別の値で作っていれば、それを取り消して作り直す）
     pub(super) fn start_face_chord_tolerance_preparation(&mut self) {
-        if !self.app_settings.product_shape_display().shading
-            || !self.face_chord_tolerance_pending()
-        {
+        if !self.app_settings.product_shape_display().shading {
             return;
         }
-        if let Some(running) = self.shading_preparation.take() {
+        let target = self.app_settings.product_shape_display().chord_tolerance;
+        if let Some(running) = self
+            .shading_preparation
+            .take_if(|running| running.chord_tolerance != target)
+        {
             running.preparation.request_cancel();
             self.release_cancelled_shading_meshes(running.chord_tolerance);
         }
-        let target = self.app_settings.product_shape_display().chord_tolerance;
-        if target == self.document.display_settings().chord_tolerance {
-            // 前の値に戻したので、作っていた三角形を取り消すだけにする
-            return;
+        // 前の値に戻したなら、作っていた三角形を取り消すだけにする
+        if self.face_chord_tolerance_pending() {
+            self.start_shading_preparation(target);
         }
-        self.start_shading_preparation(target);
     }
 
     /// 表示中のシェルが変わる前に呼ぶ。シェーディングを消してあれば、文書に、新しく表示するシェルの三角形を作らない
@@ -291,6 +291,9 @@ impl AppState {
             return;
         }
         display.chord_tolerance = shown;
+        let curve_changed = before.is_some_and(|before| {
+            before.curve != self.app_settings.toolpath_curve_discretization()
+        });
         if let Some(before) = before {
             display.edge_chord_tolerance = before.edge_chord_tolerance;
             self.app_settings
@@ -299,8 +302,11 @@ impl AppState {
         }
         self.app_settings.set_product_shape_display(display);
         self.save_app_settings();
-        // 戻した稜線の表示の許容誤差で、稜線を描き直す
+        // 戻した稜線の表示の許容誤差とツールパスの曲線の細かさで、線を描き直す
         self.apply_display_tolerances();
+        if curve_changed {
+            self.refresh_operation_toolpath_lines();
+        }
     }
 
     /// 画面の下の行に出す、シェーディングの三角形を作る進み具合（作っていなければ `None`。面の表示の許容誤差を変えて
