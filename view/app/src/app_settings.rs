@@ -1,4 +1,4 @@
-//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧・STEP の読み込みでのモデルの許容誤差の決め方・製品形状の面と稜線の表示の許容誤差・シェーディングと線の表示）を、利用者ごとのフォルダの JSON のファイルに保存する。
+//! アプリの設定（表示の言語・使うツールライブラリのファイルの一覧・STEP の読み込みでのモデルの許容誤差の決め方・製品形状の面と稜線の表示の許容誤差・シェーディングと線の表示・ツールパスの曲線の表示の細かさ）を、利用者ごとのフォルダの JSON のファイルに保存する。
 //!
 //! 置き場所は、Windows では `%APPDATA%\RedRing\settings.json`、ほかの OS では `$XDG_CONFIG_HOME/RedRing/settings.json`
 //! （ない場合は `~/.config/RedRing/settings.json`）。知らない項目は、書くときにそのまま残す（後の版の設定を消さない）。
@@ -6,12 +6,14 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use render::mesh_list::LinePattern;
 use viewmodel::message_catalog::UiLocale;
 use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
 use viewmodel::step_reading::StepToleranceMatching;
+use viewmodel::toolpath_converter::DisplayCurveDiscretizationSettings;
 
 /// 設定のフォルダの名前
 const SETTINGS_DIR_NAME: &str = "RedRing";
@@ -19,6 +21,20 @@ const SETTINGS_DIR_NAME: &str = "RedRing";
 const SETTINGS_FILE_NAME: &str = "settings.json";
 /// 読む設定のファイルの大きさの上限（細工した大きなファイルでメモリを使い切らない）
 const MAX_SETTINGS_FILE_BYTES: u64 = 64 * 1024;
+
+/// 製品形状の面の表示の許容誤差の範囲（mm）。下限は、面の三角形が増えすぎてメモリを使い切らない値（サンプルデータで
+/// 0.005 mm の三角形は 0.05 mm の約 4.3 倍）
+pub(crate) const FACE_DISPLAY_TOLERANCE_RANGE_MM: RangeInclusive<f64> = 0.005..=1.0;
+/// 製品形状の稜線の表示の許容誤差の範囲（mm）
+pub(crate) const EDGE_DISPLAY_TOLERANCE_RANGE_MM: RangeInclusive<f64> = 0.001..=1.0;
+/// ツールパスの曲線の表示の弦誤差の範囲（mm）
+pub(crate) const TOOLPATH_CHORD_TOLERANCE_RANGE_MM: RangeInclusive<f64> = 0.01..=1.0;
+/// ツールパスの曲線の表示の、1 つの線分の角の上限の範囲（度）
+pub(crate) const TOOLPATH_MAX_ANGLE_RANGE_DEG: RangeInclusive<f64> = 3.0..=90.0;
+/// ツールパスの曲線の表示の、最小の分割数の範囲
+pub(crate) const TOOLPATH_MIN_DIVISIONS_RANGE: RangeInclusive<usize> = 4..=64;
+/// ツールパスの曲線の表示の、最大の分割数の上限（下限は最小の分割数）
+pub(crate) const TOOLPATH_MAX_DIVISIONS_LIMIT: usize = 256;
 
 /// 保存する設定
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -54,6 +70,18 @@ pub(crate) struct AppSettings {
     /// 面上線の線の種類（`solid`・`dashed`・`dash_dot`）
     #[serde(skip_serializing_if = "Option::is_none")]
     face_line_pattern: Option<String>,
+    /// ツールパスの曲線の表示の弦誤差（mm）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toolpath_chord_tolerance: Option<f64>,
+    /// ツールパスの曲線の表示の、1 つの線分の角の上限（ラジアン）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toolpath_max_angle: Option<f64>,
+    /// ツールパスの曲線の表示の、最小の分割数
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toolpath_min_divisions: Option<usize>,
+    /// ツールパスの曲線の表示の、最大の分割数
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toolpath_max_divisions: Option<usize>,
     /// この版の知らない項目（書くときにそのまま残す）
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -103,17 +131,25 @@ impl AppSettings {
 }
 
 impl AppSettings {
-    /// 製品形状の表示の設定（ない・正の有限の値でない許容誤差は、既定の値）
+    /// 製品形状の表示の設定（ない・正の有限の値でない許容誤差は既定の値にし、範囲の外の許容誤差は範囲の端にする）
     pub(crate) fn product_shape_display(&self) -> ProductShapeDisplaySettings {
         let default = ProductShapeDisplaySettings::default();
-        let valid = |value: Option<f64>, default: f64| {
+        let valid = |value: Option<f64>, default: f64, range: RangeInclusive<f64>| {
             value
                 .filter(|value| value.is_finite() && *value > 0.0)
-                .unwrap_or(default)
+                .map_or(default, |value| value.clamp(*range.start(), *range.end()))
         };
         ProductShapeDisplaySettings {
-            chord_tolerance: valid(self.face_display_tolerance, default.chord_tolerance),
-            edge_chord_tolerance: valid(self.edge_display_tolerance, default.edge_chord_tolerance),
+            chord_tolerance: valid(
+                self.face_display_tolerance,
+                default.chord_tolerance,
+                FACE_DISPLAY_TOLERANCE_RANGE_MM,
+            ),
+            edge_chord_tolerance: valid(
+                self.edge_display_tolerance,
+                default.edge_chord_tolerance,
+                EDGE_DISPLAY_TOLERANCE_RANGE_MM,
+            ),
             shading: self.shading.unwrap_or(default.shading),
         }
     }
@@ -123,6 +159,52 @@ impl AppSettings {
     pub(crate) fn set_product_shape_display(&mut self, display: ProductShapeDisplaySettings) {
         self.face_display_tolerance = Some(display.chord_tolerance);
         self.edge_display_tolerance = Some(display.edge_chord_tolerance);
+    }
+
+    /// ツールパスの曲線の表示の細かさ（ない・有限の値でない値は既定の値にし、範囲の外の値は範囲の端にする。最大の
+    /// 分割数は、最小の分割数より少なくしない）
+    pub(crate) fn toolpath_curve_discretization(&self) -> DisplayCurveDiscretizationSettings {
+        let default = DisplayCurveDiscretizationSettings::default();
+        let real = |value: Option<f64>, default: f64, range: RangeInclusive<f64>| {
+            value
+                .filter(|value| value.is_finite())
+                .map_or(default, |value| value.clamp(*range.start(), *range.end()))
+        };
+        let min_divisions = self
+            .toolpath_min_divisions
+            .unwrap_or(default.min_divisions)
+            .clamp(
+                *TOOLPATH_MIN_DIVISIONS_RANGE.start(),
+                *TOOLPATH_MIN_DIVISIONS_RANGE.end(),
+            );
+        DisplayCurveDiscretizationSettings {
+            chord_tolerance_mm: real(
+                self.toolpath_chord_tolerance,
+                default.chord_tolerance_mm,
+                TOOLPATH_CHORD_TOLERANCE_RANGE_MM,
+            ),
+            max_angle_step_rad: real(
+                self.toolpath_max_angle,
+                default.max_angle_step_rad,
+                TOOLPATH_MAX_ANGLE_RANGE_DEG.start().to_radians()
+                    ..=TOOLPATH_MAX_ANGLE_RANGE_DEG.end().to_radians(),
+            ),
+            min_divisions,
+            max_divisions: self
+                .toolpath_max_divisions
+                .unwrap_or(default.max_divisions)
+                .clamp(min_divisions, TOOLPATH_MAX_DIVISIONS_LIMIT),
+        }
+    }
+
+    pub(crate) fn set_toolpath_curve_discretization(
+        &mut self,
+        curve: DisplayCurveDiscretizationSettings,
+    ) {
+        self.toolpath_chord_tolerance = Some(curve.chord_tolerance_mm);
+        self.toolpath_max_angle = Some(curve.max_angle_step_rad);
+        self.toolpath_min_divisions = Some(curve.min_divisions);
+        self.toolpath_max_divisions = Some(curve.max_divisions);
     }
 
     /// 製品形状のシェーディングを出すかを `shading` にする
@@ -343,6 +425,70 @@ mod tests {
                 .unwrap();
         assert_eq!(invalid.product_shape_display(), default);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn display_tolerances_out_of_the_range_are_read_as_the_nearest_end() {
+        let settings: AppSettings = serde_json::from_str(&format!(
+            r#"{{"face_display_tolerance":{},"edge_display_tolerance":{}}}"#,
+            FACE_DISPLAY_TOLERANCE_RANGE_MM.start() / 2.0,
+            EDGE_DISPLAY_TOLERANCE_RANGE_MM.end() * 2.0,
+        ))
+        .unwrap();
+        let display = settings.product_shape_display();
+        assert_eq!(
+            display.chord_tolerance,
+            *FACE_DISPLAY_TOLERANCE_RANGE_MM.start()
+        );
+        assert_eq!(
+            display.edge_chord_tolerance,
+            *EDGE_DISPLAY_TOLERANCE_RANGE_MM.end()
+        );
+    }
+
+    #[test]
+    fn the_saved_toolpath_curve_discretization_is_read_back_exactly() {
+        let path = temp_settings_path("toolpath_curve");
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.toolpath_curve_discretization(),
+            DisplayCurveDiscretizationSettings::default()
+        );
+        // 角を度に換算せずに残し、段階の値と同じ値に読み戻す
+        let fine = DisplayCurveDiscretizationSettings::fine_preset();
+        settings.set_toolpath_curve_discretization(fine);
+        save_settings(&path, &settings).unwrap();
+        assert_eq!(
+            load_settings(&path)
+                .unwrap()
+                .toolpath_curve_discretization(),
+            fine
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn toolpath_curve_values_out_of_the_range_are_read_as_the_nearest_end() {
+        let settings: AppSettings = serde_json::from_str(&format!(
+            r#"{{"toolpath_chord_tolerance":{},"toolpath_max_angle":{},"toolpath_min_divisions":{},"toolpath_max_divisions":{}}}"#,
+            TOOLPATH_CHORD_TOLERANCE_RANGE_MM.end() * 2.0,
+            TOOLPATH_MAX_ANGLE_RANGE_DEG.start().to_radians() / 2.0,
+            TOOLPATH_MIN_DIVISIONS_RANGE.end() * 2,
+            TOOLPATH_MIN_DIVISIONS_RANGE.start(),
+        ))
+        .unwrap();
+        let curve = settings.toolpath_curve_discretization();
+        assert_eq!(
+            curve.chord_tolerance_mm,
+            *TOOLPATH_CHORD_TOLERANCE_RANGE_MM.end()
+        );
+        assert_eq!(
+            curve.max_angle_step_rad,
+            TOOLPATH_MAX_ANGLE_RANGE_DEG.start().to_radians()
+        );
+        assert_eq!(curve.min_divisions, *TOOLPATH_MIN_DIVISIONS_RANGE.end());
+        // 最大の分割数は、最小の分割数より少なくしない
+        assert_eq!(curve.max_divisions, curve.min_divisions);
     }
 
     #[test]

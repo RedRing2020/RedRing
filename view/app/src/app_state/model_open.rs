@@ -106,8 +106,8 @@ impl AppState {
                 }
             }
         }
-        // 開く間に変えた稜線の表示の許容誤差を、取り消した・開けなかったときも反映する
-        self.apply_edge_chord_tolerance();
+        // 開く間に変えた面と稜線の表示の許容誤差を、取り消した・開けなかったときも反映する
+        self.apply_display_tolerances();
     }
 
     /// モデルファイルの読み込みの結果 `outcome` を受け取り、読めたら表示用の三角形を作り始める

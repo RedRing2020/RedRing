@@ -6,6 +6,7 @@ const SETTINGS_PANEL_TEMPLATE_JA: &[(&str, &str)] = &[
     ("settings.window.title", "設定"),
     ("settings.intro", "カテゴリごとに設定を確認・調整します。"),
     ("settings.tab.display", "表示"),
+    ("settings.tab.graphics", "グラフィックス"),
     ("settings.tab.tool", "工具"),
     ("settings.tab.file", "ファイル"),
     ("settings.tab.debug", "デバッグ"),
@@ -61,10 +62,6 @@ const SETTINGS_PANEL_TEMPLATE_JA: &[(&str, &str)] = &[
         "取り込むたびに、ツールパスの全長の 1/100 に戻します。1 コマより短い場合は 1 コマ移ります。",
     ),
     ("settings.header.product_shape_display", "製品形状の表示"),
-    (
-        "settings.product_shape_display.intro",
-        "面の表示の許容誤差は、次にモデルを開く・新しく作るときから使います。稜線の表示の許容誤差は、変えるとすぐに描き直します。",
-    ),
     (
         "settings.product_shape_display.face",
         "面の表示の許容誤差（面と三角形の離れ）",
@@ -137,28 +134,40 @@ const SETTINGS_PANEL_TEMPLATE_JA: &[(&str, &str)] = &[
     ("settings.tool.ball_latitudes", "ball 半球緯線分割"),
     ("settings.tool.ball_meridians", "ball 半球経線本数"),
     (
-        "settings.header.toolpath_discretization",
-        "ToolPath 離散化設定",
+        "settings.graphics.intro",
+        "表示の細かさを、この PC の性能に合わせて選びます。CAM の計算には使いません。",
     ),
-    ("settings.toolpath.display_only", "表示ワイヤーフレーム専用"),
-    ("settings.toolpath.preset", "プリセット"),
-    ("settings.toolpath.preset.performance", "軽量"),
-    ("settings.toolpath.preset.balanced", "標準"),
-    ("settings.toolpath.preset.fine", "精細"),
+    ("settings.header.graphics_preset", "全体の段階"),
+    ("settings.graphics_preset.performance", "パフォーマンス"),
+    ("settings.graphics_preset.standard", "標準"),
+    ("settings.graphics_preset.quality", "品質"),
+    ("settings.graphics_preset.custom", "カスタム"),
     (
-        "settings.toolpath.current_values",
-        "現在値: 弦誤差 {chord_tolerance_mm} mm / 最大角度 {max_angle_deg} 度 / 分割 {min_divisions}..{max_divisions}",
+        "settings.graphics_preset.intro",
+        "段階を選ぶと、製品形状の面と稜線の細かさと、ツールパスの曲線の細かさの値が、下の欄に入ります。欄の値を個別に変えると、カスタムになります。「適用」を押すと、値を効かせます（面の値を変えたときは、開いているモデルの面の三角形を作り直し、作り終えるまで前の表示のままです）。",
     ),
-    ("settings.toolpath.chord_tolerance", "弦誤差(mm)"),
-    ("settings.toolpath.max_angle_deg", "最大角度(度)"),
-    ("settings.toolpath.min_divisions", "最小分割数"),
-    ("settings.toolpath.max_divisions", "最大分割数"),
+    (
+        "settings.toolpath.chord_tolerance",
+        "ツールパスの曲線の弦誤差",
+    ),
+    ("settings.toolpath.max_angle", "ツールパスの曲線の最大角度"),
+    (
+        "settings.toolpath.divisions",
+        "ツールパスの曲線の分割数（最小〜最大）",
+    ),
+    ("settings.graphics.apply", "適用"),
+    ("settings.graphics.revert", "元に戻す"),
+    (
+        "settings.graphics.unapplied",
+        "適用していない変更があります",
+    ),
 ];
 
 const SETTINGS_PANEL_TEMPLATE_EN: &[(&str, &str)] = &[
     ("settings.window.title", "Settings"),
     ("settings.intro", "Review and adjust settings by category."),
     ("settings.tab.display", "Display"),
+    ("settings.tab.graphics", "Graphics"),
     ("settings.tab.tool", "Tool"),
     ("settings.tab.file", "File"),
     ("settings.tab.debug", "Debug"),
@@ -216,10 +225,6 @@ const SETTINGS_PANEL_TEMPLATE_EN: &[(&str, &str)] = &[
     (
         "settings.header.product_shape_display",
         "Product Shape Display",
-    ),
-    (
-        "settings.product_shape_display.intro",
-        "The face display tolerance is used from the next time a model is opened or created. Changing the edge display tolerance redraws the shape.",
     ),
     (
         "settings.product_shape_display.face",
@@ -308,25 +313,33 @@ const SETTINGS_PANEL_TEMPLATE_EN: &[(&str, &str)] = &[
         "ball hemisphere meridian count",
     ),
     (
-        "settings.header.toolpath_discretization",
-        "ToolPath Discretization",
+        "settings.graphics.intro",
+        "Choose how finely shapes are drawn to suit this PC. These settings are not used in CAM calculations.",
+    ),
+    ("settings.header.graphics_preset", "Overall Level"),
+    ("settings.graphics_preset.performance", "Performance"),
+    ("settings.graphics_preset.standard", "Standard"),
+    ("settings.graphics_preset.quality", "Quality"),
+    ("settings.graphics_preset.custom", "Custom"),
+    (
+        "settings.graphics_preset.intro",
+        "Choosing a level puts its values for the fineness of product shape faces and edges and of toolpath curves into the fields below. Changing a field makes it Custom. Apply puts the values into effect (when the face value changes, the face triangles of the open model are rebuilt, and the current display stays until they are ready).",
     ),
     (
-        "settings.toolpath.display_only",
-        "For display wireframe only",
+        "settings.toolpath.chord_tolerance",
+        "Toolpath curve chord tolerance",
     ),
-    ("settings.toolpath.preset", "Preset"),
-    ("settings.toolpath.preset.performance", "Light"),
-    ("settings.toolpath.preset.balanced", "Balanced"),
-    ("settings.toolpath.preset.fine", "Fine"),
+    ("settings.toolpath.max_angle", "Toolpath curve max angle"),
     (
-        "settings.toolpath.current_values",
-        "Current: chord {chord_tolerance_mm} mm / max angle {max_angle_deg} deg / divisions {min_divisions}..{max_divisions}",
+        "settings.toolpath.divisions",
+        "Toolpath curve divisions (min to max)",
     ),
-    ("settings.toolpath.chord_tolerance", "Chord tolerance (mm)"),
-    ("settings.toolpath.max_angle_deg", "Max angle (deg)"),
-    ("settings.toolpath.min_divisions", "Min divisions"),
-    ("settings.toolpath.max_divisions", "Max divisions"),
+    ("settings.graphics.apply", "Apply"),
+    ("settings.graphics.revert", "Revert"),
+    (
+        "settings.graphics.unapplied",
+        "There are changes not applied yet",
+    ),
 ];
 
 pub const SETTINGS_PANEL_MESSAGE_CATALOG: TableMessageCatalog = TableMessageCatalog::new(

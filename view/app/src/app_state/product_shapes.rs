@@ -71,19 +71,21 @@ fn position_range(positions: impl Iterator<Item = [f32; 3]>) -> Option<[[f32; 3]
 }
 
 impl AppState {
-    /// 今の製品形状の表示の稜線の線が、設定の稜線の表示の許容誤差で作ったものでなければ、描き直す（切削
-    /// アニメーションを出している間と、モデルを開く・新しく読み込む間は描き直さず、製品形状を出すとき・その処理を
-    /// 終えたときに反映する。カメラは動かさない）
-    pub(super) fn apply_edge_chord_tolerance(&mut self) {
-        let edge_chord_tolerance = self
-            .app_settings
-            .product_shape_display()
-            .edge_chord_tolerance;
-        if self.drawn_edge_chord_tolerance != edge_chord_tolerance
-            && self.cutting_animation.is_none()
-            && self.product_tree_editable()
-        {
+    /// 今の製品形状の表示を、設定の面と稜線の表示の許容誤差に合わせる。稜線の線が設定の値で作ったものでないか、
+    /// シェーディングを消してある間に面の値を変えたなら、描き直す。シェーディングを出している間に面の値を変えたなら、
+    /// 新しい値の三角形を別のスレッドで作り始める（切削アニメーションを出している間と、モデルを開く・新しく読み込む
+    /// 間は合わせず、製品形状を出すとき・その処理を終えたときに合わせる。カメラは動かさない）
+    pub(super) fn apply_display_tolerances(&mut self) {
+        if self.cutting_animation.is_some() || !self.product_tree_editable() {
+            return;
+        }
+        let display = self.app_settings.product_shape_display();
+        let edge_changed = self.drawn_edge_chord_tolerance != display.edge_chord_tolerance;
+        let face_changed_without_shading = !display.shading && self.face_chord_tolerance_pending();
+        if edge_changed || face_changed_without_shading {
             self.rebuild_product_shape_stage();
+        } else {
+            self.start_face_chord_tolerance_preparation();
         }
     }
 
@@ -217,7 +219,12 @@ impl AppState {
         self.imported_conditions = None;
         self.imported_operation = None;
         self.debug_snapshot.clear();
-        // 稜線の線は、設定の最新の許容誤差で作る（面の許容誤差は、作ってある三角形の値のままにする）
+        let editable = self.product_tree_editable();
+        if editable {
+            self.apply_face_chord_tolerance_without_shading();
+        }
+        // 稜線の線は、設定の最新の許容誤差で作る（シェーディングを出している間は、面の許容誤差は、作ってある三角形の
+        // 値のままにし、設定の値の三角形は描いた後に別のスレッドで作る）
         let mut display = self.document.display_settings();
         display.edge_chord_tolerance = self
             .app_settings
@@ -251,6 +258,9 @@ impl AppState {
         self.renderer.set_stage(mesh_stage);
         self.refresh_operation_toolpath_lines();
         self.update_camera_uniforms();
+        if editable {
+            self.start_face_chord_tolerance_preparation();
+        }
     }
 }
 

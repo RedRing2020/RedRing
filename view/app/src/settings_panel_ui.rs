@@ -1,4 +1,8 @@
-use crate::app_settings::{PartLineDisplay, ShadingOff};
+use crate::app_settings::{
+    EDGE_DISPLAY_TOLERANCE_RANGE_MM, FACE_DISPLAY_TOLERANCE_RANGE_MM, PartLineDisplay, ShadingOff,
+    TOOLPATH_CHORD_TOLERANCE_RANGE_MM, TOOLPATH_MAX_ANGLE_RANGE_DEG, TOOLPATH_MAX_DIVISIONS_LIMIT,
+    TOOLPATH_MIN_DIVISIONS_RANGE,
+};
 use crate::app_state::SnapshotShadedColorSettings;
 use crate::settings_panel_messages::{
     resolve_settings_panel_text, resolve_settings_panel_text_with_args,
@@ -22,6 +26,7 @@ use viewmodel_graphics::CameraControlSensitivity;
 pub enum SettingsPanelTab {
     #[default]
     Display,
+    Graphics,
     Tool,
     File,
     Debug,
@@ -86,64 +91,102 @@ pub struct SettingsPanelUiState {
     pub debug_scene_requested: Option<DebugSceneAction>,
     /// デバッグ用の表示の間か（「通常の表示に戻す」を押せる）
     pub debug_view_shown: bool,
-    /// 製品形状の面と稜線の表示の許容誤差
-    pub product_shape_display: ProductShapeDisplaySettings,
-    /// 製品形状の表示の許容誤差を変え終えたか（つまみを放した・入力を終えた）
-    pub product_shape_display_committed: bool,
+    /// 効いているグラフィックスの値
+    pub(crate) graphics_applied: GraphicsSettings,
+    /// グラフィックスのタブの欄の値（「適用」を押すまで効かせない）
+    pub(crate) graphics_draft: GraphicsSettings,
+    /// グラフィックスのタブの「適用」が押されたか
+    pub graphics_apply_requested: bool,
     /// 製品形状の線の表示と、シェーディングの消し方
     pub(crate) part_line_display: PartLineDisplay,
 }
 
-/// 設定の画面で選べる、製品形状の表示の許容誤差の最小（mm）
-const MIN_DISPLAY_TOLERANCE_MM: f64 = 0.001;
-/// 設定の画面で選べる、製品形状の表示の許容誤差の最大（mm）
-const MAX_DISPLAY_TOLERANCE_MM: f64 = 1.0;
+/// 製品形状の表示の許容誤差を、つまみで動かすときの 1 画素あたりの量と、入力の小数の桁数（mm）
+const DISPLAY_TOLERANCE_DRAG_SPEED_MM: f64 = 0.001;
+const DISPLAY_TOLERANCE_DECIMALS: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CurveDiscretizationPreset {
-    Performance,
-    Balanced,
-    Fine,
+/// ツールパスの曲線の最大角度を、つまみで動かすときの 1 画素あたりの量（度）と、入力の小数の桁数
+const TOOLPATH_MAX_ANGLE_DRAG_SPEED_DEG: f64 = 0.1;
+const TOOLPATH_MAX_ANGLE_DECIMALS: usize = 1;
+
+/// グラフィックスのタブの値（製品形状の面と稜線の表示の許容誤差（mm）と、ツールパスの曲線の細かさ）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GraphicsSettings {
+    pub(crate) face_chord_tolerance: f64,
+    pub(crate) edge_chord_tolerance: f64,
+    pub(crate) curve: DisplayCurveDiscretizationSettings,
 }
 
-fn apply_curve_discretization_preset(
-    settings: &mut ToolPathVisualizationSettings,
-    preset: CurveDiscretizationPreset,
-) {
-    settings.curve_discretization = match preset {
-        CurveDiscretizationPreset::Performance => {
-            DisplayCurveDiscretizationSettings::performance_preset()
+/// グラフィックスの全体の段階（製品形状の面と稜線の表示の許容誤差と、ツールパスの曲線の細かさの組）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GraphicsPreset {
+    Performance,
+    Standard,
+    Quality,
+}
+
+impl GraphicsPreset {
+    const ALL: [Self; 3] = [Self::Performance, Self::Standard, Self::Quality];
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Performance => "settings.graphics_preset.performance",
+            Self::Standard => "settings.graphics_preset.standard",
+            Self::Quality => "settings.graphics_preset.quality",
         }
-        CurveDiscretizationPreset::Balanced => {
-            DisplayCurveDiscretizationSettings::balanced_preset()
+    }
+
+    /// 面と稜線の表示の許容誤差（mm）
+    fn tolerances(self) -> (f64, f64) {
+        match self {
+            Self::Performance => (0.1, 0.02),
+            Self::Standard => {
+                let default = ProductShapeDisplaySettings::default();
+                (default.chord_tolerance, default.edge_chord_tolerance)
+            }
+            Self::Quality => (0.01, 0.005),
         }
-        CurveDiscretizationPreset::Fine => DisplayCurveDiscretizationSettings::fine_preset(),
-    };
+    }
+
+    fn curve_discretization(self) -> DisplayCurveDiscretizationSettings {
+        match self {
+            Self::Performance => DisplayCurveDiscretizationSettings::performance_preset(),
+            Self::Standard => DisplayCurveDiscretizationSettings::balanced_preset(),
+            Self::Quality => DisplayCurveDiscretizationSettings::fine_preset(),
+        }
+    }
+
+    /// この段階の値
+    fn settings(self) -> GraphicsSettings {
+        let (face_chord_tolerance, edge_chord_tolerance) = self.tolerances();
+        GraphicsSettings {
+            face_chord_tolerance,
+            edge_chord_tolerance,
+            curve: self.curve_discretization(),
+        }
+    }
+
+    /// 値 `settings` がすべて合う段階（どれにも合わなければ、カスタムとして `None`）
+    fn matching(settings: &GraphicsSettings) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|preset| preset.settings() == *settings)
+    }
 }
 
 fn set_curve_discretization_max_angle_deg(
-    settings: &mut ToolPathVisualizationSettings,
+    curve: &mut DisplayCurveDiscretizationSettings,
     max_angle_deg: f64,
 ) {
-    settings.curve_discretization.max_angle_step_rad = max_angle_deg.to_radians();
+    curve.max_angle_step_rad = max_angle_deg.to_radians();
 }
 
 fn set_curve_discretization_min_divisions(
-    settings: &mut ToolPathVisualizationSettings,
+    curve: &mut DisplayCurveDiscretizationSettings,
     min_divisions: usize,
 ) {
-    settings.curve_discretization.min_divisions = min_divisions;
-    settings.curve_discretization.max_divisions = settings
-        .curve_discretization
-        .max_divisions
-        .max(min_divisions);
-}
-
-fn set_curve_discretization_max_divisions(
-    settings: &mut ToolPathVisualizationSettings,
-    max_divisions: usize,
-) {
-    settings.curve_discretization.max_divisions = max_divisions;
+    curve.min_divisions = min_divisions;
+    curve.max_divisions = curve.max_divisions.max(min_divisions);
 }
 
 impl SettingsPanelUiState {
@@ -175,6 +218,7 @@ impl SettingsPanelUiState {
                     .max_height(window_body_max_height(ui, area))
                     .show(ui, |ui| {
                         let display_tab_label = self.text("settings.tab.display");
+                        let graphics_tab_label = self.text("settings.tab.graphics");
                         let tool_tab_label = self.text("settings.tab.tool");
                         let file_tab_label = self.text("settings.tab.file");
                         let debug_tab_label = self.text("settings.tab.debug");
@@ -187,6 +231,11 @@ impl SettingsPanelUiState {
                                 &mut self.active_tab,
                                 SettingsPanelTab::Display,
                                 display_tab_label,
+                            );
+                            ui.selectable_value(
+                                &mut self.active_tab,
+                                SettingsPanelTab::Graphics,
+                                graphics_tab_label,
                             );
                             ui.selectable_value(
                                 &mut self.active_tab,
@@ -208,6 +257,7 @@ impl SettingsPanelUiState {
 
                         match self.active_tab {
                             SettingsPanelTab::Display => self.show_display_tab(ui),
+                            SettingsPanelTab::Graphics => self.show_graphics_tab(ui),
                             SettingsPanelTab::Tool => self.show_tool_tab(ui),
                             SettingsPanelTab::File => self.show_file_tab(ui),
                             SettingsPanelTab::Debug => self.show_debug_tab(ui),
@@ -260,35 +310,9 @@ impl SettingsPanelUiState {
                 }
             });
 
-        let face_label = self.text("settings.product_shape_display.face");
-        let edge_label = self.text("settings.product_shape_display.edge");
         CollapsingHeader::new(self.text("settings.header.product_shape_display"))
             .default_open(true)
-            .show(ui, |ui| {
-                ui.label(self.text("settings.product_shape_display.intro"));
-                for (value, label) in [
-                    (&mut self.product_shape_display.chord_tolerance, face_label),
-                    (
-                        &mut self.product_shape_display.edge_chord_tolerance,
-                        edge_label,
-                    ),
-                ] {
-                    ui.horizontal(|ui| {
-                        let response = ui.add(
-                            DragValue::new(value)
-                                .range(MIN_DISPLAY_TOLERANCE_MM..=MAX_DISPLAY_TOLERANCE_MM)
-                                .speed(MIN_DISPLAY_TOLERANCE_MM)
-                                .max_decimals(3)
-                                .suffix(" mm"),
-                        );
-                        if response.drag_stopped() || response.lost_focus() {
-                            self.product_shape_display_committed = true;
-                        }
-                        ui.label(label);
-                    });
-                }
-                self.show_part_line_display(ui);
-            });
+            .show(ui, |ui| self.show_part_line_display(ui));
 
         CollapsingHeader::new(self.text("settings.header.view_controls"))
             .default_open(true)
@@ -414,7 +438,6 @@ impl SettingsPanelUiState {
 
     /// 製品形状の稜線と面上線の表示、面上線の線の種類、シェーディングの消し方
     fn show_part_line_display(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
         let edges_label = self.text("settings.part_lines.edges");
         let face_lines_label = self.text("settings.part_lines.face_lines");
         ui.checkbox(&mut self.part_line_display.edges, edges_label);
@@ -472,14 +495,6 @@ impl SettingsPanelUiState {
         let ball_circle_label = self.text("settings.tool.ball_circle_divisions");
         let ball_latitudes_label = self.text("settings.tool.ball_latitudes");
         let ball_meridians_label = self.text("settings.tool.ball_meridians");
-        let preset_label = self.text("settings.toolpath.preset");
-        let preset_performance_label = self.text("settings.toolpath.preset.performance");
-        let preset_balanced_label = self.text("settings.toolpath.preset.balanced");
-        let preset_fine_label = self.text("settings.toolpath.preset.fine");
-        let chord_tolerance_label = self.text("settings.toolpath.chord_tolerance");
-        let max_angle_deg_label = self.text("settings.toolpath.max_angle_deg");
-        let min_divisions_label = self.text("settings.toolpath.min_divisions");
-        let max_divisions_label = self.text("settings.toolpath.max_divisions");
 
         CollapsingHeader::new(self.text("settings.header.tool_wireframe"))
             .default_open(true)
@@ -520,115 +535,137 @@ impl SettingsPanelUiState {
                     self.tool_wireframe_settings.ball_meridian_count = ball_meridians as usize;
                 }
             });
+    }
 
-        CollapsingHeader::new(self.text("settings.header.toolpath_discretization"))
+    /// グラフィックスのタブ（段階を選ぶ・欄を変えると欄の値だけを変え、「適用」で効かせる）
+    fn show_graphics_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(self.text("settings.graphics.intro"));
+        CollapsingHeader::new(self.text("settings.header.graphics_preset"))
             .default_open(true)
             .show(ui, |ui| {
-                ui.label(RichText::new(self.text("settings.toolpath.display_only")).strong());
-
+                ui.label(self.text("settings.graphics_preset.intro"));
+                let current = GraphicsPreset::matching(&self.graphics_draft);
                 ui.horizontal(|ui| {
-                    ui.label(preset_label);
-                    if ui.button(preset_performance_label).clicked() {
-                        apply_curve_discretization_preset(
-                            &mut self.toolpath_settings,
-                            CurveDiscretizationPreset::Performance,
-                        );
+                    for preset in GraphicsPreset::ALL {
+                        let label = self.text(preset.label_key());
+                        if ui
+                            .selectable_label(current == Some(preset), label)
+                            .clicked()
+                        {
+                            self.graphics_draft = preset.settings();
+                        }
                     }
-                    if ui.button(preset_balanced_label).clicked() {
-                        apply_curve_discretization_preset(
-                            &mut self.toolpath_settings,
-                            CurveDiscretizationPreset::Balanced,
-                        );
-                    }
-                    if ui.button(preset_fine_label).clicked() {
-                        apply_curve_discretization_preset(
-                            &mut self.toolpath_settings,
-                            CurveDiscretizationPreset::Fine,
-                        );
-                    }
+                    // カスタムは、値を個別に変えたときの表示で、選べない
+                    let custom = self.text("settings.graphics_preset.custom");
+                    ui.add_enabled(false, egui::Button::selectable(current.is_none(), custom));
                 });
-
-                let angle_deg = self
-                    .toolpath_settings
-                    .curve_discretization
-                    .max_angle_step_rad
-                    .to_degrees();
-                ui.label(
-                    self.text_with_args(
-                        "settings.toolpath.current_values",
-                        &[
-                            (
-                                "chord_tolerance_mm",
-                                format!(
-                                    "{:.3}",
-                                    self.toolpath_settings
-                                        .curve_discretization
-                                        .chord_tolerance_mm
-                                ),
-                            ),
-                            ("max_angle_deg", format!("{:.1}", angle_deg)),
-                            (
-                                "min_divisions",
-                                self.toolpath_settings
-                                    .curve_discretization
-                                    .min_divisions
-                                    .to_string(),
-                            ),
-                            (
-                                "max_divisions",
-                                self.toolpath_settings
-                                    .curve_discretization
-                                    .max_divisions
-                                    .to_string(),
-                            ),
-                        ],
-                    ),
-                );
-
-                ui.add(
-                    Slider::new(
-                        &mut self
-                            .toolpath_settings
-                            .curve_discretization
-                            .chord_tolerance_mm,
-                        0.01..=1.0,
-                    )
-                    .text(chord_tolerance_label),
-                );
-
-                let mut max_angle_deg = self
-                    .toolpath_settings
-                    .curve_discretization
-                    .max_angle_step_rad
-                    .to_degrees();
-                ui.add(Slider::new(&mut max_angle_deg, 3.0..=90.0).text(max_angle_deg_label));
-                set_curve_discretization_max_angle_deg(&mut self.toolpath_settings, max_angle_deg);
-
-                let mut min_divisions =
-                    self.toolpath_settings.curve_discretization.min_divisions as u32;
-                if ui
-                    .add(Slider::new(&mut min_divisions, 4..=64).text(min_divisions_label))
-                    .changed()
-                {
-                    set_curve_discretization_min_divisions(
-                        &mut self.toolpath_settings,
-                        min_divisions as usize,
-                    );
-                }
-
-                let min_max = self.toolpath_settings.curve_discretization.min_divisions as u32;
-                let mut max_divisions =
-                    self.toolpath_settings.curve_discretization.max_divisions as u32;
-                if ui
-                    .add(Slider::new(&mut max_divisions, min_max..=256).text(max_divisions_label))
-                    .changed()
-                {
-                    set_curve_discretization_max_divisions(
-                        &mut self.toolpath_settings,
-                        max_divisions as usize,
-                    );
-                }
+                self.show_graphics_values(ui);
+                self.show_graphics_apply(ui);
             });
+    }
+
+    /// グラフィックスの欄（面と稜線の表示の許容誤差と、ツールパスの曲線の細かさ）
+    fn show_graphics_values(&mut self, ui: &mut egui::Ui) {
+        let face_label = self.text("settings.product_shape_display.face");
+        let edge_label = self.text("settings.product_shape_display.edge");
+        let chord_label = self.text("settings.toolpath.chord_tolerance");
+        let max_angle_label = self.text("settings.toolpath.max_angle");
+        let divisions_label = self.text("settings.toolpath.divisions");
+        let draft = &mut self.graphics_draft;
+        egui::Grid::new("graphics_values")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (label, value, range) in [
+                    (
+                        face_label,
+                        &mut draft.face_chord_tolerance,
+                        FACE_DISPLAY_TOLERANCE_RANGE_MM,
+                    ),
+                    (
+                        edge_label,
+                        &mut draft.edge_chord_tolerance,
+                        EDGE_DISPLAY_TOLERANCE_RANGE_MM,
+                    ),
+                    (
+                        chord_label,
+                        &mut draft.curve.chord_tolerance_mm,
+                        TOOLPATH_CHORD_TOLERANCE_RANGE_MM,
+                    ),
+                ] {
+                    ui.label(label);
+                    ui.add(
+                        DragValue::new(value)
+                            .range(range)
+                            .speed(DISPLAY_TOLERANCE_DRAG_SPEED_MM)
+                            .max_decimals(DISPLAY_TOLERANCE_DECIMALS)
+                            .suffix(" mm"),
+                    );
+                    ui.end_row();
+                }
+
+                // 角は、変えたときだけ度から換算し直す（段階の値を、換算の丸めで変えない）
+                ui.label(max_angle_label);
+                let mut max_angle_deg = draft.curve.max_angle_step_rad.to_degrees();
+                if ui
+                    .add(
+                        DragValue::new(&mut max_angle_deg)
+                            .range(TOOLPATH_MAX_ANGLE_RANGE_DEG)
+                            .speed(TOOLPATH_MAX_ANGLE_DRAG_SPEED_DEG)
+                            .max_decimals(TOOLPATH_MAX_ANGLE_DECIMALS)
+                            .suffix("°"),
+                    )
+                    .changed()
+                {
+                    set_curve_discretization_max_angle_deg(&mut draft.curve, max_angle_deg);
+                }
+                ui.end_row();
+
+                ui.label(divisions_label);
+                ui.horizontal(|ui| {
+                    let mut min_divisions = draft.curve.min_divisions;
+                    if ui
+                        .add(DragValue::new(&mut min_divisions).range(TOOLPATH_MIN_DIVISIONS_RANGE))
+                        .changed()
+                    {
+                        set_curve_discretization_min_divisions(&mut draft.curve, min_divisions);
+                    }
+                    ui.label("〜");
+                    let min_max = draft.curve.min_divisions;
+                    ui.add(
+                        DragValue::new(&mut draft.curve.max_divisions)
+                            .range(min_max..=TOOLPATH_MAX_DIVISIONS_LIMIT),
+                    );
+                });
+                ui.end_row();
+            });
+    }
+
+    /// 「適用」と「元に戻す」（欄の値が効いている値と違うときだけ押せる）
+    fn show_graphics_apply(&mut self, ui: &mut egui::Ui) {
+        let changed = self.graphics_draft != self.graphics_applied;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    changed,
+                    egui::Button::new(self.text("settings.graphics.apply")),
+                )
+                .clicked()
+            {
+                self.graphics_apply_requested = true;
+            }
+            if ui
+                .add_enabled(
+                    changed,
+                    egui::Button::new(self.text("settings.graphics.revert")),
+                )
+                .clicked()
+            {
+                self.graphics_draft = self.graphics_applied;
+            }
+            if changed {
+                ui.label(self.text("settings.graphics.unapplied"));
+            }
+        });
     }
 
     fn show_debug_tab(&mut self, ui: &mut egui::Ui) {
@@ -657,55 +694,72 @@ impl SettingsPanelUiState {
 #[cfg(test)]
 mod tests {
     use super::{
-        CurveDiscretizationPreset, apply_curve_discretization_preset,
-        set_curve_discretization_max_angle_deg, set_curve_discretization_max_divisions,
+        GraphicsPreset, GraphicsSettings, set_curve_discretization_max_angle_deg,
         set_curve_discretization_min_divisions,
     };
-    use viewmodel::toolpath_converter::ToolPathVisualizationSettings;
+    use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
+    use viewmodel::toolpath_converter::DisplayCurveDiscretizationSettings;
+
+    /// 角の度からの換算を比べる許容誤差（ラジアン）
+    const ANGLE_TOLERANCE_RAD: f64 = 1e-12;
 
     #[test]
-    fn curve_discretization_preset_updates_settings() {
-        let mut settings = ToolPathVisualizationSettings::default();
+    fn the_default_settings_are_the_standard_graphics_preset() {
+        let display = ProductShapeDisplaySettings::default();
+        let settings = GraphicsSettings {
+            face_chord_tolerance: display.chord_tolerance,
+            edge_chord_tolerance: display.edge_chord_tolerance,
+            curve: DisplayCurveDiscretizationSettings::default(),
+        };
 
-        apply_curve_discretization_preset(&mut settings, CurveDiscretizationPreset::Performance);
-        let performance = settings.curve_discretization;
+        assert_eq!(
+            GraphicsPreset::matching(&settings),
+            Some(GraphicsPreset::Standard)
+        );
+    }
 
-        apply_curve_discretization_preset(&mut settings, CurveDiscretizationPreset::Fine);
-        let fine = settings.curve_discretization;
+    #[test]
+    fn a_chosen_graphics_preset_is_matched_until_a_value_is_changed() {
+        for preset in GraphicsPreset::ALL {
+            let mut settings = preset.settings();
+            assert_eq!(GraphicsPreset::matching(&settings), Some(preset));
+            // 1 つの値を個別に変えると、どの段階にも合わない（カスタム）
+            settings.curve.max_divisions += 1;
+            assert_eq!(GraphicsPreset::matching(&settings), None);
+        }
+    }
 
-        assert!(performance.chord_tolerance_mm > fine.chord_tolerance_mm);
-        assert!(performance.max_divisions < fine.max_divisions);
+    #[test]
+    fn finer_graphics_presets_have_smaller_tolerances() {
+        let settings = GraphicsPreset::ALL.map(GraphicsPreset::settings);
+        for pair in settings.windows(2) {
+            assert!(pair[1].face_chord_tolerance < pair[0].face_chord_tolerance);
+            assert!(pair[1].edge_chord_tolerance < pair[0].edge_chord_tolerance);
+            assert!(pair[1].curve.chord_tolerance_mm < pair[0].curve.chord_tolerance_mm);
+        }
     }
 
     #[test]
     fn set_curve_discretization_max_angle_deg_converts_to_radians() {
-        let mut settings = ToolPathVisualizationSettings::default();
+        let mut curve = DisplayCurveDiscretizationSettings::default();
 
-        set_curve_discretization_max_angle_deg(&mut settings, 45.0);
+        set_curve_discretization_max_angle_deg(&mut curve, 45.0);
 
         assert!(
-            (settings.curve_discretization.max_angle_step_rad - std::f64::consts::FRAC_PI_4).abs()
-                < 1e-12
+            (curve.max_angle_step_rad - std::f64::consts::FRAC_PI_4).abs() < ANGLE_TOLERANCE_RAD
         );
     }
 
     #[test]
     fn set_curve_discretization_min_divisions_clamps_max_divisions() {
-        let mut settings = ToolPathVisualizationSettings::default();
-        settings.curve_discretization.max_divisions = 12;
+        let mut curve = DisplayCurveDiscretizationSettings {
+            max_divisions: 12,
+            ..DisplayCurveDiscretizationSettings::default()
+        };
 
-        set_curve_discretization_min_divisions(&mut settings, 24);
+        set_curve_discretization_min_divisions(&mut curve, 24);
 
-        assert_eq!(settings.curve_discretization.min_divisions, 24);
-        assert_eq!(settings.curve_discretization.max_divisions, 24);
-    }
-
-    #[test]
-    fn set_curve_discretization_max_divisions_updates_value() {
-        let mut settings = ToolPathVisualizationSettings::default();
-
-        set_curve_discretization_max_divisions(&mut settings, 72);
-
-        assert_eq!(settings.curve_discretization.max_divisions, 72);
+        assert_eq!(curve.min_divisions, 24);
+        assert_eq!(curve.max_divisions, 24);
     }
 }

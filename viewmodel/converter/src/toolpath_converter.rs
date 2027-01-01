@@ -57,7 +57,7 @@ impl Default for ToolPathColorScheme {
 const DISPLAY_ARC_CHORD_TOLERANCE_MM: f64 = 0.1;
 
 /// 表示用の曲線離散化設定
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DisplayCurveDiscretizationSettings {
     /// 円弧 polyline 近似の弦誤差上限（mm）
     pub chord_tolerance_mm: f64,
