@@ -349,6 +349,19 @@ impl AppState {
         }
     }
 
+    /// 文書を入れ替える処理を始める前に、シェーディングの三角形の作成を止めて、作っていた三角形を放す（止まるのを
+    /// 待たない。利用者の取り消しではないため、適用した値は戻さない。入れ替えを取り消した・できなかったときに面の
+    /// 作り直しを始め直すなら、その取り消しで戻す値を残す）
+    pub(super) fn stop_shading_preparation_before_document_change(&mut self) {
+        if let Some(running) = self.shading_preparation.take() {
+            running.preparation.request_cancel();
+            self.release_cancelled_shading_meshes(running.chord_tolerance);
+        }
+        if !self.face_chord_tolerance_pending() {
+            self.graphics_before_apply = None;
+        }
+    }
+
     /// 線とシェーディングの消し方の設定を `lines` にして、今の表示に反映する（シェーディングを消してある表示で、
     /// 消し方を三角形を放す方にしたら、残してある三角形を放す）
     pub(super) fn apply_part_line_display(&mut self, lines: PartLineDisplay) {
