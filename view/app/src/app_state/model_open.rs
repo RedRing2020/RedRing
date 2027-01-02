@@ -74,9 +74,9 @@ impl ModelOpenStage {
 impl AppState {
     /// モデルファイル `path` の読み込みを、コマンド `command` の処理として、別のスレッドで始める
     pub(super) fn start_model_open(&mut self, command: CommandId, path: PathBuf) {
-        // 開き終えると文書を入れ替えるため、今の文書のシェーディングの三角形の作成に取り消しを頼む（開くのを取り消した・
-        // 開けなかったときは今の文書が残るため、止まった後に取り消しとして受け取る）
-        self.cancel_shading_preparation();
+        // 開き終えると文書を入れ替えるため、今の文書のシェーディングの三角形の作成を止める（開くのを取り消した・
+        // 開けなかったときは今の文書が残り、面の作り直しはそのときに始め直す）
+        self.stop_shading_preparation_before_document_change();
         self.model_open = Some(RunningModelOpen {
             command,
             stage: ModelOpenStage::Reading {
@@ -106,8 +106,8 @@ impl AppState {
                 }
             }
         }
-        // 開く間に変えた稜線の表示の許容誤差を、取り消した・開けなかったときも反映する
-        self.apply_edge_chord_tolerance();
+        // 開く間に変えた面と稜線の表示の許容誤差を、取り消した・開けなかったときも反映する
+        self.apply_display_tolerances();
     }
 
     /// モデルファイルの読み込みの結果 `outcome` を受け取り、読めたら表示用の三角形を作り始める

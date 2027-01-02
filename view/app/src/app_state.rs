@@ -261,8 +261,11 @@ pub struct AppState {
     /// 製品形状の稜線の線を描くか
     /// シェーディングを出す前に、表示用の三角形を作っている処理
     shading_preparation: Option<shading::RunningShadingPreparation>,
-    /// 設定の画面で変えている、製品形状の表示の設定（変え終えたら、設定に残す）
-    product_shape_display: viewmodel::product_shape_converter::ProductShapeDisplaySettings,
+    /// 設定パネルのグラフィックスのタブで変えて、まだ適用していない値（なければ `None`）
+    graphics_draft: Option<crate::settings_panel_ui::GraphicsSettings>,
+    /// 面の表示の許容誤差を変えて適用し、三角形を作り直している間の、適用する前のグラフィックスの値（作り直しを
+    /// 取り消したら、この値に戻す）
+    graphics_before_apply: Option<crate::settings_panel_ui::GraphicsSettings>,
     /// 今の製品形状の表示の稜線の線を作った、稜線の表示の許容誤差
     drawn_edge_chord_tolerance: f64,
 
@@ -358,7 +361,10 @@ impl AppState {
             snapshot_overlay_style: SnapshotOverlayStyle::default(),
             snapshot_shaded_color_settings: SnapshotShadedColorSettings::default(),
             tool_wireframe_visualization_settings: ToolWireframeVisualizationSettings::default(),
-            toolpath_visualization_settings: ToolPathVisualizationSettings::default(),
+            toolpath_visualization_settings: ToolPathVisualizationSettings {
+                curve_discretization: app_settings.toolpath_curve_discretization(),
+                ..ToolPathVisualizationSettings::default()
+            },
             document: {
                 let mut document =
                     machining_conditions::with_default_names(ui_locale, SpaceModelDocument::new);
@@ -402,7 +408,8 @@ impl AppState {
             toolpath_lines_visible: true,
             tool_lines_visible: true,
             shading_preparation: None,
-            product_shape_display: app_settings.product_shape_display(),
+            graphics_draft: None,
+            graphics_before_apply: None,
             drawn_edge_chord_tolerance: app_settings.product_shape_display().edge_chord_tolerance,
             cutting_animation_job_id: None,
             settings_panel_open: false,

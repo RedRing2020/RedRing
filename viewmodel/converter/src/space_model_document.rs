@@ -322,21 +322,21 @@ impl SpaceModelDocument {
         ))
     }
 
-    /// 表示中のシェルの表示用の三角形（面の表示の許容誤差）と線の作成を、表示の設定でシェーディングを出すかによらず、
-    /// 別のスレッドで始める（シェーディングを出す前に作る。文書は変えない）
-    pub fn start_shading_mesh_preparation(&self) -> DisplayMeshPreparation {
-        DisplayMeshPreparation::start(self.model.shapes.display_mesh_work(
-            Some(self.display.chord_tolerance),
-            self.display.edge_chord_tolerance,
-        ))
+    /// 表示中のシェルの、面の表示の許容誤差 `chord_tolerance` の表示用の三角形と線の作成を、表示の設定でシェーディングを
+    /// 出すかによらず、別のスレッドで始める（シェーディングを出す前と、面の表示の許容誤差を変えたときに作る。文書は
+    /// 変えない）
+    pub fn start_shading_mesh_preparation(&self, chord_tolerance: f64) -> DisplayMeshPreparation {
+        DisplayMeshPreparation::start(
+            self.model
+                .shapes
+                .display_mesh_work(Some(chord_tolerance), self.display.edge_chord_tolerance),
+        )
     }
 
-    /// すべてのシェルの、面の表示の許容誤差の表示用の三角形を、置き場から捨てる（稜線の線と面上線と、CAM の入力の
-    /// 三角形は残す）
-    pub fn release_display_meshes(&self) {
-        self.model
-            .shapes
-            .release_meshes(self.display.chord_tolerance);
+    /// すべてのシェルの、面の表示の許容誤差 `chord_tolerance` の表示用の三角形を、置き場から捨てる（稜線の線と
+    /// 面上線と、CAM の入力の三角形は残す）
+    pub fn release_display_meshes(&self, chord_tolerance: f64) {
+        self.model.shapes.release_meshes(chord_tolerance);
     }
 
     /// 読んだ STEP の形状 `shapes`（部品の定義と出現）を、今の空間モデルに加え、その面を編集の対象の加工手順の

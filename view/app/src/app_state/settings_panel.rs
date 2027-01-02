@@ -1,10 +1,13 @@
 use super::AppState;
-use crate::settings_panel_ui::SettingsPanelUiState;
-use viewmodel::product_shape_converter::ProductShapeDisplaySettings;
+use crate::settings_panel_ui::{GraphicsSettings, SettingsPanelUiState};
 
 impl AppState {
     pub fn toggle_settings_panel(&mut self) {
         self.settings_panel_open = !self.settings_panel_open;
+        if !self.settings_panel_open {
+            // 適用しないまま閉じたら、グラフィックスの変更を捨てる
+            self.graphics_draft = None;
+        }
         tracing::info!(
             "Settings panel {} (Shift+S)",
             if self.settings_panel_open {
@@ -48,8 +51,11 @@ impl AppState {
             redraw_animation_requested: false,
             debug_scene_requested: None,
             debug_view_shown: self.debug_view_shown(),
-            product_shape_display: self.product_shape_display,
-            product_shape_display_committed: false,
+            graphics_applied: self.graphics_settings(),
+            graphics_draft: self
+                .graphics_draft
+                .unwrap_or_else(|| self.graphics_settings()),
+            graphics_apply_requested: false,
             part_line_display: self.app_settings.part_line_display(),
         }
     }
@@ -67,17 +73,14 @@ impl AppState {
             self.save_app_settings();
         }
 
-        self.product_shape_display = ProductShapeDisplaySettings {
-            shading: self.app_settings.product_shape_display().shading,
-            ..panel_state.product_shape_display
-        };
-        if panel_state.product_shape_display_committed {
-            if self.app_settings.product_shape_display() != self.product_shape_display {
-                self.app_settings
-                    .set_product_shape_display(self.product_shape_display);
-                self.save_app_settings();
-            }
-            self.apply_edge_chord_tolerance();
+        let draft = panel_state.graphics_draft;
+        if panel_state.graphics_apply_requested {
+            self.graphics_draft = None;
+            self.apply_graphics_settings(draft);
+        } else {
+            // 適用しないまま閉じたら、変更を捨てる
+            self.graphics_draft =
+                (panel_state.open && draft != panel_state.graphics_applied).then_some(draft);
         }
 
         self.apply_part_line_display(panel_state.part_line_display);
@@ -87,6 +90,46 @@ impl AppState {
         }
         if let Some(action) = panel_state.debug_scene_requested {
             self.show_debug_scene(action);
+        }
+    }
+
+    /// 効いているグラフィックスの値（設定の、面と稜線の表示の許容誤差と、ツールパスの曲線の細かさ）
+    fn graphics_settings(&self) -> GraphicsSettings {
+        let display = self.app_settings.product_shape_display();
+        GraphicsSettings {
+            face_chord_tolerance: display.chord_tolerance,
+            edge_chord_tolerance: display.edge_chord_tolerance,
+            curve: self.app_settings.toolpath_curve_discretization(),
+        }
+    }
+
+    /// グラフィックスの値 `settings` を設定に残して、表示に効かせる（面の表示の許容誤差を変えて三角形を作り直す
+    /// 間と、シェーディングを出している・出す三角形を作っていて作り直しを後に回している間は、適用する前の値を
+    /// 取っておき、作り直しを取り消したら戻す）
+    fn apply_graphics_settings(&mut self, settings: GraphicsSettings) {
+        let before = self.graphics_settings();
+        let mut display = self.app_settings.product_shape_display();
+        display.chord_tolerance = settings.face_chord_tolerance;
+        display.edge_chord_tolerance = settings.edge_chord_tolerance;
+        self.app_settings.set_product_shape_display(display);
+        self.app_settings
+            .set_toolpath_curve_discretization(settings.curve);
+        self.save_app_settings();
+        self.toolpath_visualization_settings.curve_discretization = settings.curve;
+        self.apply_display_tolerances();
+        if settings.curve != before.curve {
+            self.redraw_cutting_animation();
+        }
+        // シェーディングを初めて出す三角形を作っている間も、設定のシェーディングは作り終えるまで消えたままのため、
+        // 作っていることも見る
+        let rebuild_deferred = (self.app_settings.product_shape_display().shading
+            || self.shading_preparation.is_some())
+            && self.face_chord_tolerance_pending();
+        if self.face_chord_tolerance_preparing() || rebuild_deferred {
+            // 作り直している間や後に回している間に適用し直したら、最初に適用する前の値に戻す
+            self.graphics_before_apply.get_or_insert(before);
+        } else {
+            self.graphics_before_apply = None;
         }
     }
 }

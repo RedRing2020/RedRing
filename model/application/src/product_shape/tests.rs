@@ -1020,6 +1020,33 @@ fn display_mesh_work_without_triangles_makes_only_the_lines_and_released_triangl
 }
 
 #[test]
+fn display_meshes_of_a_new_tolerance_replace_those_of_the_previous_one() {
+    let mut store = ProductShapeStore::new();
+    store
+        .add_shell(
+            Arc::new(test_fixtures::cube_brep()),
+            SimilarityTransform3D::identity(),
+            None,
+        )
+        .unwrap();
+    /// 前の面の表示の許容誤差・新しい値・稜線の表示の許容誤差（mm）
+    const PREVIOUS: f64 = 0.05;
+    const NEXT: f64 = 0.01;
+    const EDGE_TOLERANCE: f64 = 0.01;
+    let (previous, next, edge_tolerance) = (PREVIOUS, NEXT, EDGE_TOLERANCE);
+    let work = store.display_mesh_work(Some(previous), edge_tolerance);
+    assert!(work.triangulate_next());
+
+    // 新しい許容誤差の三角形を作ってから前の値の三角形を捨てると、新しい値の三角形だけが残る
+    let work = store.display_mesh_work(Some(next), edge_tolerance);
+    assert!(work.triangulate_next());
+    store.release_meshes(previous);
+    let shell = store.shells()[0].shell();
+    assert!(shell.mesh_ready(next));
+    assert!(!shell.mesh_ready(previous));
+}
+
+#[test]
 fn display_mesh_work_without_shells_is_finished() {
     let work = ProductShapeStore::new().display_mesh_work(Some(0.05), 0.01);
 

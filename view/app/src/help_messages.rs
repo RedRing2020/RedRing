@@ -128,6 +128,10 @@ const HELP_TEMPLATE_JA: &[(&str, &str)] = &[
     ("progress.shape_import", "形状を読み込み中: {file}"),
     ("progress.model_open", "開いています: {file}"),
     ("progress.shading", "シェーディングを準備しています"),
+    (
+        "progress.face_tolerance",
+        "面の表示の三角形を作り直しています",
+    ),
     ("progress.model_save", "保存しています: {file}"),
     ("progress.cancel", "取り消し"),
     ("progress.cancelling", "取り消し中"),
@@ -357,6 +361,10 @@ const HELP_TEMPLATE_EN: &[(&str, &str)] = &[
     ("progress.shape_import", "Loading the shape: {file}"),
     ("progress.model_open", "Opening: {file}"),
     ("progress.shading", "Preparing the shading"),
+    (
+        "progress.face_tolerance",
+        "Rebuilding the face display triangles",
+    ),
     ("progress.model_save", "Saving: {file}"),
     ("progress.cancel", "Cancel"),
     ("progress.cancelling", "Cancelling"),

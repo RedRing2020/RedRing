@@ -43,7 +43,17 @@ The screen text can be Japanese or English, selected with "View" → "Language" 
 | Operation settings (dialog) | Double-click or right-click menu of an operation row, "Operation settings" in the operation list, or "Machining" → "Operation settings" | Input of the tool and machining conditions of the selected operation (put into the operation with "Apply") |
 | Sequence settings (dialog) | "Sequence settings" in the operation list, or "Machining" → "Sequence settings" | Input of the stock (margins, precision) of the machining sequence (put into the sequence with "Apply") |
 | Controls | `F1`, `h`, or "Help" → "Controls" | The list of key and mouse controls (the same as "Key Bindings" below) |
-| Settings | `Shift+S` | Display settings. The tabs are "Display" (frame step distance, cutting animation colors, gouge coloring), "Tool" (tool wireframe divisions, toolpath display), and "Debug" (debug views) |
+| Settings | `Shift+S` | Display settings. The tabs are "Display" (frame step distance, edge and face line display, how shading is turned off, cutting animation colors, gouge coloring), "Graphics" (overall level, face and edge display tolerances of product shapes, toolpath curve fineness), "Tool" (tool wireframe divisions), "File" (how the model tolerance is decided when loading STEP), and "Debug" (debug views) |
+
+The "Graphics" tab of the settings panel sets how finely shapes are drawn. These settings are saved in the settings file with the language, and are not used in CAM calculations.
+
+- "Overall level" chooses the face and edge display tolerances and the toolpath curve fineness together: "Performance" (faces 0.1 mm, edges 0.02 mm, toolpath curve chord tolerance 0.25 mm and max angle 30 degrees), "Standard" (faces 0.05 mm, edges 0.01 mm, 0.1 mm and 15 degrees; the default), and "Quality" (faces 0.01 mm, edges 0.005 mm, 0.03 mm and 7.5 degrees). The values of the chosen level appear in the fields below it. Changing a field one by one makes it "Custom"
+- The fields set the face display tolerance (0.005 to 1 mm), the edge display tolerance (0.001 to 1 mm), and the toolpath curve fineness (chord tolerance, max angle, divisions)
+  - Choosing a level or changing a field changes only the fields. "Apply" puts the face, edge, and toolpath values into effect together and saves them. "Revert", or closing the settings panel without applying, discards the changes in the fields
+  - When an applied change of the face display tolerance is put into effect, the face triangles of the open model are rebuilt in the background with the new value. The status bar shows the progress and a cancel button, and the current triangles stay until the new ones are ready. If you cancel, the current triangles stay and the face, edge, and toolpath values applied together return to the values before applying. While shading is off, the current triangles are released and the new value is used the next time shading is shown
+  - An applied edge display tolerance redraws the shape at once
+  - While a cutting animation is shown, and while a model is being opened or loaded, the change is applied after that
+  - For the sample data, the number of face triangles compared with 0.05 mm is 0.8 times at 0.1 mm, 2.5 times at 0.01 mm, and 4.3 times at 0.005 mm
 
 While editing a field in the settings panel or a settings dialog, typed characters are not used as keys (except `Esc` to quit). While editing an operation name in the operation table of the operation list, `Esc` cancels the edit (it does not quit).
 
