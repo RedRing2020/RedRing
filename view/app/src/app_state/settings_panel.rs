@@ -104,8 +104,8 @@ impl AppState {
     }
 
     /// グラフィックスの値 `settings` を設定に残して、表示に効かせる（面の表示の許容誤差を変えて三角形を作り直す
-    /// 間と、シェーディングを出していて作り直しを後に回している間は、適用する前の値を取っておき、作り直しを
-    /// 取り消したら戻す）
+    /// 間と、シェーディングを出している・出す三角形を作っていて作り直しを後に回している間は、適用する前の値を
+    /// 取っておき、作り直しを取り消したら戻す）
     fn apply_graphics_settings(&mut self, settings: GraphicsSettings) {
         let before = self.graphics_settings();
         let mut display = self.app_settings.product_shape_display();
@@ -120,7 +120,10 @@ impl AppState {
         if settings.curve != before.curve {
             self.redraw_cutting_animation();
         }
-        let rebuild_deferred = self.app_settings.product_shape_display().shading
+        // シェーディングを初めて出す三角形を作っている間も、設定のシェーディングは作り終えるまで消えたままのため、
+        // 作っていることも見る
+        let rebuild_deferred = (self.app_settings.product_shape_display().shading
+            || self.shading_preparation.is_some())
             && self.face_chord_tolerance_pending();
         if self.face_chord_tolerance_preparing() || rebuild_deferred {
             // 作り直している間や後に回している間に適用し直したら、最初に適用する前の値に戻す

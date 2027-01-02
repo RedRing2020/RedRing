@@ -275,7 +275,10 @@ impl AppState {
             tracing::info!(elapsed_ms, "shading preparation superseded");
             return;
         }
-        self.graphics_before_apply = None;
+        // 別の値の作り直しを後に回していれば、取り消したときに戻す値を残す
+        if running.chord_tolerance == self.app_settings.product_shape_display().chord_tolerance {
+            self.graphics_before_apply = None;
+        }
         let mut display = self.document.display_settings();
         if display.chord_tolerance != running.chord_tolerance {
             self.document
